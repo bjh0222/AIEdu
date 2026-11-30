@@ -12,10 +12,10 @@ from ..model_settings import configured_concurrency
 from ..models import GenerationJob, GoalMaterial, LearningGoal, TutorialVersion
 from ..schemas import ChatRequest
 from ..v2 import exports, tasks
-from ..v2.external_imports import ImportedFile, asset_response, import_markdown
+from ..v2.external_imports import ImportedFile, asset_response, import_document, import_markdown
 from ..v2.contracts import (Confirmation, DeliveryWaiverRequest, DomainError, ExportRequest, InputPatch, Pause,
-                            QuarantineUnknown, RepairRequest, Resume, StartRun, TaskInput, TaskStart,
-                            UserReview, digest, sha)
+                            PromptPolishRequest, PromptPolishResponse, QuarantineUnknown, RepairRequest, Resume,
+                            StartRun, TaskInput, TaskStart, UserReview, digest, sha)
 from ..v2.quality import POLICY, SCENES, compile_plan
 from ..v2.runtime import cas, dump, job, load, materialize, write
 from ..v2.storage import BlobStore
@@ -64,9 +64,10 @@ def capabilities(domain_key: str = "general", scene: str = "knowledge_tutorial",
             "benchmark_build_status": "scope_specific_see_report",
             "benchmark_capabilities":{"controlled":"three_deterministic_families","semantic":"requires_independent_role_preflight",
                 "sealed":"new_build_only_single_consume","calibration":"not_calibrated"},
-            "materials":{"supported":["txt","md","csv","pdf_text","docx_text","epub_text"],
-                "unsupported":["scanned_pdf_without_ocr","doc","ppt","nontext_office_objects"],"resource_policy_required":True,
-                **material_policy}}
+            "materials":{"supported":["txt","md","csv","pdf_text","docx","pptx","epub_text"],
+                "unsupported":["scanned_pdf_without_ocr","legacy_doc_ppt_requires_save_as",
+                    "formula_semantics","smartart_chart_semantics","nontext_office_objects"],
+                "resource_policy_required":True, **material_policy}}
 
 
 @secured.post("/task-starts", status_code=202)
@@ -118,30 +119,36 @@ def confirm(task_id: str, payload: Confirmation, key=Depends(action_key)):
 
 @secured.post("/external-imports", status_code=201)
 async def external_import(files: list[UploadFile] = File(...), ai_assist: bool = Form(False), key=Depends(action_key)):
-    """Owner Markdown import: deterministic structure, immutable bytes, no model calls."""
+    """Owner document import with deterministic structure and no model calls."""
     from pathlib import PurePath
-    markdown_files: list[UploadFile] = []
+    main_files: list[UploadFile] = []
     for item in files:
         raw_name = item.filename or ""
         if "/" in raw_name or "\\" in raw_name or any(ord(c) < 32 for c in raw_name):
             raise DomainError("INVALID_EXTERNAL_FILENAME", 422)
         suffix = PurePath(raw_name).suffix.lower()
-        if suffix in {".md", ".markdown"}:
-            markdown_files.append(item)
+        if suffix in {".doc", ".ppt"}:
+            raise DomainError("LEGACY_OFFICE_FORMAT_REQUIRES_SAVE_AS", 422, filename=raw_name)
+        if suffix in {".md", ".markdown", ".docx", ".pptx", ".pdf"}:
+            main_files.append(item)
             continue
         if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
             raise DomainError("UNSUPPORTED_EXTERNAL_ASSET", 422, filename=raw_name)
-    if len(markdown_files) != 1:
-        raise DomainError("ONE_EXTERNAL_MARKDOWN_REQUIRED", 422, count=len(markdown_files))
-    ordered = [markdown_files[0], *[item for item in files if item is not markdown_files[0]]]
+    if len(main_files) != 1:
+        raise DomainError("ONE_EXTERNAL_MARKDOWN_REQUIRED", 422, count=len(main_files))
+    primary = main_files[0]
+    ordered = [primary, *[item for item in files if item is not primary]]
     data = []
     for item in ordered:
         raw = await item.read()
         if len(raw) > settings.material_max_bytes:
             raise DomainError("EXTERNAL_IMPORT_TOO_LARGE", 413, limit_bytes=settings.material_max_bytes)
-        data.append(ImportedFile(filename=item.filename or "material.md", data=raw))
+        data.append(ImportedFile(filename=item.filename or "material", data=raw))
         await item.close()
-    return import_markdown(data[0], data[1:], key, ai_assist=ai_assist)
+    suffix = PurePath(data[0].filename).suffix.lower()
+    if suffix in {".md", ".markdown"}:
+        return import_markdown(data[0], data[1:], key, ai_assist=ai_assist)
+    return import_document(data[0], data[1:], key, ai_assist=ai_assist)
 
 
 @secured.get("/external-assets/{blob_hash}")
@@ -173,7 +180,10 @@ async def upload_material(task_id: str, request: Request, key=Depends(action_key
             raise DomainError("INVALID_MATERIAL_FILENAME", 422) from None
     if not filename or any(ord(char) < 32 for char in filename):
         raise DomainError("INVALID_MATERIAL_FILENAME", 422)
-    if "/" in filename or "\\" in filename or PurePath(filename).suffix.lower() not in {".txt", ".md", ".csv", ".markdown", ".pdf", ".docx", ".epub"}:
+    suffix = PurePath(filename).suffix.lower()
+    if suffix in {".doc", ".ppt"}:
+        raise DomainError("LEGACY_OFFICE_FORMAT_REQUIRES_SAVE_AS", 422, filename=filename)
+    if "/" in filename or "\\" in filename or suffix not in {".txt", ".md", ".csv", ".markdown", ".pdf", ".docx", ".pptx", ".epub"}:
         raise DomainError("UNSUPPORTED_MATERIAL_TYPE", 422)
     try:
         revision = int(request.headers["X-Expected-Revision"])
@@ -301,7 +311,7 @@ def action_receipt(key=Depends(action_key)):
         return {"status": "completed", "response": {"applied": True, "applied_revision": configured["applied_revision"]}}
     with SessionLocal() as db:
         from ..models import PropositionConfig
-        for prefix in ("insight-action:", "action:", "knowledge-import:", "principle-action:"):
+        for prefix in ("insight-action:", "action:", "knowledge-import:", "principle-action:", "prompt-polish:"):
             saved = db.get(PropositionConfig, prefix + digest(key))
             if saved:
                 return {"status": "completed", **load(saved.settings_json)}
@@ -358,6 +368,12 @@ def evidence(finding_id: str, payload: RepairRequest, key=Depends(action_key)):
     with SessionLocal() as db:
         obj, state, finding = locate_finding(db, finding_id)
     raise DomainError("INDEPENDENT_VERIFIER_REQUIRED", 422)
+
+
+@secured.post("/prompt-polish", response_model=PromptPolishResponse)
+def prompt_polish(payload: PromptPolishRequest, key=Depends(action_key)):
+    from ..v2.prompt_polish import polish
+    return polish(payload, key)
 
 
 @secured.post("/chat")

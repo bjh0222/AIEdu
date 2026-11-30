@@ -197,7 +197,7 @@ export async function act<T>(method: "POST" | "PUT" | "PATCH", path: string, bod
   return (await res.json()) as T;
 }
 
-export type Receipt = { status: "completed" | "not_found"; [k: string]: unknown };
+export type Receipt = { status: "completed" | "running" | "unknown" | "failed" | "not_found"; [k: string]: unknown };
 export function getReceipt(key: string): Promise<Receipt> {
   return send("GET", "/actions/receipt", { key }).then(async (res) => {
     if (!res.ok) throw await toApiError(res);
@@ -232,6 +232,10 @@ const ERRORS: Record<string, string> = {
   ACTIVE_RUN: "这个任务已经有一次运行在进行。",
   IDEMPOTENCY_CONFLICT: "同一操作的内容与之前不同。请重新发起。",
   IDEMPOTENCY_KEY_REQUIRED: "请求缺少幂等标识。",
+  PROMPT_POLISH_IN_PROGRESS: "需求正在润色，请等待当前请求完成。",
+  PROMPT_POLISH_FAILED: "需求润色失败。原需求没有被修改，可以稍后重试。",
+  PROMPT_POLISH_OUTCOME_UNKNOWN: "润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。",
+  PROMPT_POLISH_OUTPUT_INVALID: "模型返回的润色结果不完整，原需求没有被修改。",
   UNRESOLVED_CONFLICT: "输入里有尚未解决的冲突，需要你先选择。",
   MATERIAL_PREFLIGHT_FAILED: "有资料还没有解析完成或不属于这个任务。",
   MATERIAL_INCOMPLETE: "资料解析不完整，不能声称覆盖全部内容。",

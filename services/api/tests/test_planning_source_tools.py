@@ -6,16 +6,19 @@ import pytest
 
 
 def queued(client, monkeypatch, *, mode="configured", policy=None, research=False,
-           domain_key="general", raw_input="按原需求组织，不固定题量。"):
+           domain_key=None, raw_input="按原需求组织，不固定题量。"):
     from app.config import settings
     from app.v2.contracts import TaskInput, Confirmation, StartRun
     from app.v2.tasks import create_task, mutate_input, start_run
     from app.v2.runtime import claim_root
     monkeypatch.setattr(settings, "v2_allow_paid", True)
-    created = create_task(TaskInput(title="合成跨学科任务", raw_input=raw_input, domain_key=domain_key,
-        research_request={"enabled": research},
-        execution_policy={"quality_loop": False, "task_adaptive_format": False,
-            "structured_arrangement": True, **(policy or {})}), str(uuid4()))
+    task_input = {"title": "合成跨学科任务", "raw_input": raw_input,
+        "research_request": {"enabled": research},
+        "execution_policy": {"quality_loop": False, "task_adaptive_format": False,
+            "structured_arrangement": True, **(policy or {})}}
+    if domain_key is not None:
+        task_input["domain_key"] = domain_key
+    created = create_task(TaskInput(**task_input), str(uuid4()))
     mutate_input(created["task_id"], Confirmation(expected_revision=1,
         context_hash=created["context_hash"]), str(uuid4()), True)
     started = start_run(created["task_id"], StartRun(expected_revision=1,
@@ -48,13 +51,125 @@ def quality_refs(state):
 
 
 def proposal(state):
-    titles = [u["title"] for u in state["plan"]["units"]]
+    units = state["plan"]["units"] or [{"title": state["context"]["raw_input"].strip()[:40] or "合成学习单元",
+                                        "artifact_role": "tutorial"}]
     return {"conflicts": [], "teaching_arrangement": {"goals": ["保留原需求"],
         "learner_prerequisites": [], "scope": "focused", "quality_targets": ["有内容证据"],
         "quality_target_refs": quality_refs(state),
         "unresolved_conflicts": [], "generation_prompt": "Use contrasts before transfer, preserving user choices.",
-        "units": [{"title": title, "concepts": ["本学科概念"], "question_types": [], "difficulty_basis": {},
-            "quantity": None, "material_mapping": [], "acceptance_criteria": ["对应原任务"]} for title in titles]}}
+        "units": [{"title": unit["title"], "artifact_role": unit.get("artifact_role") or "tutorial",
+            "concepts": ["本学科概念"], "question_types": [], "difficulty_basis": {},
+            "quantity": None, "material_mapping": [], "acceptance_criteria": ["对应原任务"]} for unit in units]}}
+
+
+def test_resolve_task_keeps_explicit_fields_and_consumes_only_unresolved_model_candidates():
+    from app.v2.contracts import TaskInput
+    from app.v2.resolver import resolve_task
+
+    explicit = TaskInput(
+        title="显式字段", raw_input="按显式选择生成。",
+        domain_key="math_logic", generation_scope="focused",
+    )
+    resolved = resolve_task(
+        explicit.model_dump(), explicit.model_fields_set,
+        proposal={"domain_key": "cs_it", "generation_scope": "system"},
+    )
+    assert resolved["domain_key"] == "math_logic"
+    assert resolved["generation_scope"] == "focused"
+    assert resolved["task_intent"]["intent_resolution"]["domain_key"]["source"] == "explicit"
+    assert resolved["task_intent"]["intent_resolution"]["domain_key"]["model_candidate"] == "cs_it"
+    assert resolved["task_intent"]["intent_resolution"]["generation_scope"]["source"] == "explicit"
+    assert resolved["task_intent"]["intent_resolution"]["generation_scope"]["model_candidate"] == "system"
+
+    implicit = TaskInput(title="未显式字段", raw_input="围绕这个概念组织学习。")
+    assert "domain_key" not in implicit.model_fields_set
+    assert "generation_scope" not in implicit.model_fields_set
+    resolved = resolve_task(
+        implicit.model_dump(), implicit.model_fields_set,
+        proposal={"domain_key": "math_logic", "generation_scope": "system"},
+    )
+    assert resolved["domain_key"] == "math_logic"
+    assert resolved["generation_scope"] == "system"
+    assert resolved["task_intent"]["intent_resolution"]["domain_key"]["source"] == "model_candidate"
+    assert resolved["task_intent"]["intent_resolution"]["generation_scope"]["source"] == "model_candidate"
+    assert "model_candidate" not in resolved["task_intent"]["intent_resolution"]["domain_key"]
+
+
+def test_resolve_task_does_not_claim_missing_proposal_domain_as_general_candidate():
+    from app.v2.contracts import TaskInput
+    from app.v2.resolver import resolve_task
+
+    implicit = TaskInput(title="未指定学科", raw_input="围绕这个概念组织学习。")
+    resolved = resolve_task(
+        implicit.model_dump(), implicit.model_fields_set,
+        proposal={"generation_scope": "focused", "intent_resolution": {}},
+    )
+
+    row = resolved["task_intent"]["intent_resolution"]["domain_key"]
+    assert resolved["domain_key"] == "general"
+    assert row["source"] == "local_candidate"
+    assert "model_candidate" not in row
+
+
+def test_A_unresolved_domain_does_not_inject_default_assets_and_refreezes_once(client, monkeypatch):
+    from app.v2 import inference, worker
+    from app.db import SessionLocal
+    from app.models import EvaluationFramework
+
+    with SessionLocal() as db:
+        db.add(EvaluationFramework(
+            id="math-logic-framework-fixture",
+            title="数学评价框架",
+            domain_key="math_logic",
+            version=1,
+            source_text="fixture",
+            source_hash="a" * 64,
+            standards="[]",
+            source_map="{}",
+            status="active",
+        ))
+        db.commit()
+
+    rid, epoch = queued(client, monkeypatch, domain_key=None)
+    seen = []
+
+    def invoke(*args, **kw):
+        seen.append(deepcopy(kw))
+        assert kw["stage"] == "understanding"
+        data = kw["data"]
+        assert "domain_key" not in data["explicit"]
+        assert data["provisional"]["authoritative"] is False
+        assert data["provisional"]["source"] == "request_default_or_local_candidate"
+        assert data["provisional"]["fields"]["domain_key"] == "general"
+        assert not any(
+            str(entry.get("source_id", "")).startswith(("subject-understanding:", "evaluation-framework:"))
+            for entry in kw["entries"]
+        )
+        value = proposal(state_of(rid))
+        value.update(
+            domain_key="math_logic", branch="", scene="knowledge_tutorial",
+            artifact_role="tutorial", generation_scope="focused",
+        )
+        return value, {"call_id": "synthetic-A-intent"}
+
+    monkeypatch.setattr(inference, "invoke", invoke)
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+    state = state_of(rid)
+
+    assert len(seen) == 1 and [row["stage"] for row in seen] == ["understanding"]
+    assert state["context"]["domain_key"] == "math_logic"
+    assert state["context"]["task_intent"]["intent_resolution"]["domain_key"]["source"] == "model_candidate"
+    assert all(profile["domain_key"] == "math_logic" for profile in state["context"]["quality_profiles"])
+    assert {item["domain_key"] for item in state["context"]["subject_understanding"]["subjects"]} == {"math_logic"}
+    assert state["context"]["evaluation_frameworks"]["domain_keys"] == ["math_logic"]
+    assert "math_logic" in {
+        item["domain_key"] for item in state["context"]["evaluation_frameworks"]["frameworks"]
+    }
+    assert state["plan"]["quality_target_rebinding"][-1]["reason"] == (
+        "A_intent_resolution_rebound_complete_frozen_quality_target_set"
+    )
+    assert state["plan"]["quality_target_rebinding"][-1]["source_domains"] == ["general"]
+    assert state["plan"]["quality_target_rebinding"][-1]["target_domains"] == ["math_logic"]
 
 
 @pytest.mark.parametrize("mode,value,research,network_expected,planning_expected", [
@@ -127,11 +242,10 @@ def test_A_reads_bounded_sources_and_B_C_share_only_actual_evidence(client, monk
         assert kw["data"]["raw_request"] == initial["context"]["raw_input"]
         assert kw["data"]["explicit"] == {
             k: v for k, v in planning_context(initial["context"]).items()
-            if k not in {"import_understanding", "knowledge_sources"}
-        } | {
-            "knowledge_sources": initial["context"].get("knowledge_sources", []),
-            "knowledge_guidance_excluded": initial["context"].get("knowledge_guidance_excluded", []),
+            if k in initial["context"].get("explicit_fields", [])
         }
+        assert kw["data"]["provisional"]["authoritative"] is False
+        assert kw["data"]["provisional"]["fields"]
         if len(turns) == 1:
             return {"tool_requests": [{"name": "search_sources", "query": "concept contrast transfer"}]}, {"call_id": "A-search"}
         if len(turns) == 2:

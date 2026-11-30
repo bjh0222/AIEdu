@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VersionRead } from "@/lib/v2/api";
 import Prose from "@/components/reader/Prose";
 import { sendReaderChat, type ChatContextUnit, type ChatMessageView, type ChatScope } from "@/lib/v2/chat-api";
@@ -44,6 +44,12 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
   const [quote, setQuote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const followLatestRef = useRef(true);
+  const composingRef = useRef(false);
+  const compositionEndedAtRef = useRef(Number.NEGATIVE_INFINITY);
 
   const units = useMemo(() => read?.content.units ?? [], [read]);
   const currentUnit = units.find((u) => u.unit_id === currentUnitId) ?? units[0];
@@ -57,13 +63,65 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
       const range = selection.getRangeAt(0);
       const node = range.commonAncestorContainer;
       const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element;
-      if (!element?.closest(".prose")) return;
+      const prose = element?.closest(".prose");
+      // 聊天回答和知识卡同样使用 Prose；只有教程正文中的选字应成为答疑引用。
+      if (!prose?.closest(".sheet-wrap") || prose.closest(".chat-messages")) return;
       const text = selection.toString().replace(/\s+/g, " ").trim();
       if (text) setQuote(text.slice(0, 4000));
     };
     document.addEventListener("selectionchange", capture);
     return () => document.removeEventListener("selectionchange", capture);
   }, []);
+
+
+  const scrollToLatest = useCallback((behavior: ScrollBehavior = "auto") => {
+    followLatestRef.current = true;
+    requestAnimationFrame(() => {
+      const node = messagesRef.current;
+      if (node) node.scrollTo({ top: node.scrollHeight, behavior });
+    });
+  }, []);
+
+  const resizeInput = useCallback(() => {
+    const node = textareaRef.current;
+    if (!node) return;
+    node.style.height = "auto";
+    node.style.height = `${Math.min(120, Math.max(58, node.scrollHeight))}px`;
+  }, []);
+
+  useEffect(() => {
+    resizeInput();
+  }, [question, open, resizeInput]);
+
+  useEffect(() => {
+    if (!open) return;
+    const vv = window.visualViewport;
+    window.addEventListener("resize", resizeInput);
+    vv?.addEventListener("resize", resizeInput);
+    return () => {
+      window.removeEventListener("resize", resizeInput);
+      vv?.removeEventListener("resize", resizeInput);
+    };
+  }, [open, resizeInput]);
+
+  useEffect(() => {
+    if (open) scrollToLatest();
+  }, [activeId, active?.messages.length, busy, open, scrollToLatest]);
+
+  // Markdown / KaTeX / 图片会继续撑高内容；输入框、范围选择和会话列表也会压缩消息区。
+  // 用户仍在底部时始终贴合最新回答；向上阅读旧消息后暂停自动跟随。
+  useEffect(() => {
+    if (!open) return;
+    const content = messagesContentRef.current;
+    const viewport = messagesRef.current;
+    if (!content || !viewport || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followLatestRef.current) scrollToLatest();
+    });
+    observer.observe(content);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [activeId, open, scrollToLatest]);
 
 
   function addMessage(sessionId: string, message: ChatMessageView) {
@@ -98,6 +156,9 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
 
     const sessionId = active.id;
     const sentQuote = quote;
+    followLatestRef.current = true;
+    // 手机发送后收起软键盘，给回答留出可视高度；桌面端保留输入焦点，便于连续追问。
+    if (sessionsCollapsed) textareaRef.current?.blur();
     addMessage(sessionId, { id: crypto.randomUUID(), role: "user", content: prompt, quote: sentQuote || undefined });
     setQuestion(""); setQuote(""); setBusy(true); setError("");
     try {
@@ -119,6 +180,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
 
   function newSession() {
     const nextId = `chat-${Date.now()}`;
+    followLatestRef.current = true;
     setSessions((items) => [...items, { id: nextId, title: "新会话", messages: [] }]);
     setActiveId(nextId);
     setError("");
@@ -127,17 +189,17 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
   }
 
   return (
-    <aside className="chat-rail" aria-label="AI 聊天" hidden={!open} style={{
+    <aside className={`chat-rail${sessionsCollapsed ? " chat-rail-phone" : ""}`} aria-label="AI 聊天" hidden={!open} style={{
       position: "relative", display: open ? "flex" : "none",
-      flexDirection: "column", gap: 12, padding: 14, borderRadius: 14,
+      flexDirection: "column", gap: sessionsCollapsed ? 6 : 12, padding: sessionsCollapsed ? 4 : 14, borderRadius: 14,
       border: "1px solid var(--line)", background: "color-mix(in srgb, var(--surface) 92%, transparent)", minHeight: 0,
     }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+      <header className="chat-rail-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <h2 className="chat-title">Tips</h2>
         <button className="btn btn-quiet btn-sm" onClick={() => onOpenChange(false)} aria-label="折叠聊天（Shift+F6）" title="折叠聊天（Shift + F6）">⇥</button>
       </header>
 
-      <div className="panel" style={{ flex: "0 0 auto", padding: 8 }} aria-label="上下文范围">
+      <div className="panel chat-scope" style={{ flex: "0 0 auto", padding: 8 }} aria-label="上下文范围">
         <div className="seg" role="group" aria-label="上下文范围">
           {(Object.entries(SCOPE_LABEL) as [ChatScope, string][]).map(([value, label]) => (
             <button key={value} aria-pressed={scope === value} onClick={() => setScope(value)}>{label}</button>
@@ -162,7 +224,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
       </div>
 
       {width >= 300 && !sessionsCollapsed && (
-        <div className="panel" style={{ flex: "0 0 auto", maxHeight: 96, overflow: "auto", padding: 7, fontSize: 12 }} aria-label="聊天会话">
+        <div className="panel chat-sessions" style={{ flex: "0 0 auto", maxHeight: 96, overflow: "auto", padding: 7, fontSize: 12 }} aria-label="聊天会话">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
             <small className="muted">会话</small>
             <button className="btn btn-quiet btn-sm" onClick={newSession}>＋ 新会话</button>
@@ -182,7 +244,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
         </div>
       )}
       {width >= 300 && sessionsCollapsed && (
-        <details className="panel chat-sessions" aria-label="聊天会话" style={{ flex: "0 0 auto", padding: "7px 10px", fontSize: 12 }}>
+        <details className="panel chat-sessions chat-sessions-collapsed" aria-label="聊天会话" style={{ flex: "0 0 auto", padding: "7px 10px", fontSize: 12 }}>
           <summary style={{ cursor: "pointer" }}>
             会话（{sessions.length}）
             <button className="btn btn-quiet btn-sm" onClick={(e) => { e.preventDefault(); e.stopPropagation(); newSession(); }}>＋ 新会话</button>
@@ -202,35 +264,53 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
         </details>
       )}
 
-      <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", display: "grid", gap: 8, alignContent: "start", paddingRight: 2 }}>
-        {active?.messages.map((m) => (
-          <article key={m.id} className="panel panel-pad"
-            style={{ borderColor: m.role === "user" ? "var(--primary)" : "var(--line)", padding: 7, fontSize: 12 }} aria-label={m.role === "user" ? "用户消息" : "模型回答"}>
-            <b className="muted" style={{ fontSize: 12 }}>{m.role === "user" ? "我" : "助手"}</b>
-            {m.quote && <p className="hint" style={{ marginTop: 4 }}>已捕获引用</p>}
-            {m.role === "assistant"
-              ? <div className="chat-prose" style={{ marginTop: 4 }}><Prose source={m.content} /></div>
-              : <div style={{ whiteSpace: "pre-wrap", marginTop: 4 }}>{m.content}</div>}
-          </article>
-        ))}
+      <div className="chat-messages" ref={messagesRef} role="log" aria-live="polite" aria-relevant="additions" aria-busy={busy} aria-label="聊天消息"
+        onScroll={() => {
+          const node = messagesRef.current;
+          if (node) followLatestRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+        }}
+        style={{ flex: "1 1 0", minHeight: 0, overflowY: "auto", display: "grid", gap: 8, alignContent: "start", paddingRight: 2 }}>
+        <div className="chat-message-list" ref={messagesContentRef}>
+          {active?.messages.map((m) => (
+            <article key={m.id} className="panel panel-pad"
+              style={{ borderColor: m.role === "user" ? "var(--primary)" : "var(--line)", padding: 7, fontSize: 12 }} aria-label={m.role === "user" ? "用户消息" : "模型回答"}>
+              <b className="muted" style={{ fontSize: 12 }}>{m.role === "user" ? "我" : "助手"}</b>
+              {m.quote && <p className="hint" style={{ marginTop: 4 }}>已捕获引用</p>}
+              {m.role === "assistant"
+                ? <div className="chat-prose" style={{ marginTop: 4 }}><Prose source={m.content} /></div>
+                : <div className="chat-user-text" style={{ whiteSpace: "pre-wrap", marginTop: 4 }}>{m.content}</div>}
+            </article>
+          ))}
+        </div>
         {busy && <p className="hint" role="status">正在请求模型…</p>}
       </div>
 
-      <form className="panel panel-pad" style={{ flex: "0 0 auto", padding: 8, display: "grid", gap: 6 }} onSubmit={submit}>
+      <form className="panel panel-pad chat-compose" style={{ flex: "0 0 auto", padding: 8, display: "grid", gap: 6 }} onSubmit={submit}>
         {error && <p className="err" role="alert" style={{ margin: 0 }}>{error}</p>}
         <label className="sr-only" htmlFor="reader-chat-input">聊天输入</label>
-        <textarea id="reader-chat-input" value={question} rows={2}
-          placeholder="输入问题，Enter 发送" style={{ resize: "vertical", minHeight: 58 }}
+        <textarea ref={textareaRef} id="reader-chat-input" className="chat-input" value={question} rows={2}
+          enterKeyHint="send" autoComplete="off" placeholder="输入问题，Enter 发送"
+          style={{ resize: "none", minHeight: 58, maxHeight: 120 }}
+          onFocus={() => scrollToLatest()}
           onChange={(e) => setQuestion(e.target.value)}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+            compositionEndedAtRef.current = performance.now();
+          }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            const imeEnter = composingRef.current
+              || e.nativeEvent.isComposing
+              || e.nativeEvent.keyCode === 229
+              || performance.now() - compositionEndedAtRef.current < 50;
+            if (e.key === "Enter" && !e.shiftKey && !imeEnter) {
               e.preventDefault();
               void submit(e);
             }
           }}
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <small className="muted">范围：{SCOPE_LABEL[scope]}{quote ? " · 有引用" : ""}</small>
+          <small className="muted chat-compose-meta">范围：{SCOPE_LABEL[scope]}{quote ? " · 有引用" : ""}</small>
           <button className="btn btn-primary btn-sm" type="submit" disabled={busy || !question.trim()}>发送</button>
         </div>
       </form>

@@ -193,6 +193,19 @@ class RepairRequest(Revision):
     location_hash: str
 
 
+class PromptPolishRequest(Contract):
+    raw_input: str = Field(min_length=1, max_length=20000)
+
+
+class PromptPolishResponse(Contract):
+    polished_prompt: str
+    assumptions: list[str]
+    warnings: list[str]
+    skill_id: str
+    skill_version: int
+    skill_hash: str
+
+
 class DomainError(Exception):
     def __init__(self, code: str, status: int = 409, **details):
         self.code, self.status, self.details = code, status, details

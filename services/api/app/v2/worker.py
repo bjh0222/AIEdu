@@ -417,7 +417,6 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
     from .resolver import spec_entries
     from .planning import (
         BLUEPRINT_EXECUTION_INSTRUCTION,
-        blueprint_forbids_method_overview,
         validate_blueprint_execution,
     )
     manifest = {"schema_version": "aiedu.prompt-manifest.v1", "context_hash": state["context"]["context_hash"],
@@ -488,7 +487,6 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
             output_schema = item_schema(planned)
             messages[0]["content"] = (
                 "按unit.output_design及unit.teaching_arrangement生成当前方法/主题的完整内容，只输出JSON。"
-                "method_overview独立说明方法原理、适用条件、选择步骤与易错处，不能夹在第一个题干里。"
                 "items数量必须精确满足unit.teaching_arrangement.quantity；constructed_response_only表示全部计算/证明/多问大题，不是判断/选择题。"
                 "每题必须真正满足冻结difficulty_target，先构造需要非套路决策、概念联动、参数分支或迁移的任务，"
                 "再列出该题实际difficulty_basis；不得用伪造步骤数量、增加算量、换数字或难度词达标。"
@@ -519,7 +517,6 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
             "quote must occur uniquely in an item's stem or displayed answer (or body), verbatim. "
             "This records source use only, not truth or measured benefit. Do not claim use when it is irrelevant.")
     blueprint_execution = None
-    method_overview_normalization = None
     if state["plan"].get("blueprint"):
         output_schema = deepcopy(output_schema)
         output_schema["blueprint_execution"] = {
@@ -601,20 +598,10 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                     # Dispatch succeeded and is already settled; schema
                     # validation is a distinct local processing failure.
                     raise
-                if planned.get("format_contract") == ADAPTIVE_LAYOUT:
-                    overview = output.get("method_overview")
-                    if not isinstance(overview, str) or (planned["output_design"]["mode"] == "method_practice" and not overview.strip()):
-                        raise DomainError("METHOD_OVERVIEW_REQUIRED", 422)
-                    if overview.strip() and blueprint_forbids_method_overview(state["plan"].get("blueprint")):
-                        method_overview_normalization = {
-                            "method_version": "blueprint-overview-projection.v1",
-                            "action": "suppressed",
-                            "reason": "blueprint_forbids_learner_facing_method_overview",
-                            "original_hash": sha(overview),
-                            "original_codepoints": len(overview),
-                        }
-                        overview = ""
-                    planned = planned | {"method_overview": overview}
+                if planned.get("format_contract") == ADAPTIVE_LAYOUT and isinstance(output.get("method_overview"), str):
+                    # Kept as an audit record of what B proposed, never projected
+                    # into the body: A's output_design owns the unit's layout.
+                    planned = planned | {"method_overview": output["method_overview"]}
                 body = render_unit_items(items, planned)
             else:
                 body = output.get("body")
@@ -657,8 +644,6 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
         unit["items"] = items
     if blueprint_execution is not None:
         unit["blueprint_execution"] = blueprint_execution
-    if method_overview_normalization is not None:
-        unit["method_overview_normalization"] = method_overview_normalization
     if network_trace:
         unit["network_research"] = network_trace
     if knowledge_bundle["selected"]:
@@ -676,13 +661,11 @@ def exercise_source_instruction(planned, material_chunks):
         # The normal material loader should reject this earlier. Never turn a
         # missing required injection into permission to invent replacement data.
         raise DomainError("MATERIAL_INCOMPLETE", 422)
-    from .adaptive_format import LAYOUT
-    overview = ("方法说明必须单独写入method_overview，不能塞入题干或泄露题目答案。" if planned.get("format_contract") == LAYOUT else
-                "需要方法概述时可写在对应题干中，不增加冻结模板之外的外壳栏目。")
     return ("本单元没有指定参考材料，这是允许的自主命题任务，不是材料缺失。"
             "依据context.raw_input、用户硬要求与本单元教学安排生成实质题目和同item答案；"
             "不得因为material_chunks为空而返回空items，也不得声称题目来自未提供的材料。"
-            "用户明确要求的题型方法、适用条件和每类题量须完整覆盖；" + overview)
+            "用户明确要求的题型方法、适用条件和每类题量须完整覆盖；"
+            "需要方法概述时可写在对应题干中，不增加冻结模板之外的外壳栏目。")
 
 
 def context_for_unit(context, unit):
@@ -777,19 +760,32 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
     if not state.get("intent_pending"):
         return
     from .inference import invoke
-    from .resolver import bind_specs, build_units, resolve_task, spec_entries
+    from .resolver import (bind_specs, build_units, canonical_artifact_role,
+                           resolve_task, spec_entries)
     from ..learning.disciplines import SUBJECTS
-    from .tasks import context_of, goal
+    from .tasks import context_of, goal, live_context, research_policy
     from .planning import (skill, arrangement, apply_arrangement, planning_context,
                            TeachingArrangement, IntegrationPlan, A_SOURCE_INSTRUCTION,
                            A1_BLUEPRINT_INSTRUCTION, bind_a1_artifact,
                            planning_research_projection)
     from .adaptive_format import POLICY_PROMPT, apply_design
     planning_skill = skill()
+    explicit_fields = set(state["context"].get("explicit_fields", []))
+    domain_was_explicit = (
+        "domain_key" in explicit_fields
+        or ("subject_bindings" in explicit_fields
+            and bool(state["context"].get("subject_bindings")))
+    )
     from .understanding_assets import manifest_entries as understanding_manifest_entries
-    understanding_entries = understanding_manifest_entries(state["context"], "A")
+    understanding_entries = (
+        understanding_manifest_entries(state["context"], "A")
+        if domain_was_explicit else []
+    )
     from .knowledge_assets import framework_manifest_entries
-    framework_entries = framework_manifest_entries(state["context"], "A")
+    framework_entries = (
+        framework_manifest_entries(state["context"], "A")
+        if domain_was_explicit else []
+    )
     selected_materials = []
     with SessionLocal() as db:
         for mid in state["context"].get("material_ids", []):
@@ -815,22 +811,30 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
     from .knowledge import planning_experience
     experience = planning_experience(state["context"])
     planning_view = planning_context(state["context"])
+    intent_fields = {k: v for k, v in planning_view.items()
+                     if k not in {"import_understanding", "knowledge_sources"}}
+    unresolved_fields = ("domain_key", "scene", "artifact_role",
+                         "generation_scope", "spec_bindings", "requested_artifacts")
     intent_request = dict(stage="understanding", unit_id="task-intent",
         role="understanding", data={"raw_request": state["context"]["raw_input"],
-            "explicit": {
-                **{k: v for k, v in planning_view.items()
-                   if k not in {"import_understanding", "knowledge_sources"}},
-                "knowledge_sources": experience["selected"],
-                "knowledge_guidance_excluded": experience["excluded"],
+            "explicit": {k: v for k, v in intent_fields.items() if k in explicit_fields},
+            "unresolved": {k: True for k in unresolved_fields if k not in explicit_fields},
+            "provisional": {
+                "authoritative": False,
+                "source": "request_default_or_local_candidate",
+                "fields": {k: intent_fields[k] for k in unresolved_fields
+                           if k not in explicit_fields and k in intent_fields},
             },
+            "knowledge_sources": experience["selected"],
+            "knowledge_guidance_excluded": experience["excluded"],
             "teaching_arrangement_json_schema": TeachingArrangement.model_json_schema(),
             "import_understanding": state["context"].get("import_understanding", []),
             "planning_skill": planning_skill, "selected_materials": selected_materials,
             "existing_layout": [{k: u.get(k) for k in ("unit_key", "title", "artifact_role", "depends_on", "material_chunk_ids")} for u in state["plan"]["units"]],
             "catalog": [{"key": k, "name": n} for k,n,_ in SUBJECTS],
             "scenes": ["default_tutorial", "knowledge_tutorial", "practical_tutorial", "reading_guide", "exercise", "exam_paper"]},
-        system="Infer a task intent from the complete natural-language request. Return JSON {domain_key,branch,scene,generation_scope:focused|system,outline:[{title}],conflicts:[],teaching_arrangement:...}. Match the supplied teaching_arrangement_json_schema, INCLUDING output_design and integration_plan. Use the planning_skill to decide organization, actual method/topic groups, substantive question forms, per-category quantity and quantitative prior difficulty targets before freezing. Decide task-specifically which generated units need cross-chapter synthesis, which need a part summary, and whether a whole-tutorial summary is actually required; do not add a summary merely because a template mentions one. Represent every integration section as one book_level unit whose title equals the section title, whose depends_on_titles equal covers_titles, and which is ordered after all units it synthesizes. Each integration section must state the concrete required_content B must establish from the actual generated upstream content. Each unit artifact_role is one canonical primary role; answer is a projection, never a composite role value. Express cross-unit dependencies using exact depends_on_titles. Explicitly consume imported profile/rubric identities when supplied: copy every bound profile/rule identity and criterion hash exactly into quality_target_refs. For every item-bearing unit, provide a question_blueprint whose positive quantities sum exactly to unit.quantity and whose forms match output_design; bind misconception groups and knowledge-chain evidence to actual frozen nodes/sources. Exactly two scope levels: focused for a topic with necessary prerequisites, system for a full module; focused does not mean one fixed template section. Preserve explicitly selected domain, scope and source assets, not inapplicable template defaults. Only real mutually incompatible user requirements are conflicts. Questions and answers are planned together. Do not generate learner content or runtime authority." + POLICY_PROMPT,
-        entries=spec_entries(state["context"], "planning") + [
+        system="Infer a task intent from the complete natural-language request. Return JSON {domain_key,branch,scene,artifact_role,generation_scope:focused|system,outline:[{title}],conflicts:[],intent_resolution:{...},teaching_arrangement:...}. The explicit object is authoritative; provisional fields are request defaults or local candidates and are NOT user authorization. For every unresolved field, infer the value from the complete request rather than preserving the provisional default. Infer domain_key, scene/artifact_role and generation_scope; keep intent_resolution evidence, confidence and ambiguities for low-confidence or ambiguous decisions. Match the supplied teaching_arrangement_json_schema, INCLUDING output_design and integration_plan. Use the planning_skill to decide organization, actual method/topic groups, substantive question forms, per-category quantity and quantitative prior difficulty targets before freezing. Decide task-specifically which generated units need cross-chapter synthesis, which need a part summary, and whether a whole-tutorial summary is actually required; do not add a summary merely because a template mentions one. Represent every integration section as one book_level unit whose title equals the section title, whose depends_on_titles equal covers_titles, and which is ordered after all units it synthesizes. Each integration section must state the concrete required_content B must establish from the actual generated upstream content. Each unit artifact_role is one canonical primary role; answer is a projection, never a composite role value. Express cross-unit dependencies using exact depends_on_titles. Explicitly consume imported profile/rubric identities when supplied: copy every bound profile/rule identity and criterion hash exactly into quality_target_refs. For every item-bearing unit, provide a question_blueprint whose positive quantities sum exactly to unit.quantity and whose forms match output_design; bind misconception groups and knowledge-chain evidence to actual frozen nodes/sources. Exactly two scope levels: focused for a topic with necessary prerequisites, system for a full module; focused does not mean one fixed template section. Preserve explicitly selected domain, scope and source assets, not inapplicable template defaults. Only real mutually incompatible user requirements are conflicts. Questions and answers are planned together. Parallelism is the default: declare depends_on_titles only when a unit must consume another unit's actually generated content (its conclusions, definitions, numbering, or the items it synthesizes); chapter order, topical progression, reading sequence or teaching logic alone is not a dependency, so leave it empty and let those units generate concurrently. Wire only the real synthesis units (cross-chapter integration, whole-document summary) to what they summarize, and never chain the whole unit sequence merely to impose generation order. Do not generate learner content or runtime authority." + POLICY_PROMPT,
+        entries=(spec_entries(state["context"], "planning") if "spec_bindings" in explicit_fields else []) + [
             {"source_id": planning_skill["skill_id"], "version": planning_skill["version"],
              "sha256": planning_skill["hash"], "consumer": "A"}] + understanding_entries
             + framework_entries + experience["entries"],
@@ -961,7 +965,8 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
         content = teaching["content"]
         design = content.get("output_design") or {}
         substantive = [u for u in content["units"] if u.get("artifact_role") != "book_level"]
-        if ("tutorial" in state["context"].get("requested_artifacts", [])
+        actual_roles = {canonical_artifact_role(u.get("artifact_role")) for u in substantive}
+        if (actual_roles & {"tutorial", "chapter", "cheatsheet"}
                 and design.get("mode") in {"tutorial", "reading", "custom"}
                 and len(substantive) >= 2 and content.get("integration_plan") is None):
             corrected, correction_audit = invoke(
@@ -1000,7 +1005,25 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
         fence(obj, worker, epoch)
         current = load(obj.state_json)
         owner = goal(db, obj.goal_id)
-        context = context_of(bind_specs(db, resolve_task(current["context"], proposal=result)), owner.input_revision)
+        resolved = resolve_task(
+            current["context"],
+            explicit_fields=current["context"].get("explicit_fields", []),
+            proposal=result,
+        )
+        resolved["research_policy"] = research_policy(resolved)
+        from .knowledge import freeze_guidance
+        from .insights import freeze_profile
+        from .import_profiles import freeze_import_profiles
+        from .understanding_assets import freeze_subject_understanding
+        from .knowledge_assets import freeze_evaluation_frameworks
+        frozen = freeze_import_profiles(
+            db, freeze_profile(db, freeze_guidance(db, bind_specs(db, resolved)))
+        )
+        frozen = freeze_evaluation_frameworks(db, frozen)
+        context = context_of(
+            live_context(db, freeze_subject_understanding(frozen)), owner.input_revision
+        )
+        experience = planning_experience(context)
         if adaptive and content.get("output_design") is None:
             from .adaptive_format import derive_output_design
             content["output_design"] = derive_output_design(

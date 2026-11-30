@@ -151,7 +151,7 @@ def test_quality_refs_require_exact_profile_rule_hashes_and_complete_coverage():
         frozen(ctx, no_display)
 
 
-def test_a_scene_change_rebinds_only_matching_refs_to_one_equivalent_target_rule():
+def test_a_scene_change_rebinds_complete_unique_target_quality_set():
     from app.v2.planning import rebind_quality_target_refs
     from app.v2.profiles import domain_profile
 
@@ -162,6 +162,11 @@ def test_a_scene_change_rebinds_only_matching_refs_to_one_equivalent_target_rule
     rebound, changes = rebind_quality_target_refs(content, source, target)
     assert len(changes) == 1
     assert rebound["quality_target_refs"] == quality_refs(target["quality_profiles"])
+    assert changes[0]["reason"] == "A_intent_resolution_rebound_complete_frozen_quality_target_set"
+    assert changes[0]["source_domains"] == ["math_logic"]
+    assert changes[0]["target_domains"] == ["math_logic"]
+    assert changes[0]["source_scenes"] == ["exercise"]
+    assert changes[0]["target_scenes"] == ["knowledge_tutorial"]
 
     ambiguous = deepcopy(target)
     duplicate = deepcopy(ambiguous["quality_profiles"][0])
@@ -174,6 +179,58 @@ def test_a_scene_change_rebinds_only_matching_refs_to_one_equivalent_target_rule
     forged["quality_target_refs"][0]["criterion_hash"] = "0" * 64
     unchanged, changes = rebind_quality_target_refs(forged, source, target)
     assert changes == [] and unchanged == forged
+
+
+def test_cross_domain_A_decision_rebinds_general_refs_to_complete_math_quality_set():
+    from app.v2.planning import rebind_quality_target_refs
+
+    source = context("general")
+    content = arrangement(source)
+    target = context("math_logic")
+    rebound, changes = rebind_quality_target_refs(content, source, target)
+
+    assert rebound["quality_target_refs"] == quality_refs(target["quality_profiles"])
+    assert len(changes) == 1
+    audit = changes[0]
+    assert audit["source_domains"] == ["general"]
+    assert audit["target_domains"] == ["math_logic"]
+    assert audit["source_profile_ids"] == ["general.exercise"]
+    assert audit["target_profile_ids"] == ["math_logic.exercise"]
+    assert audit["source_rule_ids"] == ["general.exercise.professional"]
+    assert audit["target_rule_ids"] == ["math_logic.exercise.professional"]
+    assert audit["source_refs"] == quality_refs(source["quality_profiles"])
+    assert audit["target_refs"] == quality_refs(target["quality_profiles"])
+
+
+def test_rebind_accepts_multiple_unique_target_rules_but_rejects_duplicate_rule_identity():
+    from app.v2.check_criteria import rule_criterion
+    from app.v2.planning import rebind_quality_target_refs
+
+    source = context("general")
+    content = arrangement(source)
+    target = context("math_logic")
+    profile = target["quality_profiles"][0]
+    second = deepcopy(profile["rules"][0])
+    second["rule_id"] = "math_logic.exercise.secondary"
+    second["criterion"] = "Secondary target-specific evidence must also be present."
+    second["source_ref"] = "test:secondary-rule"
+    second["criterion_hash"] = rule_criterion(second)["criterion_hash"]
+    profile["rules"].append(second)
+    profile["profile_hash"] = digest({k: v for k, v in profile.items() if k != "profile_hash"})
+
+    rebound, changes = rebind_quality_target_refs(content, source, target)
+    assert rebound["quality_target_refs"] == quality_refs(target["quality_profiles"])
+    assert len(rebound["quality_target_refs"]) == 2
+    assert changes[0]["target_rule_ids"] == [
+        "math_logic.exercise.professional", "math_logic.exercise.secondary"
+    ]
+
+    ambiguous = deepcopy(target)
+    ambiguous["quality_profiles"][0]["rules"].append(
+        deepcopy(ambiguous["quality_profiles"][0]["rules"][0])
+    )
+    unchanged, changes = rebind_quality_target_refs(content, source, ambiguous)
+    assert changes == [] and unchanged == content
 
 
 @pytest.mark.parametrize("fault,code", [

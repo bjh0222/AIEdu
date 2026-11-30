@@ -21,6 +21,10 @@ def review_skill() -> dict:
     return _load("review_skill.md", "assessment-review", 3)
 
 
+def prompt_polish_skill() -> dict:
+    return _load("prompt_polish_skill.md", "prompt-polish", 2)
+
+
 def entry(skill: dict, consumer: str = "C") -> dict:
     return {"source_id": skill["skill_id"], "version": skill["version"],
             "sha256": skill["hash"], "consumer": consumer,

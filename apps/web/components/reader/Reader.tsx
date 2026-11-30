@@ -56,7 +56,7 @@ export default function Reader({ taskId }: { taskId: string }) {
   const [chatOpen, setChatOpen] = useState(true);
   // 2026-11-27 手机问答 sheet：ReaderChat 常挂载保留会话历史；仅显隐切换。
   const [chatSheetOpen, setChatSheetOpen] = useState(false);
-  const [kbLift, setKbLift] = useState(0);
+  const [chatViewport, setChatViewport] = useState<{ width: number; height: number; offsetTop: number; offsetLeft: number } | null>(null);
   // 2026-11-23 平板适配：视口分层（desktop≥1280 / tablet-land 1024-1279 / tablet-port 768-1023 / phone<768）与目录侧栏开合。
   const tier = useViewportTier();
   const [rulerOpen, setRulerOpen] = useState<boolean | null>(null);
@@ -67,6 +67,8 @@ export default function Reader({ taskId }: { taskId: string }) {
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [pins, setPins] = useState<PinState[]>([]);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const chatPanelRef = useRef<HTMLDivElement>(null);
+  const chatReturnFocusRef = useRef<HTMLElement | null>(null);
 
   // 目录侧栏开合：未设置时按视口默认（桌面展开、平板折叠），设置后按持久化值。
   useEffect(() => {
@@ -177,21 +179,46 @@ export default function Reader({ taskId }: { taskId: string }) {
   }, [headings, answersOpen]);
 
   useEffect(() => {
-    if (!focus) return;
-    const k = (e: KeyboardEvent) => e.key === "Escape" && setFocus(false);
+    // 手机问答 sheet 打开时，Escape 只关闭 sheet，不同时退出专注阅读。
+    if (!focus || chatSheetOpen) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || (e as KeyboardEvent & { keyCode?: number }).keyCode === 229) return;
+      if (e.key === "Escape") setFocus(false);
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [focus]);
+  }, [focus, chatSheetOpen]);
 
-  // 2026-11-27 手机键盘补偿：visualViewport 高度差上移面板（iOS 布局视口不收缩时兜底）。
+  // 2026-11-27 手机软键盘：把 sheet 固定在 visualViewport 内，而不是把面板向上平移。
+  // iOS 的布局视口不一定会随键盘收缩；resize 和 scroll 都要监听，才能覆盖键盘弹出与页面回弹。
   useEffect(() => {
+    if (tier !== "phone" || !chatSheetOpen) return;
     const vv = window.visualViewport;
-    if (!vv) return;
-    const update = () => setKbLift(Math.max(0, Math.round(window.innerHeight - vv.height)));
+    let frame = 0;
+    const update = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setChatViewport({
+          width: Math.max(1, Math.round(vv?.width ?? window.innerWidth)),
+          height: Math.max(1, Math.round(vv?.height ?? window.innerHeight)),
+          offsetTop: Math.max(0, Math.round(vv?.offsetTop ?? 0)),
+          offsetLeft: Math.max(0, Math.round(vv?.offsetLeft ?? 0)),
+        });
+      });
+    };
     update();
-    vv.addEventListener("resize", update);
-    return () => vv.removeEventListener("resize", update);
-  }, []);
+    vv?.addEventListener("resize", update);
+    vv?.addEventListener("scroll", update);
+    window.addEventListener("resize", update);
+    return () => {
+      cancelAnimationFrame(frame);
+      vv?.removeEventListener("resize", update);
+      vv?.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      setChatViewport(null);
+    };
+  }, [tier, chatSheetOpen]);
 
   // 2026-11-27 真机反馈 T3：选中正文拉起问答框（用户复核：拉起太敏感）。
   // 改为「选中稳定 500ms 后 + 至少 2 个非空白字符」才拉起，拖选过程不弹。
@@ -204,7 +231,9 @@ export default function Reader({ taskId }: { taskId: string }) {
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
       const node = sel.getRangeAt(0).commonAncestorContainer;
       const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element);
-      if (!el?.closest(".prose")) return;
+      const prose = el?.closest(".prose");
+      // 只把教程正文中的选字当作引用；聊天回答也使用 Prose，不能反过来触发教程引用或拉起问答。
+      if (!prose?.closest(".sheet-wrap") || prose.closest(".chat-messages")) return;
       if (sel.toString().trim().length < 2) return;
       timer = window.setTimeout(() => setChatSheetOpen(true), 500);
     };
@@ -215,16 +244,54 @@ export default function Reader({ taskId }: { taskId: string }) {
     };
   }, [tier]);
 
-  // 2026-11-27 手机问答 sheet：Esc 关闭 + 打开期间锁定页面滚动。
+  // 2026-11-27 手机问答 sheet：焦点留在 dialog 内、不自动拉起软键盘，关闭后归还触发点。
   useEffect(() => {
     if (tier !== "phone" || !chatSheetOpen) return;
     const prev = document.body.style.overflow;
+    if (!chatReturnFocusRef.current && document.activeElement instanceof HTMLElement) {
+      chatReturnFocusRef.current = document.activeElement;
+    }
     document.body.style.overflow = "hidden";
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setChatSheetOpen(false); };
+    const k = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || (e as KeyboardEvent & { keyCode?: number }).keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setChatSheetOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const panel = chatPanelRef.current;
+      if (!panel) return;
+      const focusables = Array.from(panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], summary, [tabindex]:not([tabindex="-1"])'
+      )).filter((node) => node.getClientRects().length > 0);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        panel.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const focused = document.activeElement;
+      if (e.shiftKey && (focused === panel || focused === first || !(focused instanceof Node) || !panel.contains(focused))) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!e.shiftKey && (focused === panel || focused === last)) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
     window.addEventListener("keydown", k);
+    const focusFrame = requestAnimationFrame(() => chatPanelRef.current?.focus({ preventScroll: true }));
     return () => {
+      cancelAnimationFrame(focusFrame);
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", k);
+      const target = chatReturnFocusRef.current;
+      requestAnimationFrame(() => {
+        if (target?.isConnected) target.focus({ preventScroll: true });
+      });
     };
   }, [tier, chatSheetOpen]);
 
@@ -266,6 +333,9 @@ export default function Reader({ taskId }: { taskId: string }) {
   const rulerDocked = !focus && rulerShown && (tier === "desktop" || tier === "tablet-land");
   const rulerDockedWidth = rulerWidth;
   const chatWidthEffective = tier === "tablet-port" ? Math.min(Math.max(chatWidth, 240), 320) : chatWidth;
+  // 软键盘打开后 visualViewport 可能只剩 300–480px；此时让会话/辅助信息退让，优先保留消息与输入。
+  const chatCompact = chatViewport !== null && chatViewport.height < 480;
+  const chatModalOpen = tier === "phone" && chatSheetOpen;
   const gridColumns = focus || tier === "phone"
     ? "minmax(0, 1fr)"
     : `${rulerDocked ? `${rulerDockedWidth}px ` : ""}minmax(0, 1fr)${chatOpen ? ` ${chatWidthEffective}px` : ""}`;
@@ -316,7 +386,7 @@ export default function Reader({ taskId }: { taskId: string }) {
   return (
     <div className="reader-shell">
       <div className="progress-line" style={{ width: `${progress}%` }} aria-hidden="true" />
-      <div className="reader-top">
+      <div className="reader-top" inert={chatModalOpen || undefined}>
         {tier === "phone" ? (
           // 2026-11-27 移动端阅读优先：手机专属顶栏（返回 + 单元标题 + 目录/问答），工具收进目录 sheet。
           <>
@@ -324,7 +394,10 @@ export default function Reader({ taskId }: { taskId: string }) {
             <div className="reader-phone-title">{unit?.title ?? title}</div>
             <div className="reader-phone-actions">
               <button className="btn btn-sm" aria-pressed={drawer === "toc"} onClick={() => setDrawer(drawer === "toc" ? null : "toc")}>目录</button>
-              <button className="btn btn-sm" aria-pressed={chatSheetOpen} onClick={() => setChatSheetOpen(!chatSheetOpen)}>问答</button>
+              <button className="btn btn-sm" aria-pressed={chatSheetOpen} onClick={(event) => {
+                chatReturnFocusRef.current = event.currentTarget;
+                setChatSheetOpen(!chatSheetOpen);
+              }}>问答</button>
             </div>
           </>
         ) : (
@@ -356,13 +429,13 @@ export default function Reader({ taskId }: { taskId: string }) {
       )}
       {run.stop_reason === "external_import_no_model_calls" ? <p style={{ marginBottom: 12 }}><span className="demo-tag">外部导入</span> <span className="muted">原文已按固定版本保存；本次仅做规则解析，未调用模型。</span></p> : run.demo && <p style={{ marginBottom: 12 }}><span className="demo-tag">演示</span> <span className="muted">内容由演示模式生成，不是真实模型输出。</span></p>}
 
-      <details className="reader-knowledge disclosure" style={{ marginBottom: 20 }} onToggle={(e) => setKnowledgeOpen(e.currentTarget.open)}>
+      <details className="reader-knowledge disclosure" style={{ marginBottom: 20 }} onToggle={(e) => setKnowledgeOpen(e.currentTarget.open)} inert={chatModalOpen || undefined}>
         <summary>探索知识体系与方法卡</summary>
         {knowledgeOpen && <KnowledgeMap taskId={taskId} versionId={versionId} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
         {knowledgeOpen && read && <LearningTools key={read.version_id} taskId={taskId} read={read} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
         {knowledgeOpen && read && <SynthesisPanel key={`${read.version_id}:${read.quality_hash}`} taskId={taskId} run={run} read={read} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
       </details>
-      <div className={`reader-grid${focus ? " focus" : ""}`} style={{ gridTemplateColumns: gridColumns }}>
+      <div className={`reader-grid${focus ? " focus" : ""}`} style={{ gridTemplateColumns: gridColumns }} inert={chatModalOpen || undefined}>
         {rulerDocked && (
           <aside className="ruler" aria-label="目录与章节" style={{ width: rulerDockedWidth }}>
             {ruler}
@@ -414,12 +487,30 @@ export default function Reader({ taskId }: { taskId: string }) {
         )}
       </div>
 
-      {/* 2026-11-27 手机问答 sheet：ReaderChat 常挂载保留会话；显隐由 chatSheetOpen 控制；kbLift 为 iOS 键盘兜底。 */}
+      {/* 2026-11-27 手机问答 sheet：ReaderChat 常挂载保留会话；sheet 边界跟随 visualViewport。 */}
       {tier === "phone" && (
-        <div className={`chat-sheet${chatSheetOpen ? " open" : ""}`} aria-hidden={!chatSheetOpen}>
+        <div
+          className={`chat-sheet${chatSheetOpen ? " open" : ""}`}
+          aria-hidden={!chatSheetOpen}
+          style={chatViewport ? {
+            top: chatViewport.offsetTop,
+            left: chatViewport.offsetLeft,
+            width: chatViewport.width,
+            height: chatViewport.height,
+            right: "auto",
+            bottom: "auto",
+          } : undefined}
+        >
           <div className="scrim" onClick={() => setChatSheetOpen(false)} aria-hidden="true" />
-          <div className="chat-sheet-panel" role="dialog" aria-modal="true" aria-label="AI 聊天" style={kbLift > 0 ? { transform: `translateY(-${kbLift}px)` } : undefined}>
-            <div className="drawer-grab" role="button" aria-label="收起问答面板" onClick={() => setChatSheetOpen(false)}><span aria-hidden="true" /></div>
+          <div ref={chatPanelRef} className={`chat-sheet-panel${chatCompact ? " chat-sheet-compact" : ""}`} role="dialog" aria-modal="true" aria-label="AI 聊天" tabIndex={-1}>
+            <div className="drawer-grab" role="button" tabIndex={0} aria-label="收起问答面板"
+              onClick={() => setChatSheetOpen(false)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setChatSheetOpen(false);
+                }
+              }}><span aria-hidden="true" /></div>
             <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} open={chatSheetOpen} onOpenChange={(v) => { if (!v) setChatSheetOpen(false); }} width={400} sessionsCollapsed={true} />
           </div>
         </div>

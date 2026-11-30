@@ -416,7 +416,7 @@ Blueprint 至少包含：
   ]
 }
 
-structure.units[].depends_on_titles 必须使用现有 teaching_arrangement.units[].title 的精确字符串，不使用编号、模糊标题或 blueprint_unit_id。同时返回现有 teaching_arrangement，并继续使用现有逻辑决定组织形式、输出设计、跨章综合、知识链、误解、题目形式、题量、难度实现方式和验收标准。只返回一个完整 JSON 对象，不返回 Markdown 围栏、解释性前言或正文候选。"""
+structure.units[].depends_on_titles 决定生成调度：只有某单元必须消费另一单元已生成的实际内容（其结论、定义、编号、被汇总的题目或正文）时才登记依赖；仅由章节顺序、主题递进、阅读顺序或教学逻辑形成的先后不构成依赖，必须留空，使各单元可并行生成。跨章综合与全篇总结这类真实汇总单元按汇总对象登记依赖，其余单元一律并行；不得为了让生成按顺序发生而把整条单元链串联起来。structure.units[].depends_on_titles 必须使用现有 teaching_arrangement.units[].title 的精确字符串，不使用编号、模糊标题或 blueprint_unit_id。同时返回现有 teaching_arrangement，并继续使用现有逻辑决定组织形式、输出设计、跨章综合、知识链、误解、题目形式、题量、难度实现方式和验收标准。只返回一个完整 JSON 对象，不返回 Markdown 围栏、解释性前言或正文候选。"""
 
 BLUEPRINT_EXECUTION_INSTRUCTION = """读取并落实冻结 blueprint 的任务目标、结构、必须内容、知识关系、难度实现方式和验收标准。表达方式、例子、局部组织和具体创作手法可在 blueprint 明确允许的范围内自主决定。
 
@@ -1101,32 +1101,157 @@ def planning_context(context):
     return value
 
 
-def _quality_rule_index(context):
-    rows = {}
-    for profile in context.get("quality_profiles", []):
+QUALITY_REF_FIELDS = (
+    "profile_id", "profile_version", "profile_hash",
+    "rule_id", "rule_version", "criterion_hash",
+)
+
+
+def _quality_ref_key(ref):
+    return tuple(ref.get(field) for field in QUALITY_REF_FIELDS)
+
+
+def _quality_rule_inventory(context):
+    """Return every frozen quality rule plus deterministic ambiguity evidence.
+
+    A dict-only index silently collapses duplicate profile/rule identities. The
+    inventory keeps the source rows and reports ambiguity separately so callers
+    that make authority-bearing decisions can fail closed.
+    """
+    rows = []
+    ambiguities = []
+    profile_groups = {}
+    profile_keys = {}
+    rule_keys = {}
+    rule_versions = {}
+    profiles = context.get("quality_profiles", [])
+    if not isinstance(profiles, list):
+        return rows, [{"reason": "quality_profiles_not_a_list"}]
+    for profile_index, profile in enumerate(profiles):
+        if not isinstance(profile, dict):
+            ambiguities.append({"reason": "quality_profile_not_an_object",
+                                "profile_index": profile_index})
+            continue
         profile_hash = profile.get("profile_hash")
         profile_id = profile.get("profile_id")
         profile_version = profile.get("version")
+        profile_key = (profile_id, profile_version, profile_hash)
         if not profile_hash or not profile_id or profile_version is None:
+            ambiguities.append({"reason": "quality_profile_identity_incomplete",
+                                "profile_index": profile_index})
             continue
-        for rule in profile.get("rules", []):
+        if profile_key in profile_keys:
+            ambiguities.append({
+                "reason": "quality_profile_identity_duplicate",
+                "profile_index": profile_index,
+                "first_profile_index": profile_keys[profile_key],
+                "profile_id": profile_id,
+            })
+        else:
+            profile_keys[profile_key] = profile_index
+        domain_key = canonical_domain_key(profile.get("domain_key"))
+        scene = str(profile.get("scene") or "").strip().lower()
+        profile_groups.setdefault((domain_key, scene), []).append(profile_index)
+        rules = profile.get("rules", [])
+        if not isinstance(rules, list) or not rules:
+            ambiguities.append({
+                "reason": "quality_profile_rules_incomplete",
+                "profile_index": profile_index,
+                "profile_id": profile_id,
+            })
+            continue
+        for rule_index, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                ambiguities.append({
+                    "reason": "quality_rule_not_an_object",
+                    "profile_index": profile_index,
+                    "rule_index": rule_index,
+                })
+                continue
             rule_id, rule_version = rule.get("rule_id"), rule.get("version")
-            if not rule_id or rule_version is None or not rule.get("criterion"):
+            criterion = rule.get("criterion")
+            if not rule_id or rule_version is None or not criterion:
+                ambiguities.append({
+                    "reason": "quality_rule_identity_incomplete",
+                    "profile_index": profile_index,
+                    "rule_index": rule_index,
+                    "rule_id": rule_id,
+                })
                 continue
             criterion_hash = rule.get("criterion_hash")
             if not criterion_hash:
                 criterion_hash = rule_criterion(rule)["criterion_hash"]
-            key = (profile_id, profile_version, profile_hash,
-                   rule_id, rule_version, criterion_hash)
-            rows[key] = {"profile_id": profile_id, "profile_version": profile_version,
-                "profile_hash": profile_hash, "rule_id": rule_id,
-                "rule_version": rule_version, "criterion_hash": criterion_hash,
-                "criterion": rule["criterion"],
+            ref = {
+                "profile_id": profile_id,
+                "profile_version": profile_version,
+                "profile_hash": profile_hash,
+                "rule_id": rule_id,
+                "rule_version": rule_version,
+                "criterion_hash": criterion_hash,
+            }
+            key = _quality_ref_key(ref)
+            if key in rule_keys:
+                ambiguities.append({
+                    "reason": "quality_rule_identity_duplicate",
+                    "profile_index": profile_index,
+                    "rule_index": rule_index,
+                    "first_profile_index": rule_keys[key][0],
+                    "first_rule_index": rule_keys[key][1],
+                    "profile_id": profile_id,
+                    "rule_id": rule_id,
+                })
+            else:
+                rule_keys[key] = (profile_index, rule_index)
+            rule_identity = (profile_id, profile_version, profile_hash,
+                             rule_id, rule_version)
+            if rule_identity in rule_versions:
+                ambiguities.append({
+                    "reason": "quality_rule_version_identity_duplicate",
+                    "profile_index": profile_index,
+                    "rule_index": rule_index,
+                    "profile_id": profile_id,
+                    "rule_id": rule_id,
+                })
+            else:
+                rule_versions[rule_identity] = (profile_index, rule_index)
+            rows.append({
+                **ref,
+                "criterion": criterion,
                 "pass_condition": rule.get("pass_condition"),
                 "source_ref": rule.get("source_ref"),
                 "domain_key": profile.get("domain_key"),
-                "scene": profile.get("scene")}
-    return rows
+                "scene": profile.get("scene"),
+                "profile_index": profile_index,
+                "rule_index": rule_index,
+            })
+    for (domain_key, scene), indexes in profile_groups.items():
+        if len(indexes) > 1:
+            ambiguities.append({
+                "reason": "quality_profile_domain_scene_not_unique",
+                "domain_key": domain_key,
+                "scene": scene,
+                "profile_indexes": indexes,
+            })
+    return rows, ambiguities
+
+
+def _quality_rule_index(context):
+    """Compatibility index for final contract validation.
+
+    Rebind authority uses ``_quality_rule_inventory`` first and refuses all
+    contexts with duplicate identities; this index remains the frozen-ref
+    validator used after the rebind decision.
+    """
+    rows, _ = _quality_rule_inventory(context)
+    return {
+        _quality_ref_key(row): {
+            field: row.get(field) for field in (
+                *QUALITY_REF_FIELDS, "criterion", "pass_condition",
+                "source_ref", "domain_key", "scene",
+            )
+        }
+        for row in rows
+    }
 
 
 def _frozen_quality_refs(content, context, *, required):
@@ -1160,87 +1285,102 @@ def _frozen_quality_refs(content, context, *, required):
 
 
 def rebind_quality_target_refs(content, source_context, target_context):
-    """Rebind A refs when A's own scene proposal changes the frozen domain profile.
+    """Rebind A refs to the complete frozen quality set selected by A's intent.
 
-    The proposed refs must first match the pre-A profile exactly. The target
-    profile must contain exactly one semantically equivalent rule in the same
-    canonical domain. Otherwise the original refs remain and later validation
-    fails closed.
+    Authority is intentionally narrow: the refs proposed by A must exactly
+    cover the pre-A quality profile/rule set, after the one permitted action of
+    normalizing a wrong profile hash to a unique frozen identity. The target
+    context then owns the replacement set. If either side contains incomplete,
+    duplicate or ambiguous identities, or the target has no complete quality
+    set, return the original content unchanged and let final validation fail.
     """
     from copy import deepcopy
     proposed = content.get("quality_target_refs", [])
-    source_index, target_index = _quality_rule_index(source_context), _quality_rule_index(target_context)
-    if not proposed:
+    if not isinstance(proposed, list) or not proposed:
         return content, []
+    source_rows, source_ambiguities = _quality_rule_inventory(source_context)
+    target_rows, target_ambiguities = _quality_rule_inventory(target_context)
+    if source_ambiguities or target_ambiguities or not source_rows or not target_rows:
+        return content, []
+
     normalized = deepcopy(content)
     normalization_rows = []
+    normalized_proposed = []
     for ref in normalized["quality_target_refs"]:
-        key = (ref.get("profile_id"), ref.get("profile_version"), ref.get("profile_hash"),
-               ref.get("rule_id"), ref.get("rule_version"), ref.get("criterion_hash"))
-        if key in source_index:
+        if not isinstance(ref, dict):
+            return content, []
+        key = _quality_ref_key(ref)
+        if any(_quality_ref_key(row) == key for row in source_rows):
+            normalized_proposed.append(deepcopy(ref))
             continue
         candidates = [
-            row for row in source_index.values()
+            row for row in source_rows
             if row.get("profile_id") == ref.get("profile_id")
             and row.get("profile_version") == ref.get("profile_version")
             and row.get("rule_id") == ref.get("rule_id")
             and row.get("rule_version") == ref.get("rule_version")
             and row.get("criterion_hash") == ref.get("criterion_hash")
         ]
-        if len(candidates) == 1:
-            ref.update({key: candidates[0][key] for key in (
-                "profile_id", "profile_version", "profile_hash",
-                "rule_id", "rule_version", "criterion_hash",
-            )})
-            normalization_rows.append({
-                "profile_id": ref["profile_id"],
-                "rule_id": ref["rule_id"],
-                "reason": "frozen_quality_ref_identity_normalized",
-            })
-    proposed = normalized["quality_target_refs"]
-    source_keys = {
-        (ref.get("profile_id"), ref.get("profile_version"), ref.get("profile_hash"),
-         ref.get("rule_id"), ref.get("rule_version"), ref.get("criterion_hash"))
-        for ref in proposed
-    }
-    if not proposed or not source_keys <= set(source_index):
-        return content, []
-    updated = normalized
-    rebindings = normalization_rows
-    target_rows = list(target_index.values())
-    for ref in updated["quality_target_refs"]:
-        source_key = (
-            ref["profile_id"], ref["profile_version"], ref["profile_hash"],
-            ref["rule_id"], ref["rule_version"], ref["criterion_hash"],
-        )
-        source = source_index[source_key]
-        candidates = [
-            row for row in target_rows
-            if canonical_domain_key(row.get("domain_key")) == canonical_domain_key(source.get("domain_key"))
-            and str(row.get("rule_id", "")).rsplit(".", 1)[-1]
-                == str(source.get("rule_id", "")).rsplit(".", 1)[-1]
-            and row.get("criterion") and source.get("criterion")
-        ]
         if len(candidates) != 1:
-            continue
-        target = candidates[0]
-        replacement = {
-            "profile_id": target["profile_id"],
-            "profile_version": target["profile_version"],
-            "profile_hash": target["profile_hash"],
-            "rule_id": target["rule_id"],
-            "rule_version": target["rule_version"],
-            "criterion_hash": target["criterion_hash"],
-        }
-        if replacement == ref:
-            continue
-        rebindings.append({
-            "from": deepcopy(ref),
-            "to": deepcopy(replacement),
-            "reason": "A_scene_proposal_resolved_equivalent_frozen_quality_profile",
+            return content, []
+        ref.update({field: candidates[0][field] for field in QUALITY_REF_FIELDS})
+        normalized_proposed.append(deepcopy(ref))
+        normalization_rows.append({
+            "reason": "frozen_quality_ref_identity_normalized",
+            "source": "pre_A_frozen_quality_context",
+            "profile_id": ref["profile_id"],
+            "rule_id": ref["rule_id"],
         })
-        ref.update(replacement)
-    return updated, rebindings
+
+    source_keys = [_quality_ref_key(row) for row in source_rows]
+    proposed_keys = [_quality_ref_key(ref) for ref in normalized_proposed]
+    if (len(proposed_keys) != len(set(proposed_keys))
+            or len(source_keys) != len(set(source_keys))
+            or set(proposed_keys) != set(source_keys)):
+        return content, []
+
+    target_refs = [
+        {field: row[field] for field in QUALITY_REF_FIELDS}
+        for row in target_rows
+    ]
+    target_keys = [_quality_ref_key(ref) for ref in target_refs]
+    if (not target_keys or len(target_keys) != len(set(target_keys))
+            or len(target_keys) != len(target_rows)):
+        return content, []
+    if proposed_keys == target_keys and not normalization_rows:
+        return content, []
+
+    normalized["quality_target_refs"] = target_refs
+    if proposed_keys == target_keys:
+        return normalized, normalization_rows
+
+    source_domains = sorted({canonical_domain_key(row.get("domain_key"))
+                             for row in source_rows})
+    target_domains = sorted({canonical_domain_key(row.get("domain_key"))
+                             for row in target_rows})
+    source_scenes = sorted({str(row.get("scene") or "") for row in source_rows})
+    target_scenes = sorted({str(row.get("scene") or "") for row in target_rows})
+    rebind_audit = {
+        "reason": "A_intent_resolution_rebound_complete_frozen_quality_target_set",
+        "authority": "A_intent_resolution",
+        "validation": "A_refs_exactly_covered_pre_A_frozen_quality_set",
+        "source": "pre_A_frozen_quality_context",
+        "target": "post_A_frozen_quality_context",
+        "source_domains": source_domains,
+        "target_domains": target_domains,
+        "source_scenes": source_scenes,
+        "target_scenes": target_scenes,
+        "source_profile_ids": sorted({row["profile_id"] for row in source_rows}),
+        "target_profile_ids": sorted({row["profile_id"] for row in target_rows}),
+        "source_rule_ids": sorted({row["rule_id"] for row in source_rows}),
+        "target_rule_ids": sorted({row["rule_id"] for row in target_rows}),
+        "source_refs": [
+            {field: row[field] for field in QUALITY_REF_FIELDS}
+            for row in source_rows
+        ],
+        "target_refs": deepcopy(target_refs),
+    }
+    return normalized, [*normalization_rows, rebind_audit]
 
 
 def _allowed_evidence_refs(context, details):

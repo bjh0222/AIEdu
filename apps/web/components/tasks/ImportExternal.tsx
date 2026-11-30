@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { act, explain, newKey, UnknownOutcomeError } from "@/lib/v2/client";
 
-type ImportAsset = { original_ref: string; resolved_path: string; blob_hash: string | null; status: string };
+type ImportAsset = { original_ref: string; resolved_path?: string; blob_hash: string | null; media_type?: string; status: string };
 type ImportResult = {
   task_id: string;
   run_id: string | null;
@@ -12,6 +12,12 @@ type ImportResult = {
   version_id: string | null;
   title: string;
   source_hash: string;
+  raw_hash?: string;
+  converted_markdown_hash?: string;
+  source_format?: string;
+  converter_version?: string;
+  extractor_version?: string;
+  conversion_policy?: Record<string, string | number>;
   parser: { parser_mode: string; split_level: number; confidence: number; ai_assist_candidate: boolean; ai_used?: boolean; ai_outcome?: string; ai_assumptions?: string[]; warnings?: string[] };
   warnings?: string[];
   assets?: ImportAsset[];
@@ -26,6 +32,20 @@ const MODE_LABEL: Record<string, string> = {
   ai_assisted_headings: "答疑AI确认标题",
 };
 
+const SOURCE_LABEL: Record<string, string> = {
+  md: "Markdown",
+  markdown: "Markdown",
+  docx: "Word DOCX",
+  pptx: "PowerPoint PPTX",
+  pdf: "文字型 PDF",
+};
+
+function sourceFormat(file: File | null): string {
+  if (!file) return "";
+  const match = file.name.match(/\.([^.]+)$/);
+  return (match?.[1] ?? "").toLowerCase();
+}
+
 export default function ImportExternal() {
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -35,24 +55,38 @@ export default function ImportExternal() {
   const [aiAssist, setAiAssist] = useState(true);
   const keyRef = useRef<string>("");
 
-  const markdown = useMemo(() => files.find((f) => /\.(md|markdown)$/i.test(f.name)) ?? null, [files]);
+  const mainFiles = useMemo(() => files.filter((f) => /\.(md|markdown|docx|pptx|pdf)$/i.test(f.name)), [files]);
+  const mainFile = mainFiles[0] ?? null;
+  const legacyFile = useMemo(() => files.find((f) => /\.(doc|ppt)$/i.test(f.name)) ?? null, [files]);
   const attachments = useMemo(() => files.filter((f) => /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name)), [files]);
-  const canImport = Boolean(markdown) && !busy && !unknownKey;
+  const format = sourceFormat(mainFile);
+  const isConverted = /^(docx|pptx|pdf)$/.test(format);
+  const canImport = Boolean(mainFile) && mainFiles.length === 1 && !legacyFile && !busy && !unknownKey;
 
-  function pick(next: FileList | null) { setFiles(Array.from(next ?? [])); setResult(null); setError(""); }
+  function pick(next: FileList | null) {
+    const selected = Array.from(next ?? []);
+    setFiles(selected);
+    setResult(null);
+    setUnknownKey(null);
+    const legacy = selected.find((f) => /\.(doc|ppt)$/i.test(f.name));
+    const mains = selected.filter((f) => /\.(md|markdown|docx|pptx|pdf)$/i.test(f.name));
+    if (legacy) setError(`暂不支持旧版 ${legacy.name}。请先在 Office 中另存为 .docx 或 .pptx。`);
+    else if (mains.length > 1) setError("一次只能选择一个主文档；可附带图片附件。");
+    else setError("");
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!markdown || busy) return;
+    if (!mainFile || mainFiles.length !== 1 || legacyFile || busy) return;
     setBusy(true); setError(""); setResult(null); setUnknownKey(null);
     const key = keyRef.current || newKey();
     keyRef.current = key;
     const form = new FormData();
-    form.append("ai_assist", aiAssist ? "true" : "false");
-    for (const file of [markdown, ...attachments]) form.append("files", file, file.name);
+    form.append("ai_assist", !isConverted && aiAssist ? "true" : "false");
+    for (const file of [mainFile, ...attachments]) form.append("files", file, file.name);
     try {
       const body = await act<ImportResult>("POST", "/external-imports", null,
-        { kind: "external_import", key }, { rawBody: form, bodyForHash: [markdown.name, ...attachments.map(f => f.name)] });
+        { kind: "external_import", key }, { rawBody: form, bodyForHash: [mainFile.name, ...attachments.map(f => f.name)] });
       setResult(body);
       keyRef.current = "";
     } catch (err) {
@@ -78,32 +112,40 @@ export default function ImportExternal() {
     finally { setBusy(false); }
   }
 
-  const unresolved = (result?.assets ?? []).filter(a => a.status !== "stored");
+  const unresolved = (result?.assets ?? []).filter(a => a.status !== "stored" && a.status !== "stored_unreferenced");
+  const unreferenced = (result?.assets ?? []).filter(a => a.status === "stored_unreferenced");
+  const resultFormat = result?.source_format ?? "";
   return (
     <>
       <div className="crumbs"><Link href="/">任务</Link><span aria-hidden="true">/</span><span aria-current="page">导入外部任务</span></div>
       <h1 className="title">导入外部任务</h1>
-      <p className="muted">把外部 Markdown 保存为只读学习任务，共用现有阅读器。规则先识别结构；低置信度文档可按普通长文阅读。</p>
+      <p className="muted">把 Markdown、DOCX、PPTX 或文字型 PDF 保存为只读学习任务。文档先在隔离子进程转换为 Markdown 和本地资源；扫描 PDF 没有文字层时不会冒充成功，需要先 OCR。</p>
 
       <form className="panel panel-pad" style={{ marginTop: 16, display: "grid", gap: 16 }} onSubmit={submit}>
         <div className="field">
-          <label htmlFor="external-markdown">Markdown 文件</label>
-          <input id="external-markdown" type="file" multiple disabled={busy}
-            accept=".md,.markdown,.png,.jpg,.jpeg,.webp,.gif,.svg"
+          <label htmlFor="external-document">主文档</label>
+          <input id="external-document" type="file" multiple disabled={busy}
+            accept=".md,.markdown,.docx,.pptx,.pdf,.doc,.ppt,.png,.jpg,.jpeg,.webp,.gif,.svg"
             onChange={(e) => pick(e.target.files)} />
-          <p className="hint">选择 1 个 .md 或 .markdown 文件。可同时选择同目录图片附件；原始引用路径不会改写。</p>
-          {markdown && <p className="hint">主文件：{markdown.name} · {attachments.length} 个附件</p>}
+          <p className="hint">选择 1 个 .md/.markdown/.docx/.pptx/.pdf 主文档，可同时选择同目录图片附件。旧版 .doc/.ppt 请先另存为 .docx/.pptx。</p>
+          {mainFile && <p className="hint">主文件：{mainFile.name}（{SOURCE_LABEL[format] ?? format}）· {attachments.length} 个图片附件</p>}
         </div>
 
         <div className="field">
           <label>识别与降级</label>
           <ul className="muted" style={{ margin: 0, paddingLeft: 20 }}>
-            <li>优先按 Markdown AST 规则识别标题、中文章节、编号和加粗标题。</li>
-            <li>原文按切片完整保存，不因目录识别而改写、删除或重排。</li>
-            <li>没有明确章节时按普通长文阅读，不强行生成目录。</li>
+            <li>Markdown 优先按标题 AST 识别；DOCX/PPTX/PDF 由确定性转换器生成 Markdown。</li>
+            <li>PPTX 默认按演示文稿“节”分组；没有节时保留整份内容并显式告警，不会把每一页自动变成独立单元。</li>
+            <li>原文和转换结果均保存校验值；未识别标题、无文字层的扫描 PDF、图表语义损失会进入告警。</li>
           </ul>
-          <label><input type="checkbox" checked={aiAssist} onChange={(e) => setAiAssist(e.target.checked)} /> 低置信度时让当前答疑模型复核标题行</label>
-          <p className="hint">模型只确认原文中已存在的标题行号；标题文本仍取自原文，不会新增或改写内容。</p>
+          {isConverted ? (
+            <p className="hint" role="note">转换文档的结构由确定性规则生成，不调用答疑模型复核标题。</p>
+          ) : (
+            <>
+              <label><input type="checkbox" checked={aiAssist} onChange={(e) => setAiAssist(e.target.checked)} /> 低置信度时让当前答疑模型复核标题行（仅 Markdown）</label>
+              <p className="hint">模型只确认原文中已存在的标题行号；标题文本仍取自原文，不会新增或改写内容。</p>
+            </>
+          )}
         </div>
 
         {error && (
@@ -124,16 +166,26 @@ export default function ImportExternal() {
           <h2 className="sub" id="import-result">导入结果</h2>
           <dl className="kv" style={{ gridTemplateColumns: "auto 1fr" }}>
             <dt>标题</dt><dd>{result.title}</dd>
+            <dt>来源格式</dt><dd>{SOURCE_LABEL[resultFormat] ?? resultFormat ?? "Markdown"}</dd>
             <dt>结构</dt><dd>{MODE_LABEL[result.parser.parser_mode] ?? result.parser.parser_mode}</dd>
             <dt>章节数</dt><dd>{result.unit_count}</dd>
             <dt>规则置信度</dt><dd>{Math.round(result.parser.confidence * 100)}%</dd>
-            <dt>原文校验值</dt><dd className="mono">{result.source_hash}</dd>
+            <dt>原始文件校验值</dt><dd className="mono">{result.raw_hash ?? result.source_hash}</dd>
+            <dt>转换 Markdown 校验值</dt><dd className="mono">{result.converted_markdown_hash ?? result.source_hash}</dd>
+            {result.converter_version && <><dt>转换器版本</dt><dd className="mono">{result.converter_version}</dd></>}
+            {result.conversion_policy?.policy_version && <><dt>资源策略</dt><dd className="mono">{String(result.conversion_policy.policy_version)}</dd></>}
           </dl>
-          {result.parser.ai_assist_candidate && !result.parser.ai_used && (
+          {result.parser.ai_assist_candidate && !result.parser.ai_used && !isConverted && (
             <p className="hint" role="note">规则识别置信度较低；{result.parser.ai_outcome ? `答疑模型状态：${result.parser.ai_outcome}。` : ""}本次已按保守结构保存，可先阅读，若结构不合预期再人工拆分或补充标准标题。</p>
           )}
+          {resultFormat && /^(docx|pptx|pdf)$/.test(resultFormat) && (
+            <p className="hint" role="note">转换审计：{result.parser.ai_outcome === "not_applicable_converted_document" ? "未调用答疑模型。" : "转换记录见下方。"} 原文件与转换后的 Markdown 均按校验值保留。</p>
+          )}
           {(result.warnings ?? []).length > 0 && (
-            <ul className="hint"><li>识别警告：{(result.warnings ?? []).join("；")}</li></ul>
+            <ul className="hint"><li>转换 / 识别警告：{(result.warnings ?? []).join("；")}</li></ul>
+          )}
+          {unreferenced.length > 0 && (
+            <p className="hint">已保存 {unreferenced.length} 个转换器提取但正文未引用的资源，保留在审计清单中。</p>
           )}
           {unresolved.length > 0 && (
             <div className="banner banner-warn" style={{ marginTop: 12 }}>
@@ -149,7 +201,3 @@ export default function ImportExternal() {
     </>
   );
 }
-
-
-
-

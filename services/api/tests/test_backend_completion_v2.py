@@ -129,13 +129,20 @@ def test_raw_sql_bulk_and_rollback_are_in_delta(client):
         db.execute(text("INSERT INTO proposition_config(id,settings_json) VALUES('test_raw','{}')"))
         db.commit()
         row = db.query(MigrationDelta).filter_by(entity_type="proposition_config",entity_id="test_raw").one()
-        assert json.loads(row.after_json)["id"] == "test_raw"
+        # proposition_config is a v2 summary table: the raw SQL still emits an
+        # atomic delta, but the row payload is intentionally not retained.
+        assert row.schema_version == "aiedu.delta.v2"
+        assert row.payload_state == "summary"
+        assert row.after_json is None
+        assert "settings_json" in json.loads(row.changed_columns)
         db.execute(text("UPDATE proposition_config SET settings_json='changed' WHERE id='test_raw'"))
         db.rollback()
         assert db.query(MigrationDelta).filter_by(entity_id="test_raw").count() == 1
         db.execute(text("DELETE FROM proposition_config WHERE id='test_raw'"))
         db.commit()
-        assert db.query(MigrationDelta).filter_by(entity_id="test_raw",operation="delete").count() == 1
+        deleted = db.query(MigrationDelta).filter_by(entity_id="test_raw",operation="delete").one()
+        assert deleted.schema_version == "aiedu.delta.v2"
+        assert deleted.payload_state == "summary" and deleted.after_json is None
 
 
 def test_synthetic_benchmark_never_claims_human_labels_or_calibration():

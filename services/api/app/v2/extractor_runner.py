@@ -1,7 +1,9 @@
 """Untrusted DOCUMENT parser, not a command execution sandbox. No application/DB import.
 
 The parent supplies only its owned staging path and an operator-owned resource policy.
-DOCX/EPUB XML is defused; archive contents are never extracted to filesystem.
+DOCX/PPTX/EPUB XML is defused; archive contents are never extracted to filesystem.
+Converted images are written only to the request-owned assets directory and are
+returned as metadata, never as stdout bytes.
 """
 from __future__ import annotations
 
@@ -58,62 +60,16 @@ class TextHTML(HTMLParser):
             self.parts.append(data)
 
 
-def extract(path, kind, policy):
-    if kind in {".txt", ".md", ".csv", ".markdown"}:
-        raw = path.read_bytes()
-        try:
-            text = raw.decode("utf-8-sig", errors="strict")
-        except UnicodeDecodeError:
-            raise ExtractionError("ENCODING_UNKNOWN") from None
-        return text, [{"locator": "text:full", "text": text}], "utf8-text.v2"
-    if kind == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(path)
-        if reader.is_encrypted:
-            raise ExtractionError("PDF_ENCRYPTED")
-        if len(reader.pages) > policy["max_archive_entries"]:
-            raise ExtractionError("PDF_PAGE_LIMIT")
-        segments = []
-        size = 0
-        for number, page in enumerate(reader.pages, 1):
-            text = page.extract_text() or ""
-            # Do not silently skip scanned/blank pages: no full-coverage claim without OCR.
-            if not text.strip():
-                raise ExtractionError("PDF_OCR_REQUIRED")
-            size += len(text.encode())
-            if size > policy["max_expanded_bytes"]:
-                raise ExtractionError("EXTRACTION_EXPANSION_LIMIT")
-            segments.append({"locator": f"pdf:page:{number}", "text": text})
-        return "\n\n".join(s["text"] for s in segments), segments, "pypdf-text.v1"
-    if kind not in {".docx", ".epub"}:
-        raise ExtractionError("UNSUPPORTED_MATERIAL_TYPE")
+def _epub(path, policy):
     from defusedxml import ElementTree as ET
     with checked_archive(path, policy) as archive:
-        if kind == ".docx":
-            root = ET.fromstring(archive.read("word/document.xml"))
-            if any(e.tag.endswith(("}drawing","}object","}altChunk","}pict")) for e in root.iter()):
-                raise ExtractionError("DOCX_NON_TEXT_CONTENT_REQUIRES_ADAPTER")
-            paragraphs = []
-            namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-            for paragraph in root.iter(namespace+"p"):
-                text = "".join(e.text or "" for e in paragraph.iter(namespace+"t"))
-                if text:
-                    paragraphs.append({"locator": f"docx:paragraph:{len(paragraphs)+1}", "text": text})
-            # Headers/footnotes are source material too; include all textual ancillary parts.
-            for name in sorted(archive.namelist()):
-                if name.startswith(("word/header", "word/footer", "word/footnotes", "word/endnotes")) and name.endswith(".xml"):
-                    section = ET.fromstring(archive.read(name))
-                    text = " ".join(e.text or "" for e in section.iter(namespace+"t"))
-                    if text.strip():
-                        paragraphs.append({"locator": "docx:"+name, "text": text})
-            return "\n\n".join(s["text"] for s in paragraphs), paragraphs, "docx-defused.v1"
         container = ET.fromstring(archive.read("META-INF/container.xml"))
         rootfiles = [e for e in container.iter() if e.tag.endswith("}rootfile")]
         if len(rootfiles) != 1:
             raise ExtractionError("EPUB_ROOT_AMBIGUOUS")
         package_name = rootfiles[0].get("full-path", "")
         package = ET.fromstring(archive.read(package_name))
-        items = {e.get("id"):e for e in package.iter() if e.tag.endswith("}item")}
+        items = {e.get("id"): e for e in package.iter() if e.tag.endswith("}item")}
         segments = []
         for itemref in (e for e in package.iter() if e.tag.endswith("}itemref")):
             item = items.get(itemref.get("idref"))
@@ -128,8 +84,34 @@ def extract(path, kind, policy):
             text = "".join(parser.parts).strip()
             if not text:
                 raise ExtractionError("EPUB_NON_TEXT_SPINE")
-            segments.append({"locator": "epub:"+name, "text": text})
-        return "\n\n".join(s["text"] for s in segments), segments, "epub-spine.v1"
+            segments.append({"locator": "epub:" + name, "text": text})
+        text = "\n\n".join(s["text"] for s in segments)
+        return {"markdown": text, "text": text, "segments": segments, "assets": [], "warnings": [],
+                "extractor_version": "epub-spine.v1"}
+
+
+def extract(path, kind, policy, assets_dir):
+    if kind in {".txt", ".md", ".csv", ".markdown"}:
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig", errors="strict")
+        except UnicodeDecodeError:
+            raise ExtractionError("ENCODING_UNKNOWN") from None
+        return {"markdown": text, "text": text,
+                "segments": [{"locator": "text:full", "text": text}], "assets": [], "warnings": [],
+                "extractor_version": "utf8-text.v2"}
+    if kind in {".pdf", ".docx", ".pptx"}:
+        from app.v2.convert import ConversionError, convert_document
+        try:
+            if kind in {".docx", ".pptx"}:
+                with checked_archive(path, policy) as archive:
+                    return convert_document(path, kind, policy, assets_dir, archive=archive)
+            return convert_document(path, kind, policy, assets_dir)
+        except ConversionError as exc:
+            raise ExtractionError(exc.code) from None
+    if kind == ".epub":
+        return _epub(path, policy)
+    raise ExtractionError("UNSUPPORTED_MATERIAL_TYPE")
 
 
 def main():
@@ -137,20 +119,31 @@ def main():
     api = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(api))
     try:
+        # PyMuPDF pulls NumPy/OpenBLAS into the isolated process. Without fixed
+        # single-thread limits OpenBLAS can reserve per-core arenas and trip the
+        # Windows Job memory limit even for a one-page PDF.
+        os.environ["OPENBLAS_NUM_THREADS"] = "1"
+        os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["MKL_NUM_THREADS"] = "1"
         from app.services.proposition_symbolic_runner import _apply_process_limits
         policy = json.loads(sys.argv[3])
         limiter = _apply_process_limits(int(policy["extractor_memory_bytes"]))
         path = Path(sys.argv[1])
-        text, segments, version = extract(path, sys.argv[2], policy)
-        if len(text.encode()) > policy["max_expanded_bytes"]:
+        assets_dir = Path(sys.argv[4]) if len(sys.argv) > 4 else path.parent / "assets"
+        result = extract(path, sys.argv[2], policy, assets_dir)
+        text = result.get("text") or ""
+        markdown = result.get("markdown") or ""
+        if len(text.encode()) > policy["max_expanded_bytes"] or len(markdown.encode()) > policy["max_expanded_bytes"]:
             raise ExtractionError("EXTRACTION_EXPANSION_LIMIT")
         if not text.strip():
             raise ExtractionError("EMPTY_MATERIAL")
-        response = {"ok": True, "text": text, "segments": segments, "extractor_version": version, "memory_limiter": limiter}
+        response = {"ok": True, **result, "memory_limiter": limiter}
     except ExtractionError as exc:
         response = {"ok": False, "code": str(exc)}
     except MemoryError:
         response = {"ok": False, "code": "EXTRACTOR_MEMORY_LIMIT"}
+    except (zipfile.BadZipFile, KeyError):
+        response = {"ok": False, "code": "DOCUMENT_CONTAINER_INVALID"}
     except Exception:
         response = {"ok": False, "code": "EXTRACTION_FAILED"}
     sys.stdout.buffer.write(json.dumps(response, ensure_ascii=True).encode("ascii"))

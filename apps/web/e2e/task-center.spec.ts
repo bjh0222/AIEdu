@@ -146,6 +146,81 @@ test.describe("新建任务", () => {
   });
 });
 
+  test("润色成功只覆盖需求框，不自动开始生成", async ({ page }) => {
+    let startCalls = 0;
+    const polished = "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子；题量与模式由规划器根据需求判断。";
+    await page.route("**/api/v2/capabilities", (route) => route.fulfill({ json: {
+      scenes: ["default_tutorial", "exercise", "exam_paper", "knowledge_tutorial", "practical_tutorial", "reading_guide"],
+      paid_calls_enabled: true, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run",
+      verifiers: {}, taxonomy: [], repair_policy: {}, role_configuration: {}, generation: { available: true, requires_paid_permit: false },
+      materials: { supported: [], unsupported: [], resource_policy_required: true, resource_policy_status: "ready" },
+    } }));
+    await page.route("**/api/v2/prompt-polish", async (route) => {
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({ raw_input: "讲讲导数，零基础" });
+      await route.fulfill({ json: {
+        polished_prompt: polished,
+        assumptions: ["学习者没有微积分先修基础"],
+        warnings: ["原文未指定题量和模式，应由规划器判断"],
+        skill_id: "prompt-polish", skill_version: 2, skill_hash: "a".repeat(64),
+      } });
+    });
+    await page.route("**/api/v2/task-starts", (route) => {
+      startCalls += 1;
+      return route.fulfill({ status: 500, json: { code: "SHOULD_NOT_START" } });
+    });
+
+    await page.goto("/new");
+    const raw = page.getByLabel("需求");
+    await raw.fill("讲讲导数，零基础");
+    await page.getByRole("button", { name: "润色需求" }).click();
+
+    await expect(raw).toHaveValue(polished);
+    await expect(page.getByText("润色时采用的理解：")).toBeVisible();
+    await expect(page.getByText("仍需 A 判断或由你确认：")).toBeVisible();
+    await expect(page.getByRole("button", { name: "开始生成" })).toBeEnabled();
+    expect(startCalls).toBe(0);
+    expect(new URL(page.url()).pathname).toBe("/new");
+  });
+
+  test("润色结果未知时只能查询同一回执，不能重复提交", async ({ page }) => {
+    let polishCalls = 0;
+    let receiptCalls = 0;
+    const keyHolder: { value: string | null } = { value: null };
+    const polished = "讲解导数概念，并使用两个例子说明变化率；未指定题量与模式，交由规划器判断。";
+    await page.route("**/api/v2/capabilities", (route) => route.fulfill({ json: {
+      scenes: ["default_tutorial"], paid_calls_enabled: true, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run",
+      verifiers: {}, taxonomy: [], repair_policy: {}, role_configuration: {}, generation: { available: true, requires_paid_permit: false },
+      materials: { supported: [], unsupported: [], resource_policy_required: true, resource_policy_status: "ready" },
+    } }));
+    await page.route("**/api/v2/prompt-polish", (route) => {
+      polishCalls += 1;
+      keyHolder.value = route.request().headers()["idempotency-key"] ?? null;
+      return route.abort("failed");
+    });
+    await page.route("**/api/v2/actions/receipt", (route) => {
+      receiptCalls += 1;
+      expect(route.request().headers()["idempotency-key"]).toBe(keyHolder.value);
+      return route.fulfill({ json: { status: "completed", response: {
+        polished_prompt: polished, assumptions: [], warnings: ["未指定题量和模式"],
+        skill_id: "prompt-polish", skill_version: 2, skill_hash: "b".repeat(64),
+      } } });
+    });
+
+    await page.goto("/new");
+    const raw = page.getByLabel("需求");
+    await raw.fill("讲讲导数");
+    await page.getByRole("button", { name: "润色需求" }).click();
+    await expect(page.getByText("润色结果未知，可能已经产生一次模型调用。")).toBeVisible();
+    await expect(page.getByRole("button", { name: "润色需求" })).toBeDisabled();
+    await page.getByRole("button", { name: "查询回执" }).click();
+
+    await expect(raw).toHaveValue(polished);
+    await expect(page.getByRole("button", { name: "润色需求" })).toBeEnabled();
+    expect(polishCalls).toBe(1);
+    expect(receiptCalls).toBe(1);
+  });
+
 test.describe("质量报告移除", () => {
   test("旧质量路由重定向到工作台", async ({ page }) => {
     await page.route("**/api/v2/tasks/*/snapshot**", (route) => route.fulfill({ json: {
