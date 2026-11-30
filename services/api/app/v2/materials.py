@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 from .contracts import DomainError, digest, sha
@@ -144,8 +144,8 @@ def _ingest(stream, policy, cancel=lambda: False, blob_store=None, filename="mat
             raise DomainError("ENCODING_UNKNOWN", 422) from exc
         parsed = {"segments": [{"locator": "text:full", "text": text}], "extractor_version": "utf8-text.v2",
                   "memory_limiter": "bounded_plain_text_decode"}
-    elif suffix in {".pdf", ".docx", ".epub"}:
-        parsed = extract_document(raw, suffix, policy, store.root, cancel)
+    elif suffix in {".pdf", ".docx", ".pptx", ".epub"}:
+        parsed = extract_document(raw, suffix, policy, store.root, cancel, blob_store=store)
         text = parsed["text"]
     else:
         raise DomainError("UNSUPPORTED_MATERIAL_TYPE", 422)
@@ -161,40 +161,140 @@ def _ingest(stream, policy, cancel=lambda: False, blob_store=None, filename="mat
         position += length + 2
     for chunk in chunks:
         chunk["original_locators"] = [s["source_locator"] for s in segments if s["start_byte"] < chunk["end_byte"] and s["end_byte"] > chunk["start_byte"]]
+    markdown = parsed.get("markdown")
+    converted_markdown_hash = store.put(markdown.encode("utf-8")) if markdown else None
+    conversion_fields = {}
+    if suffix in {".pdf", ".docx", ".pptx"}:
+        conversion_fields = {
+            "source_format": suffix.lstrip("."),
+            "converter_version": parsed.get("converter_version") or parsed["extractor_version"],
+            "warnings": parsed.get("warnings", []),
+            "assets": parsed.get("assets", []),
+            "converted_markdown_hash": converted_markdown_hash,
+            "conversion_policy": {key: policy[key] for key in (
+                "policy_version", "max_expanded_bytes", "max_archive_entries", "chunk_bytes",
+                "max_slides", "max_pdf_pages", "max_assets", "max_asset_bytes", "max_total_asset_bytes",
+            ) if key in policy},
+        }
     return {"source_id": source_id, "revision": 1, "raw_hash": store.put(raw),
             "extracted_hash": store.put(text.encode()), "extractor_version": parsed["extractor_version"],
             "encoding": "utf-8-sig" if raw.startswith(codecs.BOM_UTF8) else "utf-8", "permissions": "owner",
             "extraction_status": "complete", "size": count, "chunks": chunks,
             "source_segments": segments, "memory_limiter": parsed["memory_limiter"],
-            "coverage": verify_coverage(text, chunks), "policy_version": policy["policy_version"]}
+            "coverage": verify_coverage(text, chunks), "policy_version": policy["policy_version"],
+            **conversion_fields}
 
 
-def extract_document(raw, suffix, policy, root, cancel=lambda: False):
-    # TemporaryDirectory is owned by this request; no user-supplied filesystem path.
+CONVERTED_ASSET_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+
+
+def _safe_converted_asset(relative_path: str) -> PurePosixPath:
+    if not isinstance(relative_path, str) or not relative_path or "\\" in relative_path or chr(0) in relative_path:
+        raise DomainError("UNSAFE_CONVERTED_ASSET_PATH", 422)
+    relative = PurePosixPath(relative_path)
+    if relative.is_absolute() or ":" in relative_path or any(part in {"", ".", ".."} for part in relative.parts):
+        raise DomainError("UNSAFE_CONVERTED_ASSET_PATH", 422)
+    return relative
+
+
+def _persist_converted_assets(raw_assets, assets_root: Path, store: BlobStore, policy: dict) -> list[dict]:
+    if raw_assets is None:
+        raw_assets = []
+    if not isinstance(raw_assets, list):
+        raise DomainError("CONVERTED_ASSET_METADATA_INVALID", 422)
+    max_assets = max(1, int(policy.get("max_assets", 200) or 200))
+    max_asset_bytes = max(1, int(policy.get("max_asset_bytes", 8 * 1024 * 1024) or 8 * 1024 * 1024))
+    max_total_bytes = max(1, int(policy.get("max_total_asset_bytes", 64 * 1024 * 1024) or 64 * 1024 * 1024))
+    if len(raw_assets) > max_assets:
+        raise DomainError("CONVERTED_ASSET_COUNT_LIMIT", 422)
+    root = assets_root.resolve()
+    stored_assets: list[dict] = []
+    total = 0
+    seen_paths: set[str] = set()
+    for item in raw_assets:
+        if not isinstance(item, dict):
+            raise DomainError("CONVERTED_ASSET_METADATA_INVALID", 422)
+        relative = _safe_converted_asset(item.get("relative_path"))
+        key = relative.as_posix()
+        if key in seen_paths:
+            raise DomainError("CONVERTED_ASSET_DUPLICATE", 422)
+        seen_paths.add(key)
+        current = assets_root
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink() or (current.exists() and getattr(current.lstat(), "st_file_attributes", 0) & 0x400):
+                raise DomainError("UNSAFE_CONVERTED_ASSET_PATH", 422)
+        candidate = (assets_root / key).resolve()
+        if candidate == root or not candidate.is_relative_to(root):
+            raise DomainError("UNSAFE_CONVERTED_ASSET_PATH", 422)
+        if not candidate.is_file():
+            raise DomainError("CONVERTED_ASSET_MISSING", 422)
+        size = candidate.stat().st_size
+        if size > max_asset_bytes:
+            raise DomainError("CONVERTED_ASSET_SIZE_LIMIT", 422)
+        total += size
+        if total > max_total_bytes:
+            raise DomainError("CONVERTED_ASSET_TOTAL_LIMIT", 422)
+        expected_media = CONVERTED_ASSET_TYPES.get(candidate.suffix.lower())
+        if not expected_media or item.get("media_type") != expected_media:
+            raise DomainError("UNSUPPORTED_CONVERTED_ASSET", 422)
+        data = candidate.read_bytes()
+        declared_hash = item.get("sha256")
+        actual_hash = hashlib.sha256(data).hexdigest()
+        if declared_hash != actual_hash:
+            raise DomainError("CONVERTED_ASSET_HASH_MISMATCH", 422)
+        declared_bytes = item.get("bytes")
+        if not isinstance(declared_bytes, int) or declared_bytes != len(data):
+            raise DomainError("CONVERTED_ASSET_HASH_MISMATCH", 422)
+        stored = dict(item)
+        stored.update({
+            "relative_path": key,
+            "filename": candidate.name,
+            "blob_hash": store.put(data),
+            "status": "stored",
+            "bytes": len(data),
+        })
+        stored_assets.append(stored)
+    return stored_assets
+
+
+def extract_document(raw, suffix, policy, root, cancel=lambda: False, blob_store=None):
+    store = blob_store or BlobStore(root)
     with tempfile.TemporaryDirectory(prefix="extract-", dir=root) as owned:
-        path = Path(owned) / ("input"+suffix)
+        path = Path(owned) / ("input" + suffix)
+        assets_dir = Path(owned) / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
         runner = Path(__file__).with_name("extractor_runner.py")
-        env = {k:v for k,v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP"}}
+        env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP"}}
         started = time.monotonic()
         with tempfile.TemporaryFile(dir=owned) as stdout:
-            process = subprocess.Popen([sys.executable, "-I", str(runner), str(path), suffix, json.dumps(policy)],
+            process = subprocess.Popen(
+                [sys.executable, "-I", str(runner), str(path), suffix, json.dumps(policy), str(assets_dir)],
                 stdout=stdout, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             try:
                 while process.poll() is None:
                     if cancel():
                         raise DomainError("CANCELLED", 409)
-                    if time.monotonic()-started > policy["extractor_timeout_seconds"]:
+                    if time.monotonic() - started > policy["extractor_timeout_seconds"]:
                         raise DomainError("EXTRACTOR_TIMEOUT", 422)
-                    if stdout.seek(0, 2) > min(policy["temp_quota_bytes"], policy["extractor_memory_bytes"]//2):
+                    if stdout.seek(0, 2) > min(policy["temp_quota_bytes"], policy["extractor_memory_bytes"] // 2):
                         raise DomainError("EXTRACTION_EXPANSION_LIMIT", 422)
                     time.sleep(0.02)
                 if process.returncode:
                     raise DomainError("EXTRACTOR_PROCESS_FAILED", 422)
                 stdout.seek(0)
-                data = stdout.read(min(policy["temp_quota_bytes"], policy["extractor_memory_bytes"]//2)+1)
-                if len(data) > min(policy["temp_quota_bytes"], policy["extractor_memory_bytes"]//2):
+                data = stdout.read(min(policy["temp_quota_bytes"], policy["extractor_memory_bytes"] // 2) + 1)
+                if len(data) > min(policy["temp_quota_bytes"], policy["extractor_memory_bytes"] // 2):
                     raise DomainError("EXTRACTION_EXPANSION_LIMIT", 422)
                 try:
                     result = json.loads(data)
@@ -202,6 +302,7 @@ def extract_document(raw, suffix, policy, root, cancel=lambda: False):
                     raise DomainError("EXTRACTOR_RESULT_INVALID", 422) from None
                 if not result.get("ok"):
                     raise DomainError(result.get("code", "EXTRACTION_FAILED"), 422)
+                result["assets"] = _persist_converted_assets(result.get("assets", []), assets_dir, store, policy)
                 return result
             finally:
                 if process.poll() is None:

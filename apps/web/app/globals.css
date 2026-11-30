@@ -639,13 +639,37 @@ dialog.dlg::backdrop { background: rgba(10, 16, 22, 0.45); }
 .drawer-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-top: 12px; }
 @keyframes aiedu-sheet-up { from { transform: translateY(60%); } to { transform: translateY(0); } }
 
-/* 手机问答 sheet：ReaderChat 常挂载，显隐由 .open 控制 */
-.chat-sheet { position: fixed; inset: 0; z-index: 56; display: none; }
+/* 手机问答 sheet：外层跟随 visualViewport，唯一滚动区是消息列表；compose 常驻。 */
+.chat-sheet { position: fixed; inset: 0; z-index: 56; display: none; min-height: 0; overflow: hidden; overscroll-behavior: none; }
 .chat-sheet.open { display: block; }
 .chat-sheet .scrim { position: absolute; inset: 0; z-index: 0; }
-.chat-sheet-panel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: 62vh; background: var(--surface); border: 1px solid var(--line-strong); border-bottom: 0; border-radius: 24px 24px 0 0; display: flex; flex-direction: column; padding: 0 10px calc(10px + env(safe-area-inset-bottom)); transition: transform 160ms var(--ease, ease); }
+.chat-sheet-panel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: min(calc(100% - 8px), 720px); max-height: calc(100% - 8px); min-height: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--line-strong); border-bottom: 0; border-radius: 24px 24px 0 0; display: flex; flex-direction: column; padding: 0 10px calc(10px + env(safe-area-inset-bottom)); transition: transform 160ms var(--ease, ease); }
 .chat-sheet.open .chat-sheet-panel { animation: aiedu-sheet-up 240ms var(--ease, ease); }
-.chat-sheet-panel .chat-rail { flex: 1 1 auto; min-height: 0; border: 0; border-radius: 0; background: transparent; padding: 4px 2px 0; }
+.chat-sheet-panel .chat-rail { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; border: 0; border-radius: 0; background: transparent; padding: 4px 2px 0; }
+.chat-sheet-panel .chat-rail-head { display: none !important; }
+.chat-sheet-panel .chat-scope { max-height: min(150px, 28vh); overflow-y: auto; overscroll-behavior: contain; padding: 6px !important; }
+.chat-sheet-panel .chat-sessions { max-height: 44px; overflow: hidden; padding: 5px 8px !important; }
+.chat-sheet-panel .chat-sessions[open] { max-height: 140px; overflow-y: auto; overscroll-behavior: contain; }
+.chat-sheet-panel .chat-messages { overflow-x: hidden; overscroll-behavior-y: contain; scrollbar-gutter: stable; touch-action: pan-y; }
+.chat-message-list { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.chat-sheet-panel .chat-messages > article,
+.chat-message-list > article,
+.chat-user-text,
+.chat-prose { min-width: 0; overflow-wrap: anywhere; }
+.chat-compose { position: relative; z-index: 2; flex: none; background: var(--surface); box-shadow: 0 -1px 0 var(--line); }
+.chat-input { min-height: 58px; max-height: 120px; overflow-y: auto; line-height: 1.55; }
+.chat-sheet-panel .chat-input { font-size: 16px; }
+.chat-sheet-panel .chat-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-tint); }
+
+/* 键盘打开后的紧凑态：隐藏次要会话区，压缩把手/范围/辅助行，确保消息与输入同时可见。 */
+.chat-sheet-panel.chat-sheet-compact .drawer-grab { min-height: 24px; }
+.chat-sheet-panel.chat-sheet-compact { padding-bottom: 6px; }
+.chat-sheet-panel.chat-sheet-compact .chat-rail { gap: 4px; padding-top: 0; }
+.chat-sheet-panel.chat-sheet-compact .chat-scope { max-height: min(96px, 24vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 2px 4px !important; }
+.chat-sheet-panel.chat-sheet-compact .chat-scope .seg button { min-height: 32px; }
+.chat-sheet-panel.chat-sheet-compact .chat-sessions { display: none !important; }
+.chat-sheet-panel.chat-sheet-compact .chat-compose { gap: 4px; padding: 6px !important; }
+.chat-sheet-panel.chat-sheet-compact .chat-compose-meta { display: none; }
 
 /* 引用 chip（可删除）与手机会话折叠 */
 .chat-quote-flag { width: 100%; justify-content: flex-start; }

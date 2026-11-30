@@ -94,11 +94,19 @@ def teaching(title, refs):
 @pytest.mark.parametrize("aligns", [True, False])
 def test_A_reconciles_frozen_layout_once_or_fails_no_silent_partial(client, monkeypatch, aligns):
     from app.v2 import generation_tools, inference, worker
-    from app.v2.contracts import DomainError
-    from app.v2.runtime import claim_root
+    from app.v2.contracts import DomainError, digest
+    from app.v2.runtime import claim_root, dump, job, load, write
     run = queued(client, monkeypatch, adaptive=False)
     rid = run["run_id"]
     lease = claim_root(rid, "fixture")
+    with write() as db:
+        obj = job(db, rid)
+        state = load(obj.state_json)
+        state["plan"]["units"] = [{"unit_id": "legacy-unit", "unit_key": "tutorial:0:0",
+            "title": "Frozen lesson", "artifact_role": "tutorial", "depends_on": [],
+            "material_chunk_ids": []}]
+        state["plan"]["plan_hash"] = digest(state["plan"])
+        obj.state_json = dump(state)
     initial, _ = state_of(rid)
     refs = [{
         "profile_id": profile["profile_id"],

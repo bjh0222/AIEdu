@@ -52,7 +52,10 @@ def test_A_owns_actual_groups_and_B_quantities_forms_and_projection():
     unit.update(items=items, method_overview=output["method_overview"])
     body = render_unit_items(items, unit)
     assert unit["title"] == "合成方法甲" and len(items) == 3
-    assert "方法说明" in body and body.index("方法说明") < body.index("**1.**")
+    # A's output_design owns the unit layout: a B-side method_overview is kept as
+    # an audit record only and must never be prepended to the questions.
+    assert "方法说明" not in body
+    assert body.startswith("## ") and body.split("\n\n")[1].startswith("**1.**")
     assert "\n\n\n\n**2.**" in body  # Three blank lines between constructed-response items.
     assert "判断题" not in body and "基础概念题" not in body and "- [ ]" not in body
     assert "完整关键推导" in body and [i["ordinal"] for i in items] == [1, 2, 3]

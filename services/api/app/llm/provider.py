@@ -12,7 +12,16 @@ from ..config import Settings
 
 
 class LLMError(Exception):
-    """模型调用失败（网络 / 认证 / 解析）。"""
+    """模型调用失败（网络 / 认证 / 解析）。
+
+    ``outcome_unknown`` is reserved for transport failures where the provider
+    may already have accepted and billed the request. Contract/format failures
+    and explicit HTTP rejections are known failures.
+    """
+
+    def __init__(self, message: str, *, outcome_unknown: bool = False):
+        super().__init__(message)
+        self.outcome_unknown = outcome_unknown
 
 
 def _escape_control_chars_in_strings(text: str) -> str:
@@ -365,9 +374,9 @@ class OpenAICompatibleProvider:
                 timeout=self.timeout,
             )
         except httpx.TimeoutException as exc:
-            raise LLMError(f"模型请求超时（>{self.timeout}s）") from exc
+            raise LLMError(f"模型请求超时（>{self.timeout}s）", outcome_unknown=True) from exc
         except httpx.HTTPError as exc:
-            raise LLMError(f"模型请求失败：{exc.__class__.__name__}") from exc
+            raise LLMError(f"模型请求失败：{exc.__class__.__name__}", outcome_unknown=True) from exc
         latency_ms = int((time.monotonic() - started) * 1000)
         if resp.status_code == 401:
             raise LLMError(f"模型认证失败（检查 API Key）：{self._detail(resp)}")

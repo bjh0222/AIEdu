@@ -2752,6 +2752,67 @@
         "title": "PrincipleWrite",
         "type": "object"
       },
+      "PromptPolishRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "raw_input": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Raw Input",
+            "type": "string"
+          }
+        },
+        "required": [
+          "raw_input"
+        ],
+        "title": "PromptPolishRequest",
+        "type": "object"
+      },
+      "PromptPolishResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "assumptions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Assumptions",
+            "type": "array"
+          },
+          "polished_prompt": {
+            "title": "Polished Prompt",
+            "type": "string"
+          },
+          "skill_hash": {
+            "title": "Skill Hash",
+            "type": "string"
+          },
+          "skill_id": {
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "skill_version": {
+            "title": "Skill Version",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "polished_prompt",
+          "assumptions",
+          "warnings",
+          "skill_id",
+          "skill_version",
+          "skill_hash"
+        ],
+        "title": "PromptPolishResponse",
+        "type": "object"
+      },
       "Proposal": {
         "additionalProperties": false,
         "properties": {
@@ -6242,7 +6303,7 @@
     },
     "/api/v2/external-imports": {
       "post": {
-        "description": "Owner Markdown import: deterministic structure, immutable bytes, no model calls.",
+        "description": "Owner document import with deterministic structure and no model calls.",
         "operationId": "external_import_api_v2_external_imports_post",
         "parameters": [
           {
@@ -8107,6 +8168,78 @@
         "summary": "Start Optimization",
         "tags": [
           "optimization.v2"
+        ]
+      }
+    },
+    "/api/v2/prompt-polish": {
+      "post": {
+        "operationId": "prompt_polish_api_v2_prompt_polish_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptPolishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptPolishResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Prompt Polish",
+        "tags": [
+          "task-run.v2"
         ]
       }
     },

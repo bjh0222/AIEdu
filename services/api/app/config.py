@@ -71,6 +71,22 @@ class Settings:
         self.private_root = private_root
         self.database_url = _resolve_database_url(os.getenv("DATABASE_URL", f"sqlite:///{(private_root / 'aiedu.db').as_posix()}").strip())
         self.v2_allow_paid = os.getenv("AIEDU_ALLOW_PAID", "0") == "1"
+        # v1 remains lossless for ordinary tables. Large-table delta rows default
+        # to v2 summaries; set AIEDU_DELTA_MODE=full only for an isolated audit
+        # database that explicitly needs whole-row replay.
+        self.v2_delta_mode = os.getenv("AIEDU_DELTA_MODE", "summary").strip().lower()
+        if self.v2_delta_mode not in {"full", "summary"}:
+            raise ValueError("AIEDU_DELTA_MODE must be full or summary")
+        # Manual retention default only. No startup/background job reads this to
+        # delete data; the pruning CLI requires an explicit --execute.
+        try:
+            self.storage_delta_retention_days = int(
+                os.getenv("AIEDU_DELTA_RETENTION_DAYS", "14") or 14
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("AIEDU_DELTA_RETENTION_DAYS must be a positive integer") from exc
+        if self.storage_delta_retention_days < 1:
+            raise ValueError("AIEDU_DELTA_RETENTION_DAYS must be a positive integer")
         # Legacy mutation routes have no v2 dispatch/CSRF/revision contract. Quarantine
         # by default; opt-in is only for isolated compatibility regression.
         self.enable_legacy_api = os.getenv("AIEDU_ENABLE_LEGACY_API", "0") == "1"

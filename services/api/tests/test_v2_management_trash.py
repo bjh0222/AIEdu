@@ -112,6 +112,45 @@ def test_archive_and_trash_are_distinct_and_restore_keeps_original_archive(clien
     assert client.get("/api/v2/managed-resources/tasks?archived=true").json()["total"] == 1
 
 
+def test_task_rename_projects_to_center_management_and_snapshot_without_rewriting_evidence(client):
+    from app.db import SessionLocal
+    from app.models import LearningGoal
+    from app.v2.runtime import job, load
+
+    headers = owner(client)
+    draft_id = make_task(client, headers, "草稿原名")
+    renamed, _ = change(client, headers, "tasks", draft_id, "label", label="草稿新名")
+    assert renamed.status_code == 200, renamed.text
+
+    run_headers, created, _ = task_run(client)
+    run_task_id = created["task_id"]
+    renamed, _ = change(client, run_headers, "tasks", run_task_id, "label", label="运行新名")
+    assert renamed.status_code == 200, renamed.text
+
+    draft_hits = client.get("/api/v2/tasks", params={"search": "草稿新名"}).json()["items"]
+    assert [item["task_id"] for item in draft_hits] == [draft_id]
+    assert draft_hits[0]["title"] == "草稿新名"
+    assert client.get("/api/v2/tasks", params={"search": "草稿原名"}).json()["items"] == []
+    assert client.get("/api/v2/tasks", params={"limit": 1}).json()["items"][0]["title"] in {
+        "草稿新名", "运行新名",
+    }
+
+    managed = client.get("/api/v2/managed-resources/tasks", params={"search": "草稿新名"}).json()
+    assert managed["total"] == 1
+    assert managed["items"][0]["id"] == draft_id
+    assert managed["items"][0]["label"] == "草稿新名"
+
+    draft_snapshot = client.get(f"/api/v2/tasks/{draft_id}/snapshot").json()
+    assert draft_snapshot["task"]["title"] == "草稿新名"
+    run_snapshot = client.get(f"/api/v2/tasks/{run_task_id}/snapshot").json()
+    assert run_snapshot["resolved_task"]["title"] == "运行新名"
+
+    with SessionLocal() as db:
+        assert db.get(LearningGoal, draft_id).title == "草稿原名"
+        assert db.get(LearningGoal, run_task_id).title == "演示"
+        assert load(job(db, run_snapshot["run_id"]).state_json)["context"]["title"] == "演示"
+
+
 def test_task_hidden_from_regular_list_but_history_readable(client):
     headers, created, snap = task_run(client)
     identity = created["task_id"]

@@ -44,43 +44,154 @@ def _requested_scene_scope(artifacts):
         allowed.add("exam_paper")
     if "exercise" in roles:
         allowed.add("exercise")
-    if "tutorial" in roles:
+    if roles & {"tutorial", "chapter", "book_level", "cheatsheet"}:
         allowed.update({"default_tutorial", "knowledge_tutorial", "practical_tutorial", "reading_guide"})
     return allowed
 
 
+ARTIFACT_ROLE_ALIASES = {
+    "exam": "paper", "exam_paper": "paper", "test_paper": "paper",
+    "practice": "exercise", "questions": "exercise",
+    "knowledge_tutorial": "tutorial", "default_tutorial": "tutorial",
+    "practical_tutorial": "tutorial", "reading_guide": "tutorial",
+}
+TUTORIAL_ROLES = {"tutorial", "chapter", "book_level", "cheatsheet"}
+SUPPORTED_ARTIFACT_ROLES = {"tutorial", "chapter", "book_level", "paper", "exercise", "answer", "cheatsheet"}
+
+
+def canonical_artifact_role(role):
+    value = str(role or "").strip().lower()
+    return ARTIFACT_ROLE_ALIASES.get(value, value)
+
+
+def _role_for_scene(scene):
+    scene = canonical_scene(scene)
+    return "paper" if scene == "exam_paper" else "exercise" if scene == "exercise" else "tutorial"
+
+
+def _scene_for_role(role):
+    role = canonical_artifact_role(role)
+    return "exam_paper" if role == "paper" else "exercise" if role == "exercise" else "knowledge_tutorial"
+
+
+def _primary_artifact_role(roles):
+    canonical = [canonical_artifact_role(role) for role in roles or [] if role]
+    for role in ("paper", "exercise", "tutorial", "chapter", "book_level", "cheatsheet", "answer"):
+        if role in canonical:
+            return role
+    return canonical[0] if canonical else "tutorial"
+
+
+def _proposal_resolution(proposal, field):
+    value = proposal.get("intent_resolution")
+    row = value.get(field) if isinstance(value, dict) else None
+    return row if isinstance(row, dict) else {}
+
+
+def _proposal_value(proposal, field):
+    if field in proposal and proposal.get(field) not in (None, ""):
+        return proposal[field]
+    return _proposal_resolution(proposal, field).get("value")
+
+
+def _proposal_artifact_role(proposal):
+    role = canonical_artifact_role(_proposal_value(proposal, "artifact_role"))
+    if role in SUPPORTED_ARTIFACT_ROLES:
+        return role
+    teaching = proposal.get("teaching_arrangement")
+    units = teaching.get("units") if isinstance(teaching, dict) else None
+    if isinstance(units, list):
+        for unit in units:
+            candidate = canonical_artifact_role(unit.get("artifact_role")) if isinstance(unit, dict) else ""
+            if candidate in SUPPORTED_ARTIFACT_ROLES and candidate != "book_level":
+                return candidate
+    return None
+
+
+def _resolution_entry(proposal, field, value, source, *, explicit_value=None, fallback_evidence=None):
+    metadata = _proposal_resolution(proposal, field)
+    candidate = _proposal_value(proposal, field)
+    evidence = metadata.get("evidence")
+    ambiguities = metadata.get("ambiguities")
+    if not isinstance(evidence, list):
+        evidence = list(fallback_evidence or [])
+    if not isinstance(ambiguities, list):
+        ambiguities = [ambiguities] if isinstance(ambiguities, str) and ambiguities else []
+    confidence = metadata.get("confidence")
+    if confidence not in {"high", "medium", "low", "unspecified"}:
+        confidence = "high" if source == "explicit" else "unspecified"
+    row = {
+        "value": value,
+        "source": source,
+        "confidence": confidence,
+        "evidence": evidence,
+        "ambiguities": ambiguities,
+    }
+    if source == "explicit" and candidate not in (None, "") and candidate != (explicit_value if explicit_value is not None else value):
+        row["model_candidate"] = candidate
+    return row
+
+
 def resolve_task(value, explicit_fields=None, proposal=None):
-    """An AI proposal may fill gaps, but never replace explicit input or hard scope."""
+    """Resolve explicit choices first, then A candidates, then auditable local fallbacks."""
     result = deepcopy(value)
     explicit = set(explicit_fields if explicit_fields is not None else value.get("explicit_fields", value.keys()))
     proposal = proposal if isinstance(proposal, dict) else {}
     raw = result["raw_input"].lower()
     reasons, conflicts = [], []
+    resolution = {}
+
     explicit_scope = "generation_scope" in explicit and value.get("generation_scope") in {"focused", "system"}
+    proposed_scope = _proposal_value(proposal, "generation_scope")
     if explicit_scope:
         scope, scope_source = value["generation_scope"], "explicit"
-    elif proposal.get("generation_scope") in {"focused", "system"}:
-        scope, scope_source = proposal["generation_scope"], "model_candidate"
+    elif proposed_scope in {"focused", "system"}:
+        scope, scope_source = proposed_scope, "model_candidate"
     else:
         broad = bool(re.search(r"系统(?:学习|掌握|教程)|完整(?:体系|课程)|从零|全书|多章|分章|逐章|[二三四五六七八九十\d]+章", raw))
         scope, scope_source = ("system" if broad else "focused"), "local_candidate"
     result["generation_scope"] = scope
     result["scope_resolution"] = {"value": scope, "source": scope_source,
-        "reason": "user_override" if explicit_scope else "requested_breadth; editable before start", "levels": ["focused", "system"]}
+        "reason": "user_override" if explicit_scope else "requested_breadth", "levels": ["focused", "system"]}
+    resolution["generation_scope"] = _resolution_entry(
+        proposal, "generation_scope", scope, scope_source,
+        explicit_value=value.get("generation_scope"),
+        fallback_evidence=["raw_request_breadth"] if scope_source == "local_candidate" else [],
+    )
+
     for conflict in proposal.get("conflicts", []) if isinstance(proposal.get("conflicts"), list) else []:
         if isinstance(conflict, str) and conflict.strip():
             conflicts.append({"code": "INTENT_CONFLICT", "description": conflict})
         elif isinstance(conflict, dict) and conflict.get("description"):
             conflicts.append({"code": "INTENT_CONFLICT", "description": str(conflict["description"])})
+
     known = {key for key, _, _ in SUBJECTS} | {"general"}
     detected = [key for key, words in HINTS.items() if any(word in raw for word in words)]
-    if "domain_key" not in explicit:
-        candidate = canonical_domain_key(proposal.get("domain_key") or (detected[0] if len(detected) == 1 else "general"))
-        result["domain_key"] = candidate if candidate in known else "general"
-        reasons.append({"field": "domain_key", "reason": "model_or_local_intent", "value": result["domain_key"]})
-    result["canonical_domain_key"] = canonical_domain_key(result.get("domain_key"))
-    if "branch" not in explicit and isinstance(proposal.get("branch"), str):
-        result["branch"] = proposal["branch"]  # Preserve arbitrary historical branch strings.
+    proposed_domain_raw = _proposal_value(proposal, "domain_key")
+    proposed_domain = (
+        canonical_domain_key(proposed_domain_raw)
+        if isinstance(proposed_domain_raw, str) and proposed_domain_raw.strip()
+        else ""
+    )
+    if "domain_key" in explicit:
+        domain, domain_source = value["domain_key"], "explicit"
+    elif proposed_domain in known:
+        domain, domain_source = proposed_domain, "model_candidate"
+    else:
+        local_domain = detected[0] if len(detected) == 1 else "general"
+        domain, domain_source = canonical_domain_key(local_domain), "local_candidate"
+    result["domain_key"] = domain if domain in known else "general"
+    result["canonical_domain_key"] = canonical_domain_key(result["domain_key"])
+    resolution["domain_key"] = _resolution_entry(
+        proposal, "domain_key", result["domain_key"], domain_source,
+        explicit_value=value.get("domain_key"),
+        fallback_evidence=[f"literal_subject_hint:{detected[0]}"] if domain_source == "local_candidate" and len(detected) == 1 else
+                          ["no_explicit_domain; A must resolve from the complete request"] if domain_source == "local_candidate" else [],
+    )
+    reasons.append({"field": "domain_key", "reason": domain_source, "value": result["domain_key"]})
+
+    if "branch" not in explicit and isinstance(_proposal_value(proposal, "branch"), str):
+        result["branch"] = _proposal_value(proposal, "branch")  # Preserve arbitrary historical branch strings.
     if "title" not in explicit:
         result["title"] = result["raw_input"].strip()[:80] or "新学习任务"
     if "runtime_target" not in explicit:
@@ -88,50 +199,94 @@ def resolve_task(value, explicit_fields=None, proposal=None):
             result["runtime_target"] = "powershell-5.1-desktop"
         elif "python" in raw:
             result["runtime_target"] = "python"
-    scene = "knowledge_tutorial"
+
+    local_scene = "knowledge_tutorial"
     for token, mode in (("试卷", "exam_paper"), ("练习", "exercise"), ("习题", "exercise"),
                         ("阅读", "reading_guide"), ("导读", "reading_guide"), ("实践", "practical_tutorial"),
                         ("操作", "practical_tutorial")):
         if token in raw:
-            scene = mode
+            local_scene = mode
             break
-    proposed_scene = canonical_scene(proposal.get("scene"))
-    if proposed_scene in SCENES:
-        scene = proposed_scene
-    if "requested_artifacts" in explicit:
-        allowed = _requested_scene_scope(result.get("requested_artifacts"))
-        if allowed and scene not in allowed:
-            if "reading_guide" in allowed and re.search(r"阅读|导读", raw):
-                scene = "reading_guide"
-            elif "practical_tutorial" in allowed and re.search(r"实践|操作", raw):
-                scene = "practical_tutorial"
-            elif "exercise" in allowed:
-                scene = "exercise"
-            elif "exam_paper" in allowed:
-                scene = "exam_paper"
-            else:
-                scene = "knowledge_tutorial"
+    proposed_scene = canonical_scene(_proposal_value(proposal, "scene"))
+    proposed_role = _proposal_artifact_role(proposal)
+    explicit_binding = (
+        "spec_bindings" in explicit and isinstance(value.get("spec_bindings"), list) and bool(value["spec_bindings"])
+    )
+    if explicit_binding:
+        first = value["spec_bindings"][0]
+        scene = canonical_scene(first.get("scene") or "knowledge_tutorial")
+        artifact_role = canonical_artifact_role(first.get("artifact_role") or _role_for_scene(scene))
+        scene_source = artifact_source = "explicit"
+    elif "requested_artifacts" in explicit and value.get("requested_artifacts"):
+        artifact_role = _primary_artifact_role(value["requested_artifacts"])
+        allowed = _requested_scene_scope(value["requested_artifacts"])
+        if proposed_scene in allowed:
+            scene = proposed_scene
+        elif local_scene in allowed:
+            scene = local_scene
+        else:
+            scene = (_role_for_scene(artifact_role) if artifact_role in {"paper", "exercise"}
+                     else "knowledge_tutorial")
+        if scene not in allowed and allowed:
+            scene = sorted(allowed)[0]
+        scene_source = artifact_source = "explicit"
+    elif proposed_scene in SCENES or proposed_role:
+        artifact_role = proposed_role or _role_for_scene(proposed_scene)
+        scene = proposed_scene if proposed_scene in SCENES else _scene_for_role(artifact_role)
+        if artifact_role in {"paper", "exercise"}:
+            scene = _scene_for_role(artifact_role)
+        elif artifact_role in TUTORIAL_ROLES and scene in {"exam_paper", "exercise"}:
+            scene = "knowledge_tutorial"
+        scene_source = artifact_source = "model_candidate"
+    else:
+        scene, artifact_role, scene_source, artifact_source = local_scene, _role_for_scene(local_scene), "local_candidate", "local_candidate"
+    resolution["scene"] = _resolution_entry(
+        proposal, "scene", scene, scene_source, explicit_value=value.get("spec_bindings", [{}])[0].get("scene") if explicit_binding else None,
+        fallback_evidence=["literal_mode_hint"] if scene_source == "local_candidate" else [],
+    )
+    resolution["artifact_role"] = _resolution_entry(
+        proposal, "artifact_role", artifact_role, artifact_source,
+        explicit_value=value.get("spec_bindings", [{}])[0].get("artifact_role") if explicit_binding else None,
+        fallback_evidence=["derived_from_resolved_scene"] if artifact_source == "local_candidate" else [],
+    )
+    # A's proposal is consumed by downstream freezing via the resolved top-level
+    # fields, while the per-field audit trail remains in task_intent.
+    result["scene"] = scene
+    result["artifact_role"] = artifact_role
+
     if "spec_bindings" not in explicit:
-        role = "paper" if scene == "exam_paper" else ("exercise" if scene == "exercise" else "tutorial")
-        result["spec_bindings"] = [{"scene": scene, "artifact_role": role, "spec_id": None, "snapshot": {}}]
+        result["spec_bindings"] = [{"scene": scene, "artifact_role": artifact_role,
+                                    "spec_id": None, "snapshot": {}}]
     for binding in result["spec_bindings"]:
-        if binding.get("artifact_role", "tutorial") == "tutorial" and canonical_scene(binding["scene"]) in {"exam_paper", "exercise"}:
-            binding["requested_artifact_role"] = "tutorial"
-            binding["artifact_role"] = "paper" if canonical_scene(binding["scene"]) == "exam_paper" else "exercise"
+        binding_scene = canonical_scene(binding.get("scene", scene))
+        binding_role = canonical_artifact_role(binding.get("artifact_role", "tutorial"))
+        if binding_role in TUTORIAL_ROLES and binding_scene in {"exam_paper", "exercise"}:
+            binding["requested_artifact_role"] = binding["artifact_role"]
+            binding_role = _role_for_scene(binding_scene)
+            binding["artifact_role"] = binding_role
     if "requested_artifacts" not in explicit:
-        result["requested_artifacts"] = list(dict.fromkeys(b["artifact_role"] for b in result["spec_bindings"]))
-        if any(b["scene"] in {"exam", "exam_paper", "exercise"} for b in result["spec_bindings"]):
-            result["requested_artifacts"].append("answer")
-        if "速查" in raw:
+        result["requested_artifacts"] = list(dict.fromkeys(
+            canonical_artifact_role(b.get("artifact_role", "tutorial")) for b in result["spec_bindings"]
+        ))
+        if any(canonical_scene(b.get("scene")) in {"exam", "exam_paper", "exercise"} for b in result["spec_bindings"]):
+            if "answer" not in result["requested_artifacts"]:
+                result["requested_artifacts"].append("answer")
+        if "速查" in raw and "cheatsheet" not in result["requested_artifacts"]:
             result["requested_artifacts"].append("cheatsheet")
     if "subject_bindings" not in explicit or not result.get("subject_bindings"):
-        domains = detected if len(detected) > 1 and "domain_key" not in explicit else [result["domain_key"]]
-        result["subject_bindings"] = [{"domain_key": d, "branch": result.get("branch", ""), "unit_keys": []} for d in domains]
+        result["subject_bindings"] = [{"domain_key": result["domain_key"],
+                                       "branch": result.get("branch", ""), "unit_keys": []}]
     result["quality_profiles"] = [domain_profile(s["domain_key"], canonical_scene(b["scene"]), s.get("branch", ""))
         for s in result["subject_bindings"] for b in result["spec_bindings"]]
     result["explicit_fields"] = sorted(explicit)
-    result["task_intent"] = {"schema_version": "aiedu.task-intent.v1", "resolution_reasons": reasons,
-                             "assumptions": [], "conflicts": conflicts, "mode_source": "explicit" if "spec_bindings" in explicit else "resolved"}
+    result["task_intent"] = {
+        "schema_version": "aiedu.task-intent.v1",
+        "resolution_reasons": reasons,
+        "assumptions": [],
+        "conflicts": conflicts,
+        "mode_source": "explicit" if "spec_bindings" in explicit or "requested_artifacts" in explicit else "resolved",
+        "intent_resolution": resolution,
+    }
     return result
 
 
@@ -270,7 +425,17 @@ def build_units(context, chunks=None, outline=None, demo=False):
                 scoped_domains = described.get("domain_keys") or ([described["domain_key"]] if described.get("domain_key") else [])
                 if scoped_domains and "subject_bindings" not in context.get("explicit_fields", []):
                     proposed = {canonical_domain_key(d) for d in scoped_domains if isinstance(d, str)}
-                    scopes = [s for s in scopes if canonical_domain_key(s["domain_key"]) in proposed] or scopes
+                    by_domain = {
+                        canonical_domain_key(s["domain_key"]): s
+                        for s in context.get("subject_bindings", [])
+                    }
+                    scopes = [
+                        {**by_domain.get(domain, {
+                            "branch": context.get("branch", ""),
+                            "unit_keys": [],
+                        }), "domain_key": domain, "unit_keys": [unit_key]}
+                        for domain in sorted(proposed)
+                    ]
                 if not scoped_domains and len(context.get("subject_bindings", [])) > 1 and not all(s.get("unit_keys") for s in context["subject_bindings"]):
                     # Explicitly mixed units retain all relevant scopes; never silently choose the first.
                     scopes = context["subject_bindings"]

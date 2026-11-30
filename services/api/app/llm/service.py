@@ -31,7 +31,15 @@ logger = logging.getLogger("aiedu")
 
 
 class AIServiceError(Exception):
-    """生成失败（模型不可用 / 输出不合法），由路由转为 502。"""
+    """生成失败（模型不可用 / 输出不合法），由路由转为 502。
+
+    Transport failures retain ``outcome_unknown=True`` so callers can avoid
+    presenting a possible billed request as a definite rejection.
+    """
+
+    def __init__(self, message: str, *, outcome_unknown: bool = False):
+        super().__init__(message)
+        self.outcome_unknown = outcome_unknown
 
 
 def _now_iso() -> str:
@@ -469,7 +477,7 @@ class AIService:
         except LLMError as exc:
             self._settle_budget(reservation, None, "error")
             self._log_error(feature, exc, call_id=call_id, started_at=started_at, attempt=attempt)
-            raise AIServiceError(str(exc)) from exc
+            raise AIServiceError(str(exc), outcome_unknown=exc.outcome_unknown) from exc
         if not isinstance(data, dict):
             self._settle_budget(reservation, None, "error")
             self._log_error(feature, LLMError("模型输出不是 JSON 对象"),
@@ -516,7 +524,7 @@ class AIService:
         except LLMError as exc:
             self._settle_budget(reservation, None, "error")
             self._log_error(feature, exc, call_id=call_id, started_at=started_at, attempt=attempt)
-            raise AIServiceError(str(exc)) from exc
+            raise AIServiceError(str(exc), outcome_unknown=exc.outcome_unknown) from exc
         text = str(text or "").strip()
         if not text:
             self._settle_budget(reservation, None, "error")

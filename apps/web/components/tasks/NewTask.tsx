@@ -32,6 +32,10 @@ export default function NewTask() {
   const [scope, setScope] = useState<"" | "focused" | "system">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [polishing, setPolishing] = useState(false);
+  const [polishError, setPolishError] = useState("");
+  const [polishNotes, setPolishNotes] = useState<{ assumptions: string[]; warnings: string[] } | null>(null);
+  const [polishUnknownKey, setPolishUnknownKey] = useState<string | null>(null);
   const [unknownKey, setUnknownKey] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<{ taskId: string; list: Conflict[] } | null>(null);
   const [files, setFiles] = useState<File[]>([]);
@@ -49,7 +53,7 @@ export default function NewTask() {
   const materialsReady = caps?.materials.resource_policy_status === "ready";
   // S10: 用户端只有真实生成。paid_calls_enabled=false 时显示无法开始，
   // 不再自动降级 demo；demo 只保留给 AI 测试/基准/内部验证。
-  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !unknownKey
+  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !polishing && !unknownKey && !polishUnknownKey
     && (files.length === 0 || materialsReady)
     && (callBudget === null || Number.isInteger(callBudget) && callBudget > 0);
   const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
@@ -147,6 +151,60 @@ export default function NewTask() {
     router.push(`/tasks/${created.task_id}`);
   }
 
+  async function polishRequirement() {
+    const rawInput = text.trim();
+    if (!rawInput || polishing || polishUnknownKey) return;
+    const key = newKey();
+    setPolishing(true);
+    setPolishError("");
+    setPolishNotes(null);
+    try {
+      const result = await act<{ polished_prompt: string; assumptions: string[]; warnings: string[] }>(
+        "POST", "/prompt-polish", { raw_input: rawInput },
+        { kind: "prompt_polish", taskId: null, expectedRevision: null, key },
+      );
+      setText(result.polished_prompt);
+      setPolishNotes({ assumptions: result.assumptions, warnings: result.warnings });
+    } catch (e) {
+      if (e instanceof UnknownOutcomeError || (e instanceof ApiError && e.code === "PROMPT_POLISH_OUTCOME_UNKNOWN")) {
+        setPolishUnknownKey(key);
+        setPolishError("润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。");
+      } else {
+        setPolishError(explain(e));
+      }
+    } finally {
+      setPolishing(false);
+    }
+  }
+
+  async function checkPolishReceipt() {
+    if (!polishUnknownKey) return;
+    try {
+      const receipt = await getReceipt(polishUnknownKey);
+      if (receipt.status === "completed" && receipt.response && typeof receipt.response === "object") {
+        const result = receipt.response as { polished_prompt?: unknown; assumptions?: unknown; warnings?: unknown };
+        if (typeof result.polished_prompt === "string") {
+          setText(result.polished_prompt);
+          setPolishNotes({
+            assumptions: Array.isArray(result.assumptions) ? result.assumptions.filter((x): x is string => typeof x === "string") : [],
+            warnings: Array.isArray(result.warnings) ? result.warnings.filter((x): x is string => typeof x === "string") : [],
+          });
+          setPolishError("");
+          setPolishUnknownKey(null);
+          return;
+        }
+      }
+      if (receipt.status === "failed") {
+        setPolishUnknownKey(null);
+        setPolishError("润色已明确失败，原需求没有被修改，可以重新润色。");
+        return;
+      }
+      setPolishError(receipt.status === "running" ? "润色仍在进行，请稍后查询。" : "仍不能确认润色结果，请不要重复提交。");
+    } catch (e) {
+      setPolishError(explain(e));
+    }
+  }
+
   async function checkReceipt() {
     if (!unknownKey) return;
     try {
@@ -176,7 +234,25 @@ export default function NewTask() {
       <form className="compose" onSubmit={(e) => { e.preventDefault(); if (canStart) void start(); }} style={{ display: "grid", gap: 20 }}>
         <div className="field">
           <label htmlFor="raw">需求</label>
-          <textarea id="raw" value={text} onChange={(e) => setText(e.target.value)} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
+          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPolishNotes(null); }} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 10 }}>
+            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || !!polishUnknownKey || busy} aria-busy={polishing}>
+              {polishing ? "正在润色…" : "润色需求"}
+            </button>
+            <span className="hint">使用阅读页答疑所用模型，仅改写上方需求；不会自动开始生成。</span>
+          </div>
+          {polishError && (
+            <div className="banner banner-danger" role="alert" style={{ marginTop: 10 }}>
+              <div>{polishError}</div>
+              {polishUnknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkPolishReceipt()}>查询回执</button>}
+            </div>
+          )}
+          {polishNotes && (polishNotes.assumptions.length > 0 || polishNotes.warnings.length > 0) && (
+            <div className="banner banner-warn" role="status" style={{ marginTop: 10 }}>
+              {polishNotes.assumptions.length > 0 && <div><b>润色时采用的理解：</b><ul style={{ marginTop: 6 }}>{polishNotes.assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
+              {polishNotes.warnings.length > 0 && <div><b>仍需 A 判断或由你确认：</b><ul style={{ marginTop: 6 }}>{polishNotes.warnings.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
+            </div>
+          )}
         </div>
 
         <details className="disclosure panel panel-pad">
@@ -212,10 +288,10 @@ export default function NewTask() {
             </div>
             <div className="field">
               <label htmlFor="files">参考资料（可选）</label>
-              <input ref={fileInputRef} id="files" type="file" multiple disabled={!materialsReady || busy} accept=".txt,.md,.markdown,.csv,.pdf,.docx,.epub" onChange={(e) => { const incoming = Array.from(e.target.files ?? []); setFiles((current) => [...current, ...incoming]); if (fileInputRef.current) fileInputRef.current.value = ""; }} />
+              <input ref={fileInputRef} id="files" type="file" multiple disabled={!materialsReady || busy} accept=".txt,.md,.markdown,.csv,.pdf,.docx,.pptx,.epub" onChange={(e) => { const incoming = Array.from(e.target.files ?? []); setFiles((current) => [...current, ...incoming]); if (fileInputRef.current) fileInputRef.current.value = ""; }} />
               {!materialsReady && <p className="hint">资料上传暂不可用：{caps?.materials.resource_policy_reason ?? "资源策略尚未确认"}。仍可创建无资料任务。</p>}
               <p className="hint">
-                支持 txt、md、csv、带文字层的 pdf、docx、epub；扫描件和旧版 doc/ppt 不支持。
+                支持 txt、md、csv、带文字层的 pdf、docx、pptx、epub；扫描件和旧版 doc/ppt 不支持。
                 {files.length > 0 && <> 已选 {files.length} 个文件</>}
               </p>
               {files.length > 0 && (

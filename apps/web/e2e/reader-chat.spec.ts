@@ -42,6 +42,12 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   const isPhone = (page.viewportSize()?.width ?? 1440) < 768;
   if (isPhone) await page.getByRole("button", { name: "问答", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  // 手机 sheet 有入场动画；布局顺序必须在动画稳定后读取，避免把过渡帧误判为内容重排。
+  if (isPhone) {
+    await page.locator(".chat-sheet-panel").evaluate(async (el) => {
+      await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)));
+    });
+  }
   // 2026-11-22 用户标注：指引/免责文案删除；范围选项卡置顶（在会话卡之上）。
   await expect(page.getByText("当前章节已注入")).toHaveCount(0);
   await expect(page.getByText("基于当前阅读上下文提问")).toHaveCount(0);
@@ -94,8 +100,10 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
 
   await page.getByLabel("聊天输入").fill("当前章节的重点是什么？");
   await page.getByRole("button", { name: "发送" }).click();
-  await expect(page.locator(".chat-prose h2").first()).toHaveText(/已知事实与缺口#?/);
-  await expect(page.getByText("基于当前章节的助手回答。").first()).toBeVisible();
+  const answers = page.locator('[aria-label="模型回答"]');
+  await expect(answers).toHaveCount(1);
+  await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
+  await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
   expect(chatRequests[0]).toMatchObject({ context_scope: "current_unit" });
   expect((chatRequests[0].context_units as { unit_id: string; body: string }[]).map((u) => u.unit_id)).toEqual(["unit-1"]);
   expect((chatRequests[0].context_units as { unit_id: string; body: string }[] | undefined)?.[0]?.body).toContain("第一章的完整内容");
@@ -103,13 +111,31 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   await page.getByRole("button", { name: "整篇" }).click();
   await page.getByLabel("聊天输入").fill("整篇的核心主线是什么？");
   await page.getByRole("button", { name: "发送" }).click();
-  await expect(page.locator(".chat-prose h2").first()).toHaveText(/已知事实与缺口#?/);
-  await expect(page.getByText("基于当前章节的助手回答。").first()).toBeVisible();
+  await expect(answers).toHaveCount(2);
+  await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
+  await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
   expect(chatRequests[1]).toMatchObject({ context_scope: "whole_document" });
   expect((chatRequests[1].context_units as unknown[]).length).toBe(3);
 
   await page.evaluate(() => {
-    const node = document.querySelector(".prose p");
+    const node = document.querySelector(".chat-prose .prose p");
+    if (!node) throw new Error("chat prose paragraph not found");
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await page.waitForTimeout(100);
+  await expect(page.locator(".chat-quote-flag")).toHaveCount(0);
+
+  if (isPhone) {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeHidden();
+  }
+  await page.evaluate(() => {
+    const node = document.querySelector(".sheet-wrap > .sheet .prose p");
     if (!node) throw new Error("prose paragraph not found");
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -118,13 +144,17 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
     selection?.addRange(range);
     document.dispatchEvent(new Event("selectionchange"));
   });
+  if (isPhone) {
+    await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible({ timeout: 3_000 });
+  }
   await expect(page.getByText("已捕获引用")).toBeVisible();
   await page.getByRole("button", { name: "指定章节" }).click();
   await page.getByRole("button", { name: "章节 2", exact: true }).click();
   await page.getByLabel("聊天输入").fill("结合引用说明");
   await page.getByRole("button", { name: "发送" }).click();
-  await expect(page.locator(".chat-prose h2").first()).toHaveText(/已知事实与缺口#?/);
-  await expect(page.getByText("基于当前章节的助手回答。").first()).toBeVisible();
+  await expect(answers).toHaveCount(3);
+  await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
+  await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
   expect(chatRequests[2]).toMatchObject({
     context_scope: "selected_units",
     selected_quote: expect.stringContaining("第一章的完整内容"),

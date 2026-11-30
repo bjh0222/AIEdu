@@ -380,8 +380,7 @@ def _validated_integration_plan(content, design, descriptions, roles, by_title):
 
 
 def item_schema(unit):
-    value = {"method_overview": "Explain the category's method, applicable conditions, choices and pitfalls; no question answers here.",
-        "items": [{"question_form": "constructed_response",
+    value = {"items": [{"question_form": "constructed_response",
             "stem_markdown": "complete unnumbered Chinese question, no outer headings",
             "difficulty_basis": {"prerequisites": ["specific concept"], "cognitive_operations": ["actual cognitive operation"],
                 "nonroutine_operations": ["non-routine decision or transfer"], "concept_interactions": ["interaction of distinct concepts"],
@@ -452,8 +451,9 @@ def render(items, unit, answers_only=False):
     from ..services.format_specs import cn_numeral
     lines = [f"## {cn_numeral(unit.get('section_number', 1))}、{unit['title']}", ""]
     if not answers_only:
-        if unit.get("method_overview"):
-            lines.extend([unit["method_overview"].strip(), ""])
+        # A's output_design/required_sections own the unit's layout. The projection
+        # therefore emits only the title, the items and (per answer_placement) the
+        # answers; it must not prepend any method preamble of its own.
         for item in items:
             gap = ["", "", ""] if item.get("question_form") == "constructed_response" else [""]
             lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}", *gap])

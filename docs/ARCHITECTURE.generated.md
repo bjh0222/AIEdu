@@ -4,7 +4,7 @@
 # 架构事实（自动生成）
 
 
-## 路由（212 条 = 路径 × 方法，19 组资源）
+## 路由（213 条 = 路径 × 方法，19 组资源）
 
 ### assessments（1 条）
 
@@ -210,7 +210,7 @@
 | GET | `/api/tutorials/{tutorial_id}/sections/{section_id}` |
 | POST | `/api/tutorials/{tutorial_id}/sections/{section_id}/regenerate` |
 
-### v2（72 条）
+### v2（73 条）
 
 | 方法 | 路径 |
 |---|---|
@@ -255,6 +255,7 @@
 | POST | `/api/v2/model-settings/discover` |
 | POST | `/api/v2/optimization/policy` |
 | POST | `/api/v2/optimization/runs` |
+| POST | `/api/v2/prompt-polish` |
 | GET | `/api/v2/quality-profiles` |
 | GET | `/api/v2/research/{run_id}` |
 | GET | `/api/v2/research/{run_id}/artifacts/{artifact_key}` |
@@ -300,7 +301,7 @@
 | `item_models` | id, domain_key, title, chapter, knowledge_points, radicals, incidentals, solution_template, answer_expr, difficulty, provenance, status, source_ref, human_note, created_at, updated_at |
 | `knowledge_proposals` | id, proposal_type, payload, rationale, evidence_refs, status, reviewed_at, created_at, updated_at |
 | `learning_goals` | id, title, domain_key, branch, motivation, application_context, current_level, time_budget, hard_constraints, difficulty_mode, difficulty_note, capability_level, generate_extra_exercises, generation_tier, format_spec_id, format_spec_source, format_spec_match_note, format_spec_snapshot, status, user_notes, archived, completed, completed_at, input_revision, task_state_json, creation_key, request_hash, created_at, updated_at |
-| `migration_delta_log` | txn_seq, event_id, entity_type, entity_id, operation, before_json, after_json, schema_version, applied_key |
+| `migration_delta_log` | txn_seq, event_id, entity_type, entity_id, operation, before_json, after_json, schema_version, applied_key, changed_columns, before_bytes, after_bytes, payload_state, created_at |
 | `model_call_logs` | id, feature, provider, model, goal_id, tutorial_id, job_id, call_id, run_id, unit_id, attempt, started_at, finished_at, duration_ms, outcome, latency_ms, status, error_category, prompt_tokens, completion_tokens, total_tokens, usage_source, created_at |
 | `proposition_batches` | id, filename, domain_key, branch, learner, source_text, source_hash, status, created_at, updated_at |
 | `proposition_config` | id, settings_json |

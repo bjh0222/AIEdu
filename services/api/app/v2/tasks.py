@@ -116,6 +116,14 @@ def context_of(payload, revision):
     return value
 
 
+def _visible_task_title(db, task_id, fallback):
+    """Project the latest management label without mutating frozen task evidence."""
+    from .insights import record
+    overlay = record(db, "managed:tasks:" + task_id, {})
+    label = overlay.get("label") if isinstance(overlay, dict) else None
+    return label.strip() if isinstance(label, str) and label.strip() else fallback
+
+
 def research_policy(context):
     """Freeze the requested research mode as a deterministic task identity."""
     enabled = context.get("research_request", {}).get("enabled") is True
@@ -288,16 +296,24 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
             default_profile = FULL_V1
         quality_profile = normalize_quality_profile(default_profile)
         criterion_default = quality_profile["id"] != CORRECTNESS_ONLY_V1
+        automatic_repair = quality_layers is not None and payload.mode == "configured"
+        planning_pending = payload.mode == "configured" and (
+            adaptive
+            or automatic
+            or bool(requested_policy.get("structured_arrangement", False))
+            or bool(requested_policy.get("quality_loop", True))
+            or automatic_repair
+        )
         # Do not first bind a new task to a legacy layout and only later ask A
         # to design it. Existing runs already contain their immutable plans.
-        units = [] if adaptive else build_units(context, chunks, demo=payload.mode == "demo")
+        units = [] if planning_pending else build_units(context, chunks, demo=payload.mode == "demo")
         plan = {"schema_version": "aiedu.plan.v1", "units": units, "network_policy": network_policy}
         plan["plan_hash"] = digest(plan)
         frozen = {"context": context, "plan": plan, "quality_profile": quality_profile,
                   "check_plan": compile_plan(context, network_policy, quality_layers=quality_layers,
                                              quality_profile=quality_profile), "mode": payload.mode,
                   "artifact_id": artifact_id, "version_id": None, "stages": {}, "stop_reason": None,
-                  "intent_pending": (adaptive or automatic or requested_policy.get("structured_arrangement", False)) and payload.mode == "configured", "automatic": automatic,
+                  "intent_pending": planning_pending, "automatic": automatic,
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
         frozen["quality_protocol"] = review_protocol_manifest(quality_profile)
@@ -306,7 +322,6 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         # Defaults belong to new configured runs, not to historical frozen runs.
         # Explicit opt-out/demo retain their contracts. A new root is unlimited;
         # resuming an old root still requires its explicit budget amendment.
-        automatic_repair = quality_layers is not None and payload.mode == "configured"
         if (requested_policy.get("quality_loop", True) or automatic_repair) and payload.mode == "configured":
             from .optimization import validate_policy
             from .quality import POLICY
@@ -315,7 +330,6 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                  "max_repair_rounds_per_run": 2, "root_call_budget": None})
             frozen["optimization_policy"] = policy
             frozen["budget"]["calls"] = policy["root_call_budget"]
-            frozen["intent_pending"] = True
         frozen["execution_policy"] = {"version": "single-complete-check.v1", "provider_concurrency": concurrency,
                                       "check_concurrency": concurrency,
                                       "semantic_batch": True,
@@ -890,8 +904,12 @@ def snapshot(task_id, run_id=None):
                 .order_by(GenerationJob.created_at.desc(), GenerationJob.id.desc()).first())
         if run_id and not obj:
             raise DomainError("RUN_NOT_FOUND", 404)
+        display_title = _visible_task_title(db, task_id, owner.title)
         if not obj:
-            return {"task_id": task_id, "input_revision": owner.input_revision, "task": load(owner.task_state_json)["context"], "run": None}
+            task_context = deepcopy(load(owner.task_state_json)["context"])
+            task_context["title"] = display_title
+            return {"task_id": task_id, "input_revision": owner.input_revision,
+                    "task": task_context, "run": None}
         state = load(obj.state_json)
         # Retry/resume creates a new root but must not erase the original bill or
         # hide a late receipt on an ancestor. Recursive SQL keeps the read bounded
@@ -984,7 +1002,7 @@ def snapshot(task_id, run_id=None):
                 "state": obj.status, "cancel_epoch": obj.cancel_epoch, "demo": state["mode"] == "demo",
                 "artifact_id": state["artifact_id"], "version_id": version.id if version else None,
                 "content_hash": version.content_hash if version else None, "context_hash": state["context"]["context_hash"],
-                "resolved_task":state["context"],
+                "resolved_task": {**deepcopy(state["context"]), "title": display_title},
                 "plan_hash": state["plan"]["plan_hash"], "checkpoint_hash": digest(state["plan"]),
                 "quality_profile": deepcopy(state.get("quality_profile")),
                 "quality_phase": {
@@ -1091,7 +1109,8 @@ def list_tasks(cursor=None, limit=50, search=""):
     if not 1 <= limit <= 200 or len(search) > 200:
         raise DomainError("INVALID_PAGINATION", 422)
     query_hash = digest({"search": search, "sort": "needs_action,updated_at,task_id"})
-    from sqlalchemy import and_, case, func, or_
+    from sqlalchemy import and_, case, func, literal, or_
+    from ..models import PropositionConfig
     with SessionLocal() as db:
         ranked = db.query(GenerationJob.id.label("id"), GenerationJob.goal_id.label("goal_id"),
                           func.row_number().over(partition_by=GenerationJob.goal_id,
@@ -1105,12 +1124,15 @@ def list_tasks(cursor=None, limit=50, search=""):
         updated = case((LearningGoal.updated_at > func.coalesce(GenerationJob.updated_at, ""), LearningGoal.updated_at),
                        else_=GenerationJob.updated_at)
         raw = func.json_extract(LearningGoal.task_state_json, "$.context.raw_input")
-        rows = db.query(LearningGoal, GenerationJob, needs.label("needs"), updated.label("updated"), raw.label("raw"))\
+        managed_label = func.json_extract(PropositionConfig.settings_json, "$.label")
+        rows = db.query(LearningGoal, GenerationJob, needs.label("needs"), updated.label("updated"),
+                        raw.label("raw"), managed_label.label("managed_label"))\
                  .outerjoin(ranked, and_(ranked.c.goal_id == LearningGoal.id, ranked.c.rn == 1))\
                  .outerjoin(GenerationJob, GenerationJob.id == ranked.c.id)\
+                 .outerjoin(PropositionConfig, PropositionConfig.id == literal("managed:tasks:") + LearningGoal.id)\
                  .filter(LearningGoal.input_revision > 0)
         if search:
-            rows = rows.filter(LearningGoal.title.contains(search, autoescape=True))
+            rows = rows.filter(func.coalesce(managed_label, LearningGoal.title).contains(search, autoescape=True))
         from .management_lifecycle import overlay_ids
         rows = rows.filter(LearningGoal.id.notin_(overlay_ids("tasks")))
         if cursor:
@@ -1128,11 +1150,12 @@ def list_tasks(cursor=None, limit=50, search=""):
                 raise DomainError("INVALID_CURSOR", 422) from None
         bounded = rows.order_by(needs.desc(), updated.desc(), LearningGoal.id.desc()).limit(limit+1).all()
         page = []
-        for owner, obj, needs_action, updated_at, raw_input_text in bounded[:limit]:
+        for owner, obj, needs_action, updated_at, raw_input_text, managed_title in bounded[:limit]:
             st = load(obj.state_json) if obj else {}
             compact = " ".join(raw_input_text.split()) if isinstance(raw_input_text, str) else ""
             summary = (compact[:160] + ("…" if len(compact) > 160 else "")) if compact else None
-            page.append({"task_id": owner.id, "title": owner.title, "summary": summary, "run_id": obj.run_id if obj else None,
+            title = managed_title.strip() if isinstance(managed_title, str) and managed_title.strip() else owner.title
+            page.append({"task_id": owner.id, "title": title, "summary": summary, "run_id": obj.run_id if obj else None,
                          "demo": st.get("mode") == "demo" if obj else None,
                          "state": obj.status if obj else load(owner.task_state_json)["task_state"],
                          "needs_action": bool(needs_action), "state_revision": obj.state_revision if obj else owner.input_revision,
