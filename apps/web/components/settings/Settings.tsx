@@ -424,7 +424,7 @@ export default function Settings() {
               </div>
               {storage.blockers.length > 0 && <div className="banner banner-warn" role="status"><div><b>当前不可清理。</b> {storage.blockers.join("，")}</div></div>}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <button className="btn btn-sm" disabled={storageBusy || retention.delta_days === null} onClick={() => void previewPrune()}>生成清理预览（只读）</button>
+                <button className="btn btn-sm" disabled={storageBusy || retention.delta_days === null || storage.blockers.length > 0} onClick={() => void previewPrune()}>生成清理预览（只读）</button>
                 {storageBusy && <span className="hint">读取中…</span>}
               </div>
               {storageError && <p className="err" role="alert">{storageError}</p>}
