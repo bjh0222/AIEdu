@@ -35,6 +35,7 @@ os.environ.pop("CORS_ORIGINS", None)
 
 # 反馈证据 / 基准报告等离线分析产物（JSON 文件，板块五）也放到测试目录
 os.environ["AIEDU_ANALYSIS_DIR"] = (Path(__file__).resolve().parent / f"test_analysis{_SUFFIX}").as_posix()
+os.environ["AIEDU_RETENTION_FILE"] = (Path(__file__).resolve().parent / f"test_retention{_SUFFIX}.json").as_posix()
 
 # Windows + Python 3.12.10：pathlib.Path.mkdir 会把 POSIX mode 映射进 ACL，而 pytest 的
 # tmpdir 固定用 mode=0o700 建目录，产出的 ACL 随后对创建进程自身都拒绝列举/删除
@@ -62,6 +63,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 @pytest.fixture()
 def client():
     Path(os.environ["MODEL_SETTINGS_FILE"]).unlink(missing_ok=True)
+    Path(os.environ["AIEDU_RETENTION_FILE"]).unlink(missing_ok=True)
     from app.db import Base, engine
 
     # 保护断言：app.db 必须已经按本 conftest 设置的 DATABASE_URL 创建。

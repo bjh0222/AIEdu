@@ -302,6 +302,10 @@ def download(bundle_id: str, file_id: str, request: Request):
 @secured.get("/actions/receipt")
 def action_receipt(key=Depends(action_key)):
     from ..model_settings import read_config
+    from ..v2.storage_policy import read_action_receipt
+    storage = read_action_receipt(key)
+    if storage:
+        return storage
     private = read_config()
     managed = private.get("v2_management_receipts", {}).get(digest(key))
     if managed:

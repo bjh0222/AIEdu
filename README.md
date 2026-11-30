@@ -373,6 +373,8 @@ http://127.0.0.1:3001
 - 真实模型调用受并发、预算、lease、取消、unknown 隔离和防退化护栏约束。
 - 测试使用隔离数据库与隔离材料目录，不应指向个人主库。
 - 资源管理采用归档、回收站和永久清除分层操作；有历史引用时永久清除会被拒绝。
+- 大表的 `migration_delta_log` 默认使用 `AIEDU_DELTA_MODE=summary`，只记录变更列和字节数；小型表继续保留 v1 全量行。修改环境变量后必须重启后端才会重建触发器。
+- 设置页提供存储占用、用户数据/运行记录分区和 14 天默认保留策略。清理不会自动运行；真正删除主库审计行必须停服并通过离线 CLI 完成保护表备份、delta 元数据归档和 `VACUUM INTO` 校验。默认备份不复制待删除的整张 delta 大表，并默认只保留 1 份 `delta-prune` 备份，避免为清理再额外占用几十 GB。
 - 材料、导出、日志、数据库和模型配置不应提交到 Git。
 
 ## 质量与能力边界
@@ -429,6 +431,7 @@ python scripts/generate_v2_contracts.py --check
 进一步阅读：
 
 - [后端运行、API 与能力边界](services/api/README-v2.md)
+- [存储与数据维护](docs/storage.md)
 - [技术决策记录](docs/decisions.md)
 - [自动生成的架构地图](docs/ARCHITECTURE.generated.md)
 - [生成合同 Schema](docs/contracts/generation.v1.schema.json)

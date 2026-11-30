@@ -532,3 +532,29 @@ Consequences:
 - Existing built-in formats receive code corrections on the next controlled
   backend startup; user-created specifications are unaffected.
 - Historical full-v1 runs remain readable and immutable.
+
+## ADR-2026-11-30-01: Summary delta, guarded schema migration and offline-only storage pruning
+
+Status: implemented in code; live production prune remains user-confirmed and offline-only.
+
+Context: the production SQLite file is about 46 GiB because legacy `migration_delta_log` rows contain full before/after JSON. The large-table trigger path had v2 summary code, but legacy rows and an unguarded `payload_state` column left schema and operational gaps. The settings surface had no storage-domain view, and the prune CLI required the whole database to be stopped but still performed an in-place `VACUUM`.
+
+Decision:
+
+- Keep v1 lossless rows for ordinary tables. Large, high-churn tables write v2 summary rows containing entity identity, operation, changed-column names and changed-value byte counts; row payloads are intentionally absent.
+- Use a static summary-table allowlist. Unknown/new tables stay on the lossless path.
+- Verify schema-owned triggers after installation so a stale definition fails startup instead of silently writing full payloads.
+- Add a startup guard that rejects NULL `payload_state` on migrated databases; new databases declare `NOT NULL DEFAULT 'full'`.
+- Treat legacy NULL `created_at` rows as eligible for the explicit 14-day retention window by default, while retaining the latest 500 rows and latest 24 hours. `--exclude-untimestamped` remains available.
+- Quarantined historical unknown calls do not block maintenance. Only active `sent/authorized/unknown` dispatches and active jobs/leases do.
+- The web API exposes read-only usage/preview and retention settings. It must not delete rows or VACUUM the live primary database. The operator stops the service and runs the CLI, which verifies a protected-table backup, restore copy, integrity, table counts, archive manifest and a `VACUUM INTO` replacement before atomic install.
+- The default backup intentionally excludes `migration_delta_log`, whose metadata is archived separately. This avoids creating another 46 GB database copy for the sole purpose of deleting that table. `--backup-mode full` remains available for explicit whole-database replay needs.
+- Retention defaults to one `delta-prune-*.db` backup. After a later prune produces and verifies a replacement, older delta-prune backups beyond the configured count are removed. This bounds repeat maintenance at roughly one current backup plus the compact main database, while other historical backups remain untouched.
+- Compaction failure is reported as a non-zero CLI result with a receipt; it is never printed as an unqualified success.
+
+Consequences:
+
+- The first controlled backend start after this change rebuilds schema-owned triggers and adds the NULL guard. Existing large historical rows are not rewritten; they are removed only by the explicit offline prune.
+- The settings page can explain storage pressure and prepare a command without pretending the live web process performed a destructive maintenance operation.
+- Storage usage splits are conservative estimates for database content and exact for filesystem directories. A full offline scan remains the authority for deletion planning.
+- `production_restore=not_run` remains explicit until a real restore drill is performed.

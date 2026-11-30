@@ -79,8 +79,9 @@ def init_db() -> None:
     if _is_sqlite:
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA user_version=2")
-            from .v2.storage import install_delta_triggers
+            from .v2.storage import install_delta_triggers, verify_delta_triggers
             install_delta_triggers(conn)
+            verify_delta_triggers(conn)
 
 
 def _migrate_sqlite_indexes() -> None:
@@ -148,11 +149,20 @@ def _migrate_sqlite_columns() -> None:
                 )
                 default = getattr(column, "default", None)
                 arg = getattr(default, "arg", None)
+                default_sql = ""
                 if arg is not None and not callable(arg):
                     if isinstance(arg, bool):
-                        ddl += f" DEFAULT {1 if arg else 0}"
+                        default_sql = f" DEFAULT {1 if arg else 0}"
                     elif isinstance(arg, (int, float)):
-                        ddl += f" DEFAULT {arg}"
+                        default_sql = f" DEFAULT {arg}"
                     elif isinstance(arg, str):
-                        ddl += " DEFAULT '" + arg.replace("'", "''") + "'"
+                        default_sql = " DEFAULT '" + arg.replace("'", "''") + "'"
+                ddl += default_sql
+                if not column.nullable and default_sql:
+                    # SQLite can add a NOT NULL column only when it has a
+                    # constant default. Legacy tables may have non-null model
+                    # columns without a default; keep the old best-effort
+                    # nullable migration for those, but preserve NOT NULL for
+                    # payload_state and other declared defaults.
+                    ddl += " NOT NULL"
                 conn.exec_driver_sql(ddl)
