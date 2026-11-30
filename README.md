@@ -297,6 +297,30 @@ python -m venv "$env:LOCALAPPDATA\AI Edu 2.0\venv"
 
 后端默认监听 `http://127.0.0.1:8010`。该脚本默认禁止真实付费模型调用；需要真实生成时，必须显式使用 `-AllowPaid` 并配置私有模型角色。
 
+#### PDF 转换依赖
+
+带文字层的 PDF 会在后端转换为 Markdown 后再入库。这个能力依赖固定版本：
+
+- `pymupdf==2.1`：PDF 解析与渲染引擎（PyMuPDF）。
+- `pymupdf4llm==2.1`：基于 PyMuPDF 的 Markdown 转换器，保留标题、表格、图片等结构；它会安装 `pymupdf-layout==2.1` 及数值/布局运行时。
+
+两者已经写在后端 `requirements.txt` 与 `requirements-offline.lock.txt`，标准安装命令会一并安装。如果只需要补装 PDF 能力，可对**实际运行后端使用的私有 venv**执行：
+
+```powershell
+& "$env:LOCALAPPDATA\AI Edu 2.0\venv\Scripts\python.exe" -m pip install `
+  --proxy http://127.0.0.1:7890 `
+  pymupdf==2.1 pymupdf4llm==2.1
+```
+
+`--proxy` 只适用于需要通过本机 HTTP 代理联网的环境；直连可用时删掉该参数，代理地址应按实际环境替换。安装后可用以下命令核对：
+
+```powershell
+& "$env:LOCALAPPDATA\AI Edu 2.0\venv\Scripts\python.exe" -c `
+  "import pymupdf4llm; print('PDF conversion ready')"
+```
+
+若缺少这两个包，应用不会崩溃，但 PDF 会降级为按页纯文本拼接：标题层级、表格结构与内嵌图片可能丢失。DOCX/PPTX 转换不走这条降级路径。PyMuPDF 与 pymupdf4llm 采用 AGPL-3.0 或 Artifex 商业双许可；本项目按 AGPL-3.0-only 分发。
+
 ### 2. 启动前端
 
 另开一个终端：
