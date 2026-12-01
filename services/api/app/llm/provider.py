@@ -192,6 +192,66 @@ def _tolerant_loads(text: str) -> Any:
     return json.loads("".join(out))
 
 
+def _repair_closing_delimiters(text: str) -> str | None:
+    """Repair only malformed closing delimiters after a complete JSON value.
+
+    Some OpenAI-compatible providers return a complete value with the final
+    object/array closers missing, duplicated or transposed. This function never
+    edits content before the first structural mismatch, never closes an
+    unterminated string, and never salvages prose or additional JSON values.
+    The repaired candidate must still parse as a whole.
+    """
+    if not isinstance(text, str):
+        return None
+    raw = text.rstrip()
+    if not raw:
+        return None
+    stack = []
+    in_string = escaped = False
+    mismatch = None
+    expected = {"{": "}", "[": "]"}
+    for index, char in enumerate(raw):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in expected:
+            stack.append(char)
+        elif char in "}]":
+            if not stack or expected[stack[-1]] != char:
+                mismatch = index
+                break
+            stack.pop()
+    if in_string:
+        return None
+    if mismatch is None:
+        # Only append missing closers after the last content token was already
+        # a closer. A final string/number may itself be truncated mid-field.
+        if not stack or raw[-1] not in "}]":
+            return None
+        suffix = "".join(expected[item] for item in reversed(stack))
+        candidate = raw + suffix
+    else:
+        # From the first mismatched closer to EOF, only closers/whitespace are
+        # permitted. This covers transposed/duplicated final closers without
+        # touching any body text.
+        if any(char not in "}] \t\r\n" for char in raw[mismatch:]):
+            return None
+        suffix = "".join(expected[item] for item in reversed(stack))
+        candidate = raw[:mismatch] + suffix
+    try:
+        json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    return candidate
+
+
 def extract_json(text: str, finish_reason: str = "") -> dict:
     """从模型输出中提取 JSON（容忍围栏、前后缀、裸换行与未转义引号）。
 
@@ -206,7 +266,8 @@ def extract_json(text: str, finish_reason: str = "") -> dict:
     4. 转义字符串内部的非法转义反斜杠（LaTeX \\frac / \\underline 等）；
     5. 同时清理对象/数组末尾的多余逗号；
     6. 最后用容错扫描器处理未转义引号（其内部同样修复非法转义）；
-    7. 仍失败时，尝试剥离整体 ```json 围栏后重试以上步骤。
+    7. 仅修复已结束值尾部的缺失/重复/错序闭合符；字符串未闭合或正文中间有错仍失败。
+    8. 仍失败时，尝试剥离整体 ```json 围栏后重试以上步骤。
 
     不做「截断 salvaging」：被截断的输出补全括号只会静默丢字段/丢章节，
     正确做法是把失败原因（含结尾与长度）暴露给上层触发重试或确定性兜底。
@@ -237,8 +298,11 @@ def extract_json(text: str, finish_reason: str = "") -> dict:
             _strip_trailing_commas(
                 _escape_control_chars_in_strings(_escape_invalid_backslashes(candidate))
             ),
+            _repair_closing_delimiters(candidate),
         ]
         for attempt in attempts:
+            if attempt is None:
+                continue
             try:
                 return json.loads(attempt)
             except json.JSONDecodeError:

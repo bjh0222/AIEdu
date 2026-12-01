@@ -86,6 +86,23 @@ def test_stopped_assessment_sequence_is_recovered_before_binding(monkeypatch):
     assert provider.response_normalization["method"] == "assessment_sequence_recovery.v1"
 
 
+def test_mixed_nested_and_flat_clause_sequence_is_normalized(monkeypatch):
+    from app.v2.inference import AuditedProvider
+    content = (
+        '{"assessments":[{"request_id":"a","clause_id":"one","result":"satisfied",'
+        '"reason":"reason-a","evidence":[],"rating":null}],"rating":null},'
+        '{"request_id":"a","clause_id":"two","result":"undecidable",'
+        '"reason":"reason-b","evidence":[],"rating":null}],"rating":null}]}'
+    )
+    monkeypatch.setattr("app.v2.inference.httpx.post", lambda *a, **k: httpx.Response(200,
+        json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]}))
+    provider = AuditedProvider(profile())
+    result, _, _ = provider.complete_json("json", "input")
+    assert len(result["assessments"]) == 1
+    assert [row["clause_id"] for row in result["assessments"][0]["clauses"]] == ["one", "two"]
+    assert provider.response_normalization["method"] == "flat_clause_sequence_recovery.v1"
+
+
 def test_json_mode_prompt_always_contains_literal_json():
     from app.v2.inference import request_messages
 
@@ -108,6 +125,16 @@ def test_distinguishable_failure_details_and_raw_hash_not_loss_of_usage(monkeypa
     assert error.diagnostics["finish_reason"] == reason
     assert error.usage["total_tokens"] == 7
     assert error.raw_result["provider_content"] == text
+
+
+def test_missing_final_root_closer_is_exactly_normalized(monkeypatch):
+    from app.v2.inference import AuditedProvider
+    monkeypatch.setattr("app.v2.inference.httpx.post", lambda *a, **k: httpx.Response(200,
+        json={"choices": [{"finish_reason": "stop", "message": {"content": '{"items":[{"id":"a"}]'}}]}))
+    provider = AuditedProvider(profile())
+    result, _, _ = provider.complete_json("json", "input")
+    assert result == {"items": [{"id": "a"}]}
+    assert provider.response_normalization["method"] == "closing_delimiter_repair.v1"
 
 
 def test_complete_json_plus_redundant_closer_is_exactly_normalized(monkeypatch):
