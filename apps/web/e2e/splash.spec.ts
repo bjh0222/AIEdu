@@ -20,3 +20,28 @@ test("cold start plays one splash, auto-closes, refresh does not replay", async 
   await expect(page.locator('section[aria-label="AI Edu 开屏"]')).toBeHidden();
 });
 
+test("mobile third splash uses its own image and whitespace copy position", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("aiedu.splash.index.v1", "1"));
+  await page.goto("/");
+
+  const splash = page.locator('section[aria-label="AI Edu 开屏"]');
+  await expect(splash).toHaveAttribute("data-variant", "distance");
+  await expect(splash.locator("p")).toContainText("愿你始终自由");
+
+  const splashImage = splash.locator('img[src*="/splash/"]');
+  const isMobilePortrait = await page.evaluate(() => matchMedia("(orientation: portrait) and (max-width: 767px)").matches);
+  await expect.poll(() => splashImage.evaluate((image) => (image as HTMLImageElement).currentSrc))
+    .toMatch(isMobilePortrait ? /\/splash\/distance-mobile\.webp$/ : /\/splash\/distance\.webp$/);
+
+  if (isMobilePortrait) {
+    const copyPosition = await splash.locator("p").evaluate((copy) => {
+      const rect = copy.getBoundingClientRect();
+      return {
+        centerX: (rect.left + rect.width / 2) / window.innerWidth,
+        centerY: (rect.top + rect.height / 2) / window.innerHeight,
+      };
+    });
+    expect(copyPosition.centerX).toBeLessThan(0.4);
+    expect(copyPosition.centerY).toBeLessThan(0.4);
+  }
+});
