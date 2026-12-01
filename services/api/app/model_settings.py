@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from .config import BACKEND_ROOT, settings
+from .config import BACKEND_ROOT, GENERATION_TIMEOUT_SECONDS, settings
 
 _lock = threading.RLock()
 DEFAULT_DELIVERY_POLICY = {"auto_waiver_enabled": True}
@@ -24,8 +24,8 @@ class ModelProfile(BaseModel):
     base_url: str = Field(max_length=2048)
     model: str = Field(default="", max_length=200)
     api_key: str | None = Field(default=None, max_length=8192)
-    timeout: int = Field(default=120, ge=5, le=600)
-    read_timeout: int | None = Field(default=None, ge=5, le=600)
+    timeout: int = Field(default=GENERATION_TIMEOUT_SECONDS, ge=5, le=GENERATION_TIMEOUT_SECONDS)
+    read_timeout: int | None = Field(default=GENERATION_TIMEOUT_SECONDS, ge=5, le=GENERATION_TIMEOUT_SECONDS)
     temperature: float | None = Field(default=0.3, ge=0, le=2)
     json_mode: bool = True
     thinking: Literal["enabled", "disabled"] | None = None

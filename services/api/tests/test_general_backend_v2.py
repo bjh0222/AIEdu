@@ -213,7 +213,7 @@ def test_api_saved_role_choices_match_readback_and_runtime(client, tmp_path, mon
     public.write_text(json.dumps({"active_id": "generation", "profiles": [
         {"id": "generation", "name": "Generation", "base_url": "https://example.test/v1",
          "model": "deepseek-flash", "model_family": "deepseek", "api_key": "fixture-only-secret",
-         "timeout": 600, "thinking": "enabled", "reasoning_effort": "high"}],
+         "timeout": 1800, "thinking": "enabled", "reasoning_effort": "high"}],
         "model_roles": {"generation": "generation"}}), encoding="utf-8")
     private.write_text(json.dumps({"profiles": [
         {"id": "review", "name": "Old review", "base_url": "https://example.test/v1",
@@ -243,7 +243,7 @@ def test_api_saved_role_choices_match_readback_and_runtime(client, tmp_path, mon
         profile = model_roles.for_role(role)
         assert profile.llm_model == "deepseek-flash"
         assert profile.llm_api_key == "fixture-only-secret"
-        assert profile.llm_timeout == 600
+        assert profile.llm_timeout == 1800
         assert profile.llm_reasoning_effort == "high"
     assert client.put("/api/v2/model-settings", json=body,
                       headers=headers | {"Idempotency-Key": "stale-unify"}).status_code == 409

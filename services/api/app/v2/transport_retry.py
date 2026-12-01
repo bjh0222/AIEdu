@@ -1,4 +1,5 @@
 """Exact, owner-authorized read-wait increases; never a provider settlement."""
+from ..config import GENERATION_TIMEOUT_SECONDS
 from .contracts import DomainError
 
 VERSION = "explicit-read-wait-retry.v1"
@@ -80,7 +81,7 @@ def permitted(call, request, grant, profile):
         and grant.get("request_hash") == call.request_hash and grant.get("acknowledge_possible_duplicate_cost") is True
         and grant.get("provider") == call.provider == profile.llm_base_url
         and grant.get("model") == call.model == profile.llm_model
-        and type(declared) is int and type(requested) is int and declared < requested <= 600
+        and type(declared) is int and type(requested) is int and declared < requested <= GENERATION_TIMEOUT_SECONDS
         and (previous is None or previous == declared) and effective_read_wait(profile) == requested
         and grant.get("configured_timeout_seconds") == profile.llm_timeout
         and grant.get("model_parameters") == model_parameters(profile)

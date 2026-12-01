@@ -11,7 +11,7 @@ from test_v2_optimization import heading_task
 
 def configured():
     return SimpleNamespace(llm_base_url="https://fixture.invalid/v1", llm_model="fixture", llm_api_key="fixture-secret",
-        llm_timeout=120, llm_read_timeout=600, llm_temperature=0.3, llm_reasoning_effort="high",
+        llm_timeout=1800, llm_read_timeout=1800, llm_temperature=0.3, llm_reasoning_effort="high",
         llm_thinking="enabled", llm_json_mode=True, llm_max_tokens=32768, llm_model_family="fixture")
 
 
@@ -28,8 +28,8 @@ def test_read_timeout_changes_only_http_read_wait_not_model_payload(monkeypatch)
     AuditedProvider(configured()).complete_json("system", "user")
     assert calls[0]["json"] == calls[1]["json"]
     assert calls[0]["headers"] == calls[1]["headers"]
-    assert calls[0]["timeout"] == 120
-    assert calls[1]["timeout"].as_dict() == {"connect": 120, "read": 600, "write": 120, "pool": 120}
+    assert calls[0]["timeout"] == 1800
+    assert calls[1]["timeout"].as_dict() == {"connect": 1800, "read": 1800, "write": 1800, "pool": 1800}
 
 
 def test_optional_read_wait_survives_older_client_save_without_changing_key(client):
@@ -73,7 +73,7 @@ def stopped_unknown(client, *, recorded_wait=True):
 
 def permission(cid, request_hash):
     return {"call_id": cid, "request_hash": request_hash, "previous_read_timeout_seconds": 120,
-            "read_timeout_seconds": 600, "acknowledge_possible_duplicate_cost": True}
+            "read_timeout_seconds": 1800, "acknowledge_possible_duplicate_cost": True}
 
 
 @pytest.mark.parametrize("recorded_wait", [True, False])
@@ -93,7 +93,7 @@ def test_explicit_resume_grant_preserves_unknown_and_binds_exact_new_wait(client
     with SessionLocal() as db:
         current = load(job(db, response["run_id"]).state_json)
         grant = current["transport_retry_permissions"][cid]
-        assert grant["request_hash"] == req and grant["read_timeout_seconds"] == 600
+        assert grant["request_hash"] == req and grant["read_timeout_seconds"] == 1800
         assert grant["previous_wait_source"] == ("recorded_request" if recorded_wait else "explicit_user_declared_legacy_limit")
         call = db.get(CallDispatch, cid)
         assert call.status == "quarantined" and call.outcome == "unknown" and call.usage_json is None
@@ -126,7 +126,7 @@ def test_invalid_transport_grant_cannot_create_new_run(client, monkeypatch, case
         assert db.get(CallDispatch, cid).outcome == "unknown"
 
 
-def test_new_six_hundred_second_unknown_is_not_covered_by_old_grant(client, monkeypatch):
+def test_new_full_timeout_unknown_is_not_covered_by_old_grant(client, monkeypatch):
     from app.db import SessionLocal
     from app.models import GenerationJob
     from app.v2 import model_roles, tasks, checker_batch
@@ -150,7 +150,7 @@ def test_new_six_hundred_second_unknown_is_not_covered_by_old_grant(client, monk
         parent = job(db, response["run_id"])
         old = db.get(CallDispatch, cid)
         request = load(old.request_json)
-        request["transport"] = {"configured_timeout_seconds": 120, "read_timeout_seconds": 600}
+        request["transport"] = {"configured_timeout_seconds": 120, "read_timeout_seconds": 1800}
         current["unknown_quarantines"][new_call] = {"request_hash": req, "acknowledge_possible_duplicate_cost": True}
         parent.state_json = dump(current)
         db.add(CallDispatch(call_id=new_call, root_job_id=parent.id, run_id=parent.run_id, unit_id=uid, epoch=0, attempt=1,
@@ -194,7 +194,7 @@ def test_successful_request_is_reused_after_read_wait_increase(client, monkeypat
         db.add(GenerationJob(id=child, root_job_id=child, parent_job_id=parent.id, run_id=child, goal_id=parent.goal_id,
             status="queued", job_type="task_v2", state_json=dump(load(parent.state_json))))
     lease = claim_root(child, "resume")
-    profile.llm_read_timeout = 600
+    profile.llm_read_timeout = 1800
     second, reused = inference.invoke(child, "resume", lease["epoch"], state, **args)
     assert first == second and len(calls) == 1
     assert reused["call_id"] == audit["call_id"] and reused["cache"] == "identical_ancestral_request"
