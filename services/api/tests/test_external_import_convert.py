@@ -62,6 +62,7 @@ def test_external_import_consumes_converted_markdown(client, monkeypatch, name, 
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["unit_count"] == units
+    assert body["title"] == name.rsplit(".", 1)[0]
     assert body["raw_hash"] == sha(raw)
     assert body["converted_markdown_hash"]
     assert body["converter_version"] == "aiedu-format-converter.v1"

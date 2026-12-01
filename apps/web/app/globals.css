@@ -200,6 +200,9 @@ table.data td { padding: 12px; border-bottom: 1px solid var(--line); vertical-al
 table.data tr:hover td { background: color-mix(in srgb, var(--sunk) 60%, transparent); }
 table.data a.row-link { color: var(--ink); font-weight: 600; text-decoration: none; }
 table.data a.row-link:hover { text-decoration: underline; }
+.resource-select-table tbody tr { cursor: pointer; }
+.resource-select-table tbody tr:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.resource-select-table tbody tr[aria-selected="true"] td { background: var(--primary-tint); }
 @media (max-width: 767px) {
   table.cards thead { display: none; }
   table.cards, table.cards tbody, table.cards tr, table.cards td { display: block; width: 100%; }
@@ -643,8 +646,10 @@ dialog.dlg::backdrop { background: rgba(10, 16, 22, 0.45); }
 .chat-sheet { position: fixed; inset: 0; z-index: 56; display: none; min-height: 0; overflow: hidden; overscroll-behavior: none; }
 .chat-sheet.open { display: block; }
 .chat-sheet .scrim { position: absolute; inset: 0; z-index: 0; }
-.chat-sheet-panel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: min(calc(100% - 8px), 720px); max-height: calc(100% - 8px); min-height: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--line-strong); border-bottom: 0; border-radius: 24px 24px 0 0; display: flex; flex-direction: column; padding: 0 10px calc(10px + env(safe-area-inset-bottom)); transition: transform 160ms var(--ease, ease); }
+.chat-sheet-panel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: min(calc(100% - 8px), 720px); max-height: calc(100% - 8px); min-height: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--line-strong); border-bottom: 0; border-radius: 24px 24px 0 0; display: flex; flex-direction: column; padding: 0 10px calc(10px + env(safe-area-inset-bottom)); transform: translate3d(0, var(--chat-drag-y, 0px), 0); transition: transform 160ms var(--ease, ease); }
 .chat-sheet.open .chat-sheet-panel { animation: aiedu-sheet-up 240ms var(--ease, ease); }
+.chat-sheet-panel[data-dragging="true"] { animation: none; transition: none; will-change: transform; }
+.chat-sheet-panel[data-dragging="true"] .drawer-grab { cursor: grabbing; }
 .chat-sheet-panel .chat-rail { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; border: 0; border-radius: 0; background: transparent; padding: 4px 2px 0; }
 .chat-sheet-panel .chat-rail-head { display: none !important; }
 .chat-sheet-panel .chat-scope { max-height: min(150px, 28vh); overflow-y: auto; overscroll-behavior: contain; padding: 6px !important; }
@@ -702,5 +707,3 @@ dialog.dlg::backdrop { background: rgba(10, 16, 22, 0.45); }
 @media (pointer: coarse) {
   .copy-btn { min-height: 44px; }
 }
-
-

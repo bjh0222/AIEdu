@@ -36,6 +36,53 @@ test("R-P2 手机目录 sheet：打开、当前章节信息可见、跳转后关
   await expect(dialog).toBeHidden();
 });
 
+test("R-P2b 手机问答 sheet：把手阻尼跟随、阈值回弹/关闭，并保留点击与键盘兜底", async ({ page }) => {
+  await openReader(page);
+  const opener = page.getByRole("button", { name: "问答", exact: true });
+  const dialog = page.getByRole("dialog", { name: "AI 聊天" });
+  const panel = page.locator(".chat-sheet-panel");
+  const handle = page.getByRole("button", { name: /收起问答面板/ });
+  const translateY = () => panel.evaluate((node) => new DOMMatrixReadOnly(getComputedStyle(node).transform).m42);
+
+  await opener.click();
+  await expect(dialog).toBeVisible();
+  await page.waitForTimeout(300);
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("问答面板把手不可见");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+
+  // 未超过阈值的拖动应阻尼跟随；松手后回弹，且拖拽结束产生的 click 不应误关。
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 42, { steps: 6 });
+  await expect.poll(translateY).toBeGreaterThan(25);
+  await expect.poll(translateY).toBeLessThan(43);
+  await page.mouse.up();
+  await expect.poll(translateY).toBeLessThan(1);
+  await expect(dialog).toBeVisible();
+
+  // 超过阈值的下滑应继续滑出并关闭。
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 132, { steps: 8 });
+  await expect.poll(translateY).toBeGreaterThan(70);
+  await page.mouse.up();
+  await expect(dialog).toBeHidden({ timeout: 2_000 });
+  await expect(opener).toBeFocused();
+
+  // 点击和 Enter/Space 仍可作为键盘与精确操作兜底。
+  await opener.click();
+  await expect(dialog).toBeVisible();
+  await handle.click();
+  await expect(dialog).toBeHidden();
+  await opener.click();
+  await expect(dialog).toBeVisible();
+  await handle.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+});
+
 test("R-P3 手机问答 sheet：键盘视口、输入与回答可见、聊天选字隔离、引用捕获与删除", async ({ page }) => {
   await openReader(page);
   const longAnswer = [

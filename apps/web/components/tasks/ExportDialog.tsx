@@ -189,10 +189,12 @@ function FixedExportDialog({ open, onClose, artifactId, versionId, versionLabel,
     if (!manifest) return;
     try {
       const { blob, name } = await downloadBlob(`/export-sets/${manifest.bundle_id}/files/${fileId}`);
+      const file = manifest.files.find((item) => item.file_id === fileId);
+      const downloadName = (file as { download_name?: string } | undefined)?.download_name ?? name;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = name;
+      a.download = downloadName;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (e) {

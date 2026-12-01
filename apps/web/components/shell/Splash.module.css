@@ -1,10 +1,11 @@
 .splash {
+  --splash-calligraphy: "STXingkai", "华文行楷", "KaiTi", "Noto Serif SC Variable", "Source Han Serif SC", serif;
   position: fixed;
   z-index: 9999;
   inset: 0;
   overflow: hidden;
   color: #2E637B;
-  font-family: "STXingkai", "华文行楷", "KaiTi", var(--font-serif);
+  font-family: var(--splash-calligraphy);
   background:
     radial-gradient(130% 90% at 15% 15%, rgba(250, 253, 252, 0.96) 0%, rgba(231, 244, 246, 0.94) 42%, rgba(191, 227, 234, 0.9) 100%);
   animation: splashBaseIn 150ms linear both;
@@ -13,6 +14,7 @@
 :global(html[data-splash="hidden"]) .splash { display: none; }
 
 .skip {
+  font-family: var(--splash-calligraphy);
   position: absolute;
   width: 1px;
   height: 1px;
@@ -42,7 +44,7 @@
   pointer-events: none;
   opacity: 0;
   filter: blur(12px);
-  animation: splashSceneIn 1200ms cubic-bezier(0.22, 0.61, 0.21, 1) 120ms both;
+  animation: splashSceneIn 900ms cubic-bezier(0.22, 0.61, 0.21, 1) 80ms both;
 }
 
 .copy {
@@ -60,14 +62,26 @@
   letter-spacing: 0.08em;
   text-align: center;
   color: rgba(46, 99, 123, 0.94);
-  opacity: 0;
-  filter: blur(4px);
-  animation: splashCopyIn 700ms cubic-bezier(0.22, 0.61, 0.21, 1) 50ms both;
+  font-family: var(--splash-calligraphy);
 }
 
 .copyLine {
-  display: block;
-  writing-mode: vertical-rl;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.02;
+}
+
+.inkChar {
+  display: inline-block;
+  clip-path: inset(0);
+  transform-origin: 50% 100%;
+  animation: inkWriteVertical 430ms cubic-bezier(0.2, 0.72, 0.24, 1) both;
+}
+
+.inkChar[data-writing="horizontal"] {
+  animation-name: inkWriteHorizontal;
+  animation-duration: 330ms;
 }
 
 .brand {
@@ -78,20 +92,21 @@
   display: grid;
   justify-items: center;
   gap: 6px;
-  opacity: 0;
-  filter: blur(3px);
-  animation: splashBrandIn 550ms cubic-bezier(0.22, 0.61, 0.21, 1) 1750ms both;
 }
 
 .logo {
   width: clamp(44px, 7vmin, 84px);
   height: auto;
   opacity: 0.9;
+  animation: splashLogoIn 380ms cubic-bezier(0.22, 0.61, 0.21, 1) 680ms both;
 }
 
 .brandName {
-  font-size: clamp(14px, 1.4vw, 18px);
-  letter-spacing: 0.28em;
+  display: flex;
+  align-items: baseline;
+  font-family: var(--splash-calligraphy);
+  font-size: clamp(16px, 1.55vw, 20px);
+  letter-spacing: 0.08em;
   color: rgba(46, 99, 123, 0.84);
 }
 
@@ -126,14 +141,21 @@
   to { opacity: 1; filter: blur(0); }
 }
 
-@keyframes splashCopyIn {
-  from { opacity: 0; filter: blur(4px); }
-  to { opacity: 1; filter: blur(0); }
+@keyframes inkWriteVertical {
+  from { opacity: 0.18; clip-path: inset(0 0 100% 0); transform: translateY(0.04em) scale(0.985); }
+  62% { opacity: 1; }
+  to { opacity: 1; clip-path: inset(0); transform: translateY(0) scale(1); }
 }
 
-@keyframes splashBrandIn {
-  from { opacity: 0; filter: blur(3px); translate: 0 4px; }
-  to { opacity: 1; filter: blur(0); translate: 0 0; }
+@keyframes inkWriteHorizontal {
+  from { opacity: 0.18; clip-path: inset(0 100% 0 0); transform: translateX(-0.035em) scale(0.985); }
+  62% { opacity: 1; }
+  to { opacity: 1; clip-path: inset(0); transform: translateX(0) scale(1); }
+}
+
+@keyframes splashLogoIn {
+  from { opacity: 0; filter: blur(3px); transform: translateY(4px); }
+  to { opacity: 0.9; filter: blur(0); transform: translateY(0); }
 }
 
 @keyframes splashExit {
@@ -142,13 +164,17 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .splash { animation: splashReducedFade 600ms linear both; }
+  .splash { animation: splashReducedFade 360ms linear both; }
   .scene,
   .copy,
-  .brand {
+  .brand,
+  .inkChar,
+  .logo {
     animation: none !important;
     opacity: 1 !important;
     filter: none !important;
+    clip-path: none !important;
+    transform: none !important;
   }
 }
 

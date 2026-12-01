@@ -52,6 +52,7 @@ def test_import_api_creates_readable_task_with_honest_quality_and_no_calls(clien
     assert result.status_code == 201, result.text
     body = result.json()
     assert body["task_id"] and body["version_id"] and body["unit_count"] == 1
+    assert body["title"] == "外部"
     snap = snapshot(body["task_id"])
     assert snap["state"] == "completed"
     assert snap["demo"] is True

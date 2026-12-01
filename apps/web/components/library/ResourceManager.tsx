@@ -92,6 +92,9 @@ export default function ResourceManager({ initialKind = "tasks", initialView = "
       } else setNotice("尚未找到回执，结果仍未确认。请稍后查询，不要重复提交。");
     } catch (e) { setError(managementError(e)); }
   }
+  function toggleSelection(id: string) {
+    setSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  }
   return <section className="panel panel-pad resource-manager" aria-label="资源管理">
     <h2 className="sub">资源与回收站</h2>
     <div className="seg" role="group" aria-label="资源目录">
@@ -107,20 +110,33 @@ export default function ResourceManager({ initialKind = "tasks", initialView = "
     {pending.map((key, i) => <button key={key} className="btn" onClick={() => void check(key)}>查询未确认操作回执{pending.length > 1 ? `（第${i + 1}项）` : ""}</button>)}
     {cleanups.map((key, i) => <button key={key} className="btn" onClick={async () => { try { const r = await management.cleanup(key); rememberCleanup(key, Boolean(r.cleanup_pending?.length)); setCleanups(cleanupKeys()); setNotice(r.cleanup_pending?.length ? "原文文件仍被占用，清理未完成。" : "原回执文件清理已完成。"); } catch (e) { setError(managementError(e)); setReload((v) => v + 1); } }}>继续清理未完成文件（{i + 1}）</button>)}
     {loading && <p aria-busy="true">正在读取资源…</p>}
-    <div className="table-wrap"><table className="data cards"><thead><tr><th>选择</th><th>资源</th><th>状态</th><th>操作</th></tr></thead><tbody>
-      {page?.items.map((r) => <tr key={r.id}>
-        <td data-label="选择"><input type="checkbox" aria-label={`选择 ${r.label}`} checked={selected.includes(r.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, r.id] : selected.filter((x) => x !== r.id))} /></td>
-        <td data-label="资源">{r.label}{typeof r.metadata.version === "number" && <span className="hint">（版本 {r.metadata.version}）</span>}</td>
-        <td data-label="状态">{view === "trashed" ? "回收站" : view === "archived" ? "已归档" : STATE[String(r.metadata.status ?? r.metadata.state ?? r.metadata.extract_status)] ?? "已保存"}</td>
-        <td data-label="操作"><div className="row-actions">
-          {view === "trashed" ? <><button className="btn btn-sm" aria-busy={restoreBusy} disabled={restoreBusy} onClick={() => choose("restore_trash", [r.id])}>恢复</button><button className="btn btn-sm btn-danger" onClick={() => choose("purge", [r.id])}>永久清除</button></> :
-            <><button className="btn btn-sm" aria-busy={trashBusy} disabled={trashBusy} onClick={() => choose("trash", [r.id])}>移入回收站</button><button className="btn btn-sm" onClick={() => choose(view === "archived" ? "restore" : "archive", [r.id])}>{view === "archived" ? "恢复归档" : "归档"}</button></>}
-          <button className="btn btn-sm" onClick={() => choose("label", [r.id])}>查看引用 / 改名</button>
-          {kind === "tasks" && <Link href={`/tasks/${r.id}`}>打开工作台</Link>}
-          {typeof r.metadata.goal_id === "string" && <Link href={`/tasks/${r.metadata.goal_id}`}>所属任务</Link>}
-          {kind === "model-profiles" && <Link href="/settings">管理角色引用</Link>}
-        </div></td>
-      </tr>)}
+    <div className="table-wrap"><table className="data cards resource-select-table" role="grid" aria-label="资源列表" aria-multiselectable="true"><thead><tr><th>资源</th><th>状态</th><th>操作</th></tr></thead><tbody>
+      {page?.items.map((r) => {
+        const isSelected = selected.includes(r.id);
+        return <tr key={r.id} tabIndex={0} aria-selected={isSelected}
+          aria-label={`${isSelected ? "已选择" : "未选择"} ${r.label}；按 Enter 或空格切换选择`}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("button,a,input,select,textarea,summary")) return;
+            toggleSelection(r.id);
+          }}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+            e.preventDefault();
+            toggleSelection(r.id);
+          }}
+          style={{ cursor: "pointer", background: isSelected ? "var(--primary-tint)" : undefined }}>
+          <td data-label="资源">{r.label}{typeof r.metadata.version === "number" && <span className="hint">（版本 {r.metadata.version}）</span>}</td>
+          <td data-label="状态">{view === "trashed" ? "回收站" : view === "archived" ? "已归档" : STATE[String(r.metadata.status ?? r.metadata.state ?? r.metadata.extract_status)] ?? "已保存"}</td>
+          <td data-label="操作"><div className="row-actions">
+            {view === "trashed" ? <><button className="btn btn-sm" aria-busy={restoreBusy} disabled={restoreBusy} onClick={() => choose("restore_trash", [r.id])}>恢复</button><button className="btn btn-sm btn-danger" onClick={() => choose("purge", [r.id])}>永久清除</button></> :
+              <><button className="btn btn-sm" aria-busy={trashBusy} disabled={trashBusy} onClick={() => choose("trash", [r.id])}>移入回收站</button><button className="btn btn-sm" onClick={() => choose(view === "archived" ? "restore" : "archive", [r.id])}>{view === "archived" ? "恢复归档" : "归档"}</button></>}
+            <button className="btn btn-sm" onClick={() => choose("label", [r.id])}>查看引用 / 改名</button>
+            {kind === "tasks" && <Link href={`/tasks/${r.id}`}>打开工作台</Link>}
+            {typeof r.metadata.goal_id === "string" && <Link href={`/tasks/${r.metadata.goal_id}`}>所属任务</Link>}
+            {kind === "model-profiles" && <Link href="/settings">管理角色引用</Link>}
+          </div></td>
+        </tr>;
+      })}
     </tbody></table></div>
     {page?.total === 0 && <p className="empty">当前条件没有资源。</p>}
     <div className="row-actions">

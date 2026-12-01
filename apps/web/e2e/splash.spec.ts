@@ -13,6 +13,22 @@ test("cold start plays one splash, auto-closes, refresh does not replay", async 
   await expect(splashImage).toHaveAttribute("src", /\/splash\/(sky|green|distance)\.webp$/);
   await expect(splash.locator('img[src*="ai-edu-mark"]')).toHaveCount(1);
 
+  const splashFonts = await Promise.all([
+    splash.locator("p"),
+    splash.locator('span[aria-label="AI Edu"]'),
+    splash.locator("button[type=button]"),
+  ].map((node) => node.evaluate((element) => getComputedStyle(element).fontFamily)));
+  expect(new Set(splashFonts).size).toBe(1);
+  expect(splashFonts[0]).toContain("STXingkai");
+  expect(splashFonts[0]).toContain("华文行楷");
+
+  const copyChars = splash.locator('p [data-writing="vertical"]');
+  const brandChars = splash.locator('[data-writing="horizontal"]');
+  await expect(copyChars.first()).toBeVisible();
+  await expect(copyChars.first()).toHaveCSS("animation-name", /inkWriteVertical/);
+  await expect(brandChars).toHaveCount(6);
+  await expect(brandChars.first()).toHaveCSS("animation-name", /inkWriteHorizontal/);
+
   await page.waitForTimeout(3600);
   await expect(splash).toBeHidden();
 
@@ -44,4 +60,16 @@ test("mobile third splash uses its own image and whitespace copy position", asyn
     expect(copyPosition.centerX).toBeLessThan(0.4);
     expect(copyPosition.centerY).toBeLessThan(0.4);
   }
+});
+
+test("reduced motion shows calligraphy copy without writing animation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+
+  const splash = page.locator('section[aria-label="AI Edu 开屏"]');
+  const firstChar = splash.locator('[data-writing="vertical"]').first();
+  await expect(splash).toBeVisible();
+  await expect(firstChar).toHaveCSS("animation-name", "none");
+  await expect(firstChar).toHaveCSS("clip-path", "none");
+  await expect(firstChar).toBeVisible();
 });

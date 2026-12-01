@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from ..db import SessionLocal
-from ..models import GenerationJob, Tutorial, TutorialVersion
+from ..models import GenerationJob, LearningGoal, Tutorial, TutorialVersion
 from .contracts import DomainError, digest, sha
 from .runtime import cas, dump, job, materialize, write
 from .storage import BlobStore, ExportSet
@@ -62,6 +62,12 @@ def safe_markdown(body, targets, wiki_mode="relative"):
     return "".join(piece if index%2 else part(piece) for index,piece in enumerate(pieces)), changes
 
 
+def _safe_download_stem(value) -> str:
+    """Keep a task name usable as a cross-platform download filename."""
+    stem = re.sub(r'[\x00-\x1f\\/:*?"<>|]+', "-", str(value or ""))
+    stem = re.sub(r"\s+", " ", stem).strip(" .-")
+    return (stem or "任务导出")[:120].rstrip(" .")
+
 def strict_delivery_gate(quality, profile_binding=None):
     """Final delivery requires the executable gate and the calibration policy.
 
@@ -90,6 +96,8 @@ def create_export(artifact_id, payload, key):
         if artifact is None or version is None or version.tutorial_id != artifact_id:
             raise DomainError("VERSION_MISMATCH")
         root = job(db, version.run_id)
+        task = db.get(LearningGoal, root.goal_id)
+        task_title = task.title if task is not None else artifact.title
         cas(root, payload.expected_revision)
         root_state = json.loads(root.state_json)
         frozen_context = root_state["context"]
@@ -142,6 +150,12 @@ def create_export(artifact_id, payload, key):
     main_filename = f"{filename_prefix}main.md"
     answers_filename = f"{filename_prefix}answers.md"
     bundle_filename = f"{filename_prefix}bundle.zip"
+    task_stem = _safe_download_stem(task_title or frozen_context.get("title"))
+    download_names = {
+        "main": f"{task_stem}.md",
+        "answers": f"{task_stem}-参考答案.md",
+        "bundle": f"{task_stem}.zip",
+    }
     targets = {}
     for unit in selected:
         for alias in set((unit["file_id"], unit["unit_id"], unit.get("title", ""))):
@@ -191,22 +205,25 @@ def create_export(artifact_id, payload, key):
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         documents = []
         if main_rows:
-            documents.append({"file_id": "main", "filename": main_filename, "body": main_body, "artifact_role": "document"})
+            documents.append({"file_id": "main", "filename": main_filename, "download_name": download_names["main"], "body": main_body, "artifact_role": "document"})
         if answer_rows:
-            documents.append({"file_id": "answers", "filename": answers_filename, "body": answer_body, "artifact_role": "answer"})
+            documents.append({"file_id": "answers", "filename": answers_filename, "download_name": download_names["answers"], "body": answer_body, "artifact_role": "answer"})
         if not documents:
             raise DomainError("EMPTY_DRAFT", 422)
         for item in documents:
             filename = item["filename"]
             final = item["body"]
             blob_hash = store.put(final)
-            files.append({"file_id": item["file_id"], "name": filename, "sha256": blob_hash,
+            files.append({"file_id": item["file_id"], "name": filename,
+                          "download_name": item["download_name"], "sha256": blob_hash,
                           "size": len(final), "artifact_role": item["artifact_role"]})
             info = zipfile.ZipInfo(filename, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             bundle.writestr(info, final)
     archive_hash = store.put(archive.getvalue())
-    files.append({"file_id": "bundle", "name": bundle_filename, "sha256": archive_hash, "size": len(archive.getvalue())})
+    files.append({"file_id": "bundle", "name": bundle_filename,
+                  "download_name": download_names["bundle"], "sha256": archive_hash,
+                  "size": len(archive.getvalue())})
     manifest = {"schema_version": "aiedu.export-set.v1", "bundle_id": str(uuid4()), "artifact_id": artifact_id,
                 "task_id": root.goal_id, "run_id": version.run_id, "content_hash": version.content_hash,
                 "quality_hash": version.quality_hash,
@@ -265,4 +282,11 @@ def download(bundle_id, file_id):
         file = next((f for f in manifest["files"] if f["file_id"] == file_id), None)
         if file is None:
             raise DomainError("FILE_NOT_FOUND", 404)
+        if not file.get("download_name"):
+            task = db.get(LearningGoal, manifest.get("task_id"))
+            artifact = db.get(Tutorial, manifest.get("artifact_id"))
+            stem = _safe_download_stem((task.title if task else "") or (artifact.title if artifact else ""))
+            suffix = ".zip" if file_id == "bundle" else ".md"
+            name = f"{stem}-参考答案{suffix}" if file_id == "answers" else f"{stem}{suffix}"
+            file = {**file, "download_name": name}
     return BlobStore().get(file["sha256"]), file
