@@ -38,12 +38,12 @@
     "http://47.118.177.109:8080/v1|DeepSeek-V4.1-Flash-HS": {
       "model_version": "DeepSeek-V4.1-Flash-HS (gateway alias; upstream identity operator-declared)",
       "context_tokens": 1000000,
-      "max_output_tokens": 131072,
-      "source_uri_or_config": "authenticated gateway /v1/models model ID and accepted max_tokens=131072 probe; 1M context is an operator-declared family envelope for this alias, not an upstream capacity certification",
-      "checked_at": "2026-11-25",
+      "max_output_tokens": 393216,
+      "source_uri_or_config": "authenticated gateway /v1/models confirms the model ID; accepted max_tokens=393216 probe on 2026-12-01; 1M context is an operator-declared family envelope, not an upstream capacity certification",
+      "checked_at": "2026-12-01",
       "tokenizer_id": null,
       "tokenizer_version": null,
-      "estimate_method": "utf8-byte-upper-bound-plus-conservative-envelope; metadata cannot prove upstream identity or maximum capacity",
+      "estimate_method": "utf8-byte-upper-bound-plus-conservative-envelope; gateway metadata lacks capacity fields",
       "safety_margin_tokens": 4096
     },
     "http://47.118.177.109:8080/v1|qwen3.8-flash": {
@@ -57,15 +57,51 @@
       "estimate_method": "utf8-byte-upper-bound-plus-conservative-envelope; metadata cannot prove upstream identity or maximum capacity",
       "safety_margin_tokens": 4096
     },
-    "https://api.deepseek.com/v1|deepseek-flash": {
-      "model_version": "DeepSeek-V4.1-Flash-1017",
-      "context_tokens": 1000000,
-      "max_output_tokens": 384000,
-      "source_uri_or_config": "https://api-docs.deepseek.com/quick_start/pricing",
-      "checked_at": "2026-11-13",
+    "http://127.0.0.1:8787/v1|wb-bridge": {
+      "model_version": "wb-bridge (local WorkBuddy bridge; operator-declared alias)",
+      "context_tokens": 600000,
+      "max_output_tokens": 131072,
+      "output_limit_parameter": "max_tokens",
+      "source_uri_or_config": "local bridge /v1/health self-report (model=wb-bridge); capacity is an operator-declared envelope for the local bridge, not an upstream capacity certification",
+      "checked_at": "2026-12-01",
       "tokenizer_id": null,
       "tokenizer_version": null,
-      "estimate_method": "utf8-byte-upper-bound-plus-envelope",
+      "estimate_method": "operator-declared local envelope; alias identity is self-reported, upstream capacity not independently verified",
+      "safety_margin_tokens": 4096
+    },
+    "https://api.deepseek.com/v1|deepseek-flash": {
+      "model_version": "DeepSeek-V4.1-Flash-1017",
+      "context_tokens": 1048576,
+      "max_output_tokens": 393216,
+      "source_uri_or_config": "https://api.deepseek.com/v1/models (authenticated metadata read 2026-12-01: context_window=1048576, max_output_tokens=393216); https://api-docs.deepseek.com/quick_start/pricing documents 1M context and 384K maximum output",
+      "checked_at": "2026-12-01",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; capacity copied from authenticated provider metadata",
+      "safety_margin_tokens": 4096
+    },
+    "http://47.118.177.109:8080/v1|deepseek-flash": {
+      "model_version": "deepseek-flash (gateway alias; operator-declared upstream DeepSeek-V4.1-Flash)",
+      "context_tokens": 1000000,
+      "max_output_tokens": 393216,
+      "output_limit_parameter": "max_tokens",
+      "source_uri_or_config": "authenticated gateway /v1/models confirms the alias; accepted max_tokens=393216 probe on 2026-12-01; 1M context is an operator-declared family envelope from DeepSeek official metadata, not an upstream capacity certification",
+      "checked_at": "2026-12-01",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-conservative-envelope; gateway metadata lacks capacity fields",
+      "safety_margin_tokens": 4096
+    },
+    "http://47.118.177.109:8080/v1|qwen3.7-flash": {
+      "model_version": "qwen3.7-flash (gateway alias; upstream identity operator-declared)",
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "output_limit_parameter": "max_tokens",
+      "source_uri_or_config": "authenticated gateway /v1/models confirms the model ID; accepted max_tokens=131072 probe on 2026-12-01; 1M context is an operator-declared family envelope, not an upstream capacity certification",
+      "checked_at": "2026-12-01",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-conservative-envelope; gateway metadata lacks capacity fields",
       "safety_margin_tokens": 4096
     }
   }
