@@ -198,7 +198,7 @@ def validated_design(value, context):
     return design
 
 
-def apply_design(context, plan, arrangement, chunks):
+def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
     """Before generation, A owns organization; source coverage stays explicit."""
     from uuid import uuid4
     content = arrangement.get("content") or {}
@@ -243,15 +243,21 @@ def apply_design(context, plan, arrangement, chunks):
         if role not in roles and not ("tutorial" in roles and role in {"chapter", "book_level"}):
             raise DomainError("ADAPTIVE_ARTIFACT_ROLE_UNBOUND", 422)
         mappings = set(description["material_mapping"])
-        if mappings - source_ids - chunk_ids:
-            raise DomainError("OUTPUT_DESIGN_MATERIAL_MAPPING_INVALID", 422)
-        selected = [c["chunk_id"] for c in chunks if c["chunk_id"] in mappings or c.get("source_id") in mappings]
-        # Empty mapping is only valid with no selected material; never silently
-        # lose sources in a model-designed layout.
-        if role == "book_level" and design["mode"] == "reading":
-            selected = []  # generated chapter digests, never whole-book raw injection
-        if chunks and not selected and role != "book_level":
-            raise DomainError("OUTPUT_DESIGN_MATERIAL_MAPPING_REQUIRED", 422)
+        if planning_only:
+            if mappings:
+                raise DomainError("PLAN_MATERIAL_REFERENCE_FORBIDDEN", 422,
+                                  unit=description.get("title"))
+            selected = []
+        else:
+            if mappings - source_ids - chunk_ids:
+                raise DomainError("OUTPUT_DESIGN_MATERIAL_MAPPING_INVALID", 422)
+            selected = [c["chunk_id"] for c in chunks if c["chunk_id"] in mappings or c.get("source_id") in mappings]
+            # Empty mapping is only valid with no selected material; never silently
+            # lose sources in a model-designed layout.
+            if role == "book_level" and design["mode"] == "reading":
+                selected = []  # generated chapter digests, never whole-book raw injection
+            if chunks and not selected and role != "book_level":
+                raise DomainError("OUTPUT_DESIGN_MATERIAL_MAPPING_REQUIRED", 422)
         unit = {"unit_id": str(uuid4()), "unit_key": f"adaptive:{index}", "title": description["title"],
             "artifact_role": role, "artifact_roles": ([role, "answer"] if role in {"paper", "exercise"} and "answer" in context["requested_artifacts"] else ["tutorial"] if role in {"chapter", "book_level"} else [role]),
             "required": True, "depends_on": [], "material_chunk_ids": selected,
@@ -303,10 +309,13 @@ def apply_design(context, plan, arrangement, chunks):
     result = deepcopy(plan)
     result["units"] = units
     result["output_design"] = design
-    result["material_scope"] = {
-        "mapped_chunk_ids": sorted(mapped_chunk_ids),
-        "out_of_scope_chunk_ids": sorted(chunk_ids - mapped_chunk_ids),
-    }
+    result["material_scope"] = (
+        {"policy": "full_text_planning_only.v1", "mapped_chunk_ids": [],
+         "out_of_scope_chunk_ids": [], "b_source_injection": False}
+        if planning_only else
+        {"mapped_chunk_ids": sorted(mapped_chunk_ids),
+         "out_of_scope_chunk_ids": sorted(chunk_ids - mapped_chunk_ids)}
+    )
     if integration:
         result["integration_plan"] = deepcopy(integration)
     return result

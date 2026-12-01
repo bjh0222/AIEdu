@@ -21,6 +21,18 @@ from .storage import BlobStore
 
 _parser_slot = threading.BoundedSemaphore(1)
 
+MATERIAL_INJECTION_POLICY = "full_text_planning_only.v1"
+MATERIAL_SPLIT_POLICY = "none"
+
+
+def planning_only_material_policy(state) -> bool:
+    """New runs bind source text to A only; historical runs keep their policy."""
+    return (
+        isinstance(state, dict)
+        and (state.get("execution_policy") or {}).get("material_injection_policy")
+        == MATERIAL_INJECTION_POLICY
+    )
+
 
 def validate_policy(policy):
     required = ("disk_reserve_bytes", "temp_quota_bytes", "extractor_memory_bytes", "extractor_timeout_seconds",
@@ -80,6 +92,20 @@ def chunk_text(text: str, source_id: str, revision: int = 1, max_bytes: int = 40
             chunks[-1].update(chapter_title=chapter["chapter_title"], section_titles=chapter["section_titles"])
         start = end
     return chunks
+
+
+def full_text_coverage(text: str) -> dict:
+    """Bind the complete extracted UTF-8 text without creating slices."""
+    raw = text.encode("utf-8")
+    return {
+        "complete": True,
+        "mode": "full_text",
+        "errors": [],
+        "selected_bytes": len(raw),
+        "text_sha256": sha(raw),
+        "chunks": 0,
+        "coverage_hash": sha(raw),
+    }
 
 
 def verify_coverage(text: str, chunks: list[dict]) -> dict:
@@ -152,15 +178,15 @@ def _ingest(stream, policy, cancel=lambda: False, blob_store=None, filename="mat
     if not text.strip():
         raise DomainError("EMPTY_MATERIAL", 422)
     source_id = str(uuid4())
-    chunks = chunk_text(text, source_id, max_bytes=policy["chunk_bytes"])
+    # Reference text is consumed whole by A. Splitting is intentionally not
+    # performed: B and later stages receive only A's self-contained plan.
+    chunks = []
     segments, position = [], 0
     for segment in parsed["segments"]:
         length = len(segment["text"].encode())
         segments.append({"source_locator": segment["locator"], "start_byte": position, "end_byte": position+length,
                          "sha256": sha(segment["text"])})
         position += length + 2
-    for chunk in chunks:
-        chunk["original_locators"] = [s["source_locator"] for s in segments if s["start_byte"] < chunk["end_byte"] and s["end_byte"] > chunk["start_byte"]]
     markdown = parsed.get("markdown")
     converted_markdown_hash = store.put(markdown.encode("utf-8")) if markdown else None
     conversion_fields = {}
@@ -180,8 +206,10 @@ def _ingest(stream, policy, cancel=lambda: False, blob_store=None, filename="mat
             "extracted_hash": store.put(text.encode()), "extractor_version": parsed["extractor_version"],
             "encoding": "utf-8-sig" if raw.startswith(codecs.BOM_UTF8) else "utf-8", "permissions": "owner",
             "extraction_status": "complete", "size": count, "chunks": chunks,
+            "split_policy": MATERIAL_SPLIT_POLICY,
+            "material_injection_policy": MATERIAL_INJECTION_POLICY,
             "source_segments": segments, "memory_limiter": parsed["memory_limiter"],
-            "coverage": verify_coverage(text, chunks), "policy_version": policy["policy_version"],
+            "coverage": full_text_coverage(text), "policy_version": policy["policy_version"],
             **conversion_fields}
 
 

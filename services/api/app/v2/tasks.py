@@ -254,14 +254,13 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         context = state["context"]
         chunks = []
         if context["material_ids"]:
-            # Partition every required source chunk, preserving full coverage across calls.
+            # New runs bind the complete extracted UTF-8 text to A. No source
+            # slicing or B-side material coverage is created.
             for source_id in context["material_ids"]:
                 material = db.get(GoalMaterial, source_id)
-                if material is None or material.goal_id != task_id or not material.manifest_json:
+                if (material is None or material.goal_id != task_id
+                        or material.extract_status != "ok" or not material.extracted_hash):
                     raise DomainError("MATERIAL_INCOMPLETE")
-                chunks.extend(load(material.manifest_json).get("chunks", []))
-            if not chunks:
-                raise DomainError("MATERIAL_INCOMPLETE")
         requested_policy = context.get("execution_policy", {})
         # S10: quality_layers is validated and frozen at start; absent keeps the
         # legacy all-on behavior for existing tasks.
@@ -343,6 +342,8 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                                       "quality_layers": deepcopy(quality_layers) if quality_layers is not None else None,
                                       "quality_profile": deepcopy(quality_profile),
                                       "task_adaptive_format": adaptive}
+        from .materials import MATERIAL_INJECTION_POLICY
+        frozen["execution_policy"]["material_injection_policy"] = MATERIAL_INJECTION_POLICY
         frozen["execution_policy"]["quality_loop"] = bool(frozen.get("optimization_policy"))
         if envelope is not None:
             frozen["benchmark_request"] = envelope

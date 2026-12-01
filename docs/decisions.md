@@ -1,5 +1,54 @@
 # Architecture Decisions
 
+## ADR-2026-12-01-01: Full-text references are consumed only by A
+
+Status: accepted.
+
+Context: the previous material path sliced extracted text, mapped chunks to
+units, injected selected chunks into B, and reopened the source package for some
+repair and review calls. That allowed B to depend on raw documents it might not
+receive consistently, while A's material judgment could remain implicit or be
+replaced by source pointers.
+
+Decision:
+
+- New runs freeze `material_injection_policy=full_text_planning_only.v1`.
+- Material ingestion verifies and stores the complete extracted UTF-8 text but
+  creates no content chunks. Source segments remain provenance metadata only.
+- A receives the complete text of every selected material. A must return one
+  `material_analysis` decision per source, with an open-ended detected role,
+  applicability, utilized value, applied unit titles and limitations.
+- B, repair, optimization and later quality calls do not receive source text,
+  source IDs, chunk IDs or A's material-analysis audit. Historical runs without
+  the new policy retain their frozen legacy behavior.
+- A must translate every useful source-backed property into a self-contained
+  plan: `execution_contract`, unit `generation_requirements`, quantities,
+  question forms, difficulty targets, answer requirements, exclusions,
+  acceptance checks and dependencies. `material_mapping` must be empty.
+- A new-run plan missing the execution contract, per-unit requirements, an
+  item-bearing difficulty target, or still containing a source ID fails closed
+  before B dispatch.
+- Deterministic material check C5 verifies the A-only injection record rather
+  than a B-side chunk injection. This policy does not claim that A used an
+  irrelevant source correctly merely because the record exists.
+
+Consequences:
+
+- Source text can be large and must fit the planning model; the implementation
+  does not silently truncate it. Provider capacity failures remain explicit.
+- B's behavior is driven by the frozen plan rather than document guessing, and
+  repair cannot recover hidden source details that A failed to encode.
+- Legacy task states remain readable and resumable under their original policy.
+
+Verification:
+
+- Material ingestion tests assert full-text coverage, `split_policy=none` and
+  no chunk inventory.
+- `tests/test_material_a_only.py` covers material-role coverage, source-reference
+  rejection, self-contained B payloads and absence of post-plan material reopen.
+- Planning tests assert complete text reaches A and the resulting plan records
+  `consumers=["A"]` and `b_material_text_injected=false`.
+
 ## ADR-2026-11-21-01: Bind structured A targets to B and C
 
 Status: accepted.

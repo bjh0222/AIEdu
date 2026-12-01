@@ -1754,7 +1754,7 @@ def execute_optimization(run_id: str, worker: str, epoch: int, provider_factory=
                 "quality_report_projection": projection_envelope(quality, level),
                 "frozen_bindings": expected_bindings,
                 "import_understanding": state.get("context", {}).get("import_understanding", []),
-                "frozen_A_plan": state["plan"],
+                "frozen_A_plan": {k: v for k, v in state["plan"].items() if k not in {"material_analysis", "material_injection"}},
                 "frozen_task_contract": {k: state["context"].get(k) for k in
                     ("raw_input", "hard_constraints", "spec_bindings", "subject_bindings", "generation_scope")},
                 "repair_policy": policy,
@@ -1884,7 +1884,7 @@ def execute_optimization(run_id: str, worker: str, epoch: int, provider_factory=
             "frozen_A_plan": (
                 generation_plan_for_units(state["plan"], package["scope"]["unit_ids"])
                 if correctness_only
-                else state["plan"]
+                else {k: v for k, v in state["plan"].items() if k not in {"material_analysis", "material_injection"}}
             ),
             "frozen_task_contract": data["frozen_task_contract"],
             "import_understanding": state.get("context", {}).get("import_understanding", []),

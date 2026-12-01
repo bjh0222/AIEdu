@@ -74,6 +74,11 @@ def selected_material_evidence(state, *, db=None, goal_id=None, store=None):
     and exact data/system/entries are unchanged. For a sourced task every error
     is fail-closed before the caller invokes a model.
     """
+    from .materials import planning_only_material_policy
+    if planning_only_material_policy(state):
+        # A consumed the source semantically into a self-contained plan. Later
+        # roles must not receive or independently re-derive source text.
+        return None
     context = state.get("context", {}) if isinstance(state, dict) else {}
     ids = list(context.get("material_ids", []) or [])
     if not ids:

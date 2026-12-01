@@ -37,9 +37,11 @@ def test_docx_extraction_has_original_locator_and_complete_hash(tmp_path):
     store = BlobStore(tmp_path/"blobs")
     result = ingest(io.BytesIO(raw),policy(),blob_store=store,filename="lesson.docx")
     assert result["coverage"]["complete"]
+    assert result["coverage"]["mode"] == "full_text"
+    assert result["split_policy"] == "none"
+    assert result["chunks"] == []
     assert result["memory_limiter"] in {"windows_job_commit","rlimit_as"}
     assert store.get(result["extracted_hash"]).decode() == "中文原始材料"
-    assert result["chunks"][0]["original_locators"] == ["docx:paragraph:1"]
 
 
 @pytest.mark.parametrize("entry",["../escape.xml","C:/escape.xml","x\\escape.xml"])

@@ -5386,13 +5386,13 @@
             "type": "string"
           },
           "previous_read_timeout_seconds": {
-            "maximum": 600.0,
+            "maximum": 1800.0,
             "minimum": 5.0,
             "title": "Previous Read Timeout Seconds",
             "type": "integer"
           },
           "read_timeout_seconds": {
-            "maximum": 600.0,
+            "maximum": 1800.0,
             "minimum": 5.0,
             "title": "Read Timeout Seconds",
             "type": "integer"
