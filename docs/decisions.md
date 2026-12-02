@@ -1,5 +1,68 @@
 # Architecture Decisions
 
+## ADR-2026-12-02-01: Separate A assets, Blueprint and Research scopes
+
+Status: accepted.
+
+Context: new configured tasks combined task intent, the complete teaching
+arrangement and the evidence-bound A1 Blueprint in one large response. The model
+was told to copy quality-profile identities that were absent from its request,
+while imported research rubrics and audit-heavy scope-review logs were present.
+Arrangement corrections returned only `teaching_arrangement`, so a valid Blueprint
+was lost and `BLUEPRINT_REQUIRED` repeated on resume. Research also ran before A
+format applicability and always generated both knowledge and proposition rubrics,
+including for explicitly exercise-free tutorials.
+
+Decision:
+
+- A receives a `bound_assets` block containing the frozen spec bindings, domain
+  quality profiles (with planning guidance), subject-understanding composition
+  and evaluation frameworks. Auto-selected specs use the same path as explicit
+  specs. Imported material understanding is projected to semantic profile data
+  plus a dimension inventory; audit-only scope reviews and anchor bodies stay in
+  storage and out of A.
+- `quality_target_refs` may only be copied from
+  `bound_assets.quality_profiles`. Material-import profile/rubric identities are
+  never quality references. Arrangement correction may repair an unbound ref
+  from the bound set instead of preserving invalid input.
+- Teaching arrangement and A1 Blueprint are separate requests. The arrangement
+  request owns intent/organization; the `blueprint_planning` request receives the
+  frozen arrangement and returns exactly `{blueprint, evidence_records}`. A
+  bounded `blueprint_contract_correcting` request handles schema failure only.
+- Before Research, `requested_artifacts` and scene deterministically select
+  research scopes. Non-item tasks use the knowledge scope only; exercise, paper
+  and answer tasks add the proposition scope. Final template applicability still
+  belongs to A.
+- Capacity registry entries use sourced or explicitly operator-authorized
+  envelopes. DeepSeek family entries align to 1,048,576 context and 393,216
+  output; gateway metadata lacking capacity fields is not described as
+  certification.
+
+Consequences:
+
+- A no longer has to satisfy two large semantic artifacts in one response, and a
+  correction to one artifact cannot erase the other.
+- Imported audit data no longer consumes the planning context budget, while the
+  authoritative domain quality profile is available before quality refs are
+  emitted.
+- Exercise-free tutorials avoid proposition rubric generation and review calls.
+  The scope gate is intentionally based on requested artifacts/scene, not on
+  guessed template defaults.
+- Historical frozen runs and their call receipts remain unchanged.
+
+Verification:
+
+- `tests/test_s11_research_blueprint.py` verifies the canonical Blueprint
+  envelope and separate worker stage.
+- `tests/test_planning_source_tools.py` verifies the initial A request does not
+  carry the Blueprint instruction, while a research A run persists the separate
+  Blueprint stage and bound plan.
+- `tests/test_structured_a_contract.py` verifies bound assets and the material
+  understanding projection.
+- `tests/test_rubric_scope_review.py` verifies knowledge-only and item-bearing
+  scope selection.
+- Full backend suite: `2725 passed`, 133 warnings, 0 failed.
+
 ## ADR-2026-12-01-01: Full-text references are consumed only by A
 
 Status: accepted.
