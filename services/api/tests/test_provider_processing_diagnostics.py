@@ -127,6 +127,17 @@ def test_distinguishable_failure_details_and_raw_hash_not_loss_of_usage(monkeypa
     assert error.raw_result["provider_content"] == text
 
 
+def test_internal_missing_array_closer_is_audited_as_structural_repair(monkeypatch):
+    from app.v2.inference import AuditedProvider
+    content = '{"blueprint":{"units":[{"id":"u"}},"design":{"x":1}}'
+    monkeypatch.setattr("app.v2.inference.httpx.post", lambda *a, **k: httpx.Response(200,
+        json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]}))
+    provider = AuditedProvider(profile())
+    result, _, _ = provider.complete_json("json", "input")
+    assert result == {"blueprint": {"units": [{"id": "u"}]}, "design": {"x": 1}}
+    assert provider.response_normalization["method"] == "closing_delimiter_repair.v1"
+
+
 def test_missing_final_root_closer_is_exactly_normalized(monkeypatch):
     from app.v2.inference import AuditedProvider
     monkeypatch.setattr("app.v2.inference.httpx.post", lambda *a, **k: httpx.Response(200,

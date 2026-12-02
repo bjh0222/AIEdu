@@ -57,6 +57,14 @@ def test_extract_json_repairs_only_terminal_closing_delimiters():
     }
 
 
+def test_extract_json_repairs_internal_missing_array_closer():
+    malformed = '{"blueprint":{"units":[{"id":"u"}},"design":{"x":1}}'
+    assert extract_json(malformed, finish_reason="stop") == {
+        "blueprint": {"units": [{"id": "u"}]},
+        "design": {"x": 1},
+    }
+
+
 def test_closing_delimiter_repair_never_salvages_truncation_or_extra_values():
     with pytest.raises(LLMError):
         extract_json('{"a":"unterminated', finish_reason="stop")
