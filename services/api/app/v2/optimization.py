@@ -1472,7 +1472,8 @@ def normalize_candidate_envelope(candidate: dict, package: dict, version):
                     "expanded_fields": supplied, "body_changed": False, "new_provider_dispatch": False}
 
 
-def validate_candidate(candidate: dict, package: dict, version, base_units: list[dict]) -> list[dict]:
+def validate_candidate(candidate: dict, package: dict, version, base_units: list[dict],
+                       stabilization_audit: list[dict] | None = None) -> list[dict]:
     if not isinstance(candidate, dict):
         raise DomainError("OPTIMIZATION_CANDIDATE_INVALID", 422)
     # The candidate is already bound to this exact version/package by its
@@ -1521,6 +1522,12 @@ def validate_candidate(candidate: dict, package: dict, version, base_units: list
             raise DomainError("WHOLE_ITEM_REQUIRES_ITEMS", 422, unit_id=unit_id)
         if items is not None:
             from .items import normalize_items, render_unit_items
+            from .repair_directives import stabilize_correctness_candidate_items
+            items, item_stabilization = stabilize_correctness_candidate_items(
+                package, unit["unit_id"], unit.get("items") or [], items
+            )
+            if item_stabilization and stabilization_audit is not None:
+                stabilization_audit.append(item_stabilization)
             normalized = normalize_items({"items": items}, unit["artifact_role"], unit["unit_id"],
                                          unit.get("format_contract"), unit.get("source_sections"), unit)
             if "method_overview" in proposed:
@@ -1939,12 +1946,24 @@ def execute_optimization(run_id: str, worker: str, epoch: int, provider_factory=
             entries=spec_entries(state["context"], "generating") + [skill_entry(C_REVIEW_SKILL, "B")],
         )
         _persist_artifact(run_id, worker, epoch, candidate, "optimization_candidate", b_audit)
+        stabilization_audit = []
+        stabilization_persisted = False
         try:
             candidate, normalization = normalize_candidate_envelope(candidate, package, version)
             if normalization:
                 _persist_artifact(run_id, worker, epoch, {"normalization": normalization,
                     "normalized_candidate": candidate}, "optimization_identity_normalization", b_audit)
-            new_units = validate_candidate(candidate, package, version, units)
+            new_units = validate_candidate(
+                candidate, package, version, units,
+                stabilization_audit=stabilization_audit,
+            )
+            if stabilization_audit:
+                _persist_artifact(
+                    run_id, worker, epoch,
+                    {"candidate_hash": digest(candidate), "units": stabilization_audit},
+                    "optimization_candidate_stabilization", b_audit,
+                )
+                stabilization_persisted = True
             blueprint_execution = None
             if state["plan"].get("blueprint"):
                 from .planning import validate_blueprint_execution
@@ -1956,6 +1975,13 @@ def execute_optimization(run_id: str, worker: str, epoch: int, provider_factory=
                         if unit_content_identity(new_unit) != unit_content_identity(old_unit):
                             new_unit["blueprint_execution"] = deepcopy(blueprint_execution)
         except DomainError as exc:
+            if stabilization_audit and not stabilization_persisted:
+                _persist_artifact(
+                    run_id, worker, epoch,
+                    {"candidate_hash": digest(candidate), "units": stabilization_audit,
+                     "validation_rejected": exc.code},
+                    "optimization_candidate_stabilization", b_audit,
+                )
             if repair_ledger.get("events"):
                 from .repair_directives import update_ledger
                 rejected = update_ledger(

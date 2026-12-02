@@ -8,6 +8,63 @@ VERSION = "repair-directive.v1"
 LEDGER_VERSION = "repair-ledger.v1"
 LAYERS = {"correctness", "completeness", "quality_specific"}
 DETERMINISTIC_METHODS = {"maximum_codepoints", "required_literals"}
+CANDIDATE_ITEM_FIELDS = {
+    "stem_markdown", "question_form", "answer", "formal_assertions",
+    "transfer_assertions", "question_type", "source_sections",
+    "score", "difficulty_basis",
+}
+
+
+def candidate_item_value(item):
+    return {key: deepcopy(item.get(key)) for key in CANDIDATE_ITEM_FIELDS if key in item}
+
+
+def stabilize_correctness_candidate_items(package, unit_id, base_items, candidate_items):
+    """Merge only authorized item slots; restore every non-target item verbatim.
+
+    Correctness-only repair still receives a complete item list because the
+    candidate schema is whole-unit. A provider may make unrelated cosmetic
+    edits while returning that list. Those edits are not executable authority.
+    Restore non-target slots from the frozen base before normalization, retain
+    the raw candidate separately, and return an audit of every discarded field.
+    Structural mismatch is left untouched so the existing item-count guard can
+    reject it instead of guessing how to align the slots.
+    """
+    if package.get("objective") != "correctness_only.v1":
+        return candidate_items, None
+    allowed = {
+        directive["target"]["item_ordinal"]
+        for directive in package.get("directives", [])
+        if directive.get("target", {}).get("unit_id") == unit_id
+        and isinstance(directive.get("target", {}).get("item_ordinal"), int)
+    }
+    if (not allowed or not isinstance(base_items, list)
+            or not isinstance(candidate_items, list)
+            or len(base_items) != len(candidate_items)):
+        return candidate_items, None
+    stabilized = deepcopy(candidate_items)
+    discarded = []
+    for ordinal, (base_item, candidate_item) in enumerate(zip(base_items, candidate_items), 1):
+        if ordinal in allowed or not isinstance(base_item, dict) or not isinstance(candidate_item, dict):
+            continue
+        before = candidate_item_value(base_item)
+        after = candidate_item_value(candidate_item)
+        changed_fields = sorted(
+            key for key in set(before) | set(after) if before.get(key) != after.get(key)
+        )
+        if not changed_fields:
+            continue
+        stabilized[ordinal - 1] = deepcopy(base_item)
+        discarded.append({"ordinal": ordinal, "discarded_fields": changed_fields})
+    if not discarded:
+        return stabilized, None
+    return stabilized, {
+        "method_version": "correctness-candidate-item-stabilization.v1",
+        "unit_id": unit_id,
+        "allowed_ordinals": sorted(allowed),
+        "discarded": discarded,
+        "authority": "non-target items restored from frozen base; raw candidate remains auditable",
+    }
 
 
 def directive_with_identity(row):
@@ -282,15 +339,6 @@ def validate_candidate_bindings(candidate, package, changed_ids,
         return
     base_by_id = {unit["unit_id"]: unit for unit in base_units}
     new_by_id = {unit["unit_id"]: unit for unit in new_units}
-    item_fields = {
-        "stem_markdown", "question_form", "answer", "formal_assertions",
-        "transfer_assertions", "question_type", "source_sections",
-        "score", "difficulty_basis",
-    }
-
-    def item_value(item):
-        return {key: deepcopy(item.get(key)) for key in item_fields if key in item}
-
     allowed_ordinals = {}
     for directive in directives:
         target = directive["target"]
@@ -318,12 +366,12 @@ def validate_candidate_bindings(candidate, package, changed_ids,
                               field="item_count")
         allowed = allowed_ordinals.get(unit_id, set())
         for index, (before, after) in enumerate(zip(base_items, new_items), 1):
-            if index not in allowed and item_value(before) != item_value(after):
+            if index not in allowed and candidate_item_value(before) != candidate_item_value(after):
                 raise DomainError("REPAIR_DIRECTIVE_FORBIDDEN_CHANGE", 422,
                                   directive_id=directive["directive_id"],
                                   field="unrelated_items")
-        before = item_value(base_items[ordinal - 1])
-        after = item_value(new_items[ordinal - 1])
+        before = candidate_item_value(base_items[ordinal - 1])
+        after = candidate_item_value(new_items[ordinal - 1])
         if before == after:
             raise DomainError("REPAIR_DIRECTIVE_TARGET_UNCHANGED", 422,
                               directive_id=directive["directive_id"])
