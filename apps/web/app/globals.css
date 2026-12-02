@@ -4,6 +4,16 @@
 
 @import "@fontsource-variable/noto-serif-sc/wght.css";
 
+/* 开屏专用华文行楷子集：随站点分发，不依赖设备本地字体。 */
+@font-face {
+  font-family: "AI Edu HuaWenXingKai";
+  src: url("/fonts/huawen-xingkai-splash.woff") format("woff"),
+       url("/fonts/huawen-xingkai-splash.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+}
+
 .knowledge-node.recently-saved { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 :root {

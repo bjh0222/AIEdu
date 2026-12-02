@@ -1,11 +1,12 @@
 .splash {
-  --splash-calligraphy: "STXingkai", "华文行楷", "KaiTi", "Noto Serif SC Variable", "Source Han Serif SC", serif;
+  --splash-calligraphy: "AI Edu HuaWenXingKai", "STXingkai", "华文行楷", "KaiTi", "Noto Serif SC Variable", "Source Han Serif SC", serif;
   position: fixed;
   z-index: 9999;
   inset: 0;
   overflow: hidden;
   color: #2E637B;
   font-family: var(--splash-calligraphy);
+  font-synthesis: none;
   background:
     radial-gradient(130% 90% at 15% 15%, rgba(250, 253, 252, 0.96) 0%, rgba(231, 244, 246, 0.94) 42%, rgba(191, 227, 234, 0.9) 100%);
   animation: splashBaseIn 150ms linear both;

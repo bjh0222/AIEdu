@@ -14,6 +14,29 @@ const COPY_LINES: Record<(typeof VARIANTS)[number], string[]> = {
   distance: ["愿你始终自由", "始终美好", "始终奔赴热爱"],
 };
 
+const FONT_FAMILY = '"AI Edu HuaWenXingKai"';
+const FONT_LOAD_SPEC = `400 32px ${FONT_FAMILY}`;
+const FONT_TEXT = Array.from(new Set([...Object.values(COPY_LINES).flat().join(""), "AI Edu", "跳过开屏"])).join("");
+const FONT_LOAD_TIMEOUT_MS = 4_000;
+
+function loadSplashFont(): Promise<boolean> {
+  if (typeof document === "undefined" || !document.fonts) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(ready);
+    };
+    timer = window.setTimeout(() => finish(false), FONT_LOAD_TIMEOUT_MS);
+    document.fonts.load(FONT_LOAD_SPEC, FONT_TEXT)
+      .then(() => finish(document.fonts.check(FONT_LOAD_SPEC, FONT_TEXT)))
+      .catch(() => finish(false));
+  });
+}
+
 function WrittenCharacters({ text, offset = 0, horizontal = false }: { text: string; offset?: number; horizontal?: boolean }) {
   return Array.from(text).map((char, index) => (
     <span
@@ -103,9 +126,15 @@ export default function Splash() {
     let cancelled = false;
     let onVisible: () => void = () => undefined;
 
-    function start() {
+    async function start() {
       if (cancelled || readPlayedMark()) return;
       writePlayedMark();
+      const fontReady = await loadSplashFont();
+      if (cancelled) return;
+      if (!fontReady) {
+        setPhase("done");
+        return;
+      }
       const currentIndex = readRotationIndex();
       const nextIndex = currentIndex === null ? 0 : (currentIndex + 1) % VARIANTS.length;
       startedAtRef.current = Date.now();
@@ -177,6 +206,7 @@ export default function Splash() {
       onAnimationEnd={onAnimationEnd}
       data-phase={phase}
       data-variant={variant}
+      data-font-ready={variant === null ? "false" : "true"}
       aria-label="AI Edu 开屏"
     >
       <button type="button" className={styles.skip} onClick={skip}>跳过开屏</button>
@@ -190,9 +220,11 @@ export default function Splash() {
       </p>
       <div className={styles.brand}>
         <Image className={styles.logo} src="/ai-edu-mark.svg" alt="" width={84} height={84} unoptimized />
-        <span className={styles.brandName} aria-label="AI Edu">
-          <WrittenCharacters text="AI Edu" horizontal />
-        </span>
+        {variant !== null && (
+          <span className={styles.brandName} aria-label="AI Edu">
+            <WrittenCharacters text="AI Edu" horizontal />
+          </span>
+        )}
       </div>
     </section>
   );

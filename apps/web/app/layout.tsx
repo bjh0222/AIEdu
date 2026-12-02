@@ -19,9 +19,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
-          <script dangerouslySetInnerHTML={{ __html: prefsBootstrap }} />
-          <script dangerouslySetInnerHTML={{ __html: splashBootstrap }} />
-        </head>
+        <link
+          rel="preload"
+          href="/fonts/huawen-xingkai-splash.woff"
+          as="font"
+          type="font/woff"
+          crossOrigin="anonymous"
+        />
+        <script dangerouslySetInnerHTML={{ __html: prefsBootstrap }} />
+        <script dangerouslySetInnerHTML={{ __html: splashBootstrap }} />
+      </head>
       <body>
         <Splash />
         <Suspense fallback={null}>
