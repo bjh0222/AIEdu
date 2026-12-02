@@ -2,4 +2,5 @@ allowBuilds:
   unrs-resolver: false
 overrides:
   'micromark-extension-math>katex': 0.19.1
-  '@typescript-eslint/typescript-estree>minimatch': 11.0.1
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.10
+  cross-spawn: 7.1.2
