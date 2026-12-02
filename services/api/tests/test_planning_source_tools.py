@@ -165,6 +165,8 @@ def test_A_unresolved_domain_does_not_inject_default_assets_and_refreezes_once(c
         assert data["provisional"]["authoritative"] is False
         assert data["provisional"]["source"] == "request_default_or_local_candidate"
         assert data["provisional"]["fields"]["domain_key"] == "general"
+        assert data["bound_assets"]["subject_understanding"] is None
+        assert data["bound_assets"]["evaluation_frameworks"] is None
         assert not any(
             str(entry.get("source_id", "")).startswith(("subject-understanding:", "evaluation-framework:"))
             for entry in kw["entries"]
@@ -194,6 +196,65 @@ def test_A_unresolved_domain_does_not_inject_default_assets_and_refreezes_once(c
     )
     assert state["plan"]["quality_target_rebinding"][-1]["source_domains"] == ["general"]
     assert state["plan"]["quality_target_rebinding"][-1]["target_domains"] == ["math_logic"]
+
+
+def test_research_A_uses_separate_blueprint_stage_and_persists_bound_plan(client, monkeypatch):
+    from app.v2 import inference, worker
+    from app.v2.runtime import dump, job, load, write
+
+    rid, epoch = queued(client, monkeypatch, research=True, domain_key="general")
+    state0 = state_of(rid)
+    unit_title = proposal(state0)["teaching_arrangement"]["units"][0]["title"]
+    with write() as db:
+        obj = job(db, rid)
+        state = load(obj.state_json)
+        state["research_strategy"] = {
+            "content": {"necessity": "not_needed", "user_requirements": [],
+                        "research_directions": [], "autonomous_additions": [],
+                        "search_strategy": {"queries": []}},
+            "hash": "r" * 64,
+        }
+        state["research_result"] = {"sources": [], "source_claims": []}
+        obj.state_json = dump(state)
+
+    blueprint = {
+        "method_version": "A1-blueprint.v1",
+        "task_understanding": {"task_type": "tutorial", "audience": "adult learner",
+                               "goals": ["preserve request"], "constraints": []},
+        "research_summary": {"key_findings": [], "evidence_ids": [], "unresolved_questions": []},
+        "structure": {"units": [{"blueprint_unit_id": "bu1", "title": unit_title,
+                                 "purpose": "Preserve the frozen teaching plan",
+                                 "required_content": ["preserve request"],
+                                 "depends_on_titles": [], "knowledge_relations": []}]},
+        "design": {"difficulty_strategy": ["task appropriate"],
+                   "teaching_or_assessment_strategy": ["explain"],
+                   "required_methods": ["preserve request"], "avoid": ["invent content"]},
+        "acceptance": {"hard_requirements": ["preserve request"], "quality_requirements": [],
+                       "verification_methods": ["inspect plan"]},
+        "flexibility": {"b_may_decide": ["examples"], "must_return_to_a_if_changed": ["scope"]},
+        "decisions": [{"decision_id": "d1", "statement": "Preserve the request",
+                       "requirement": "must_follow", "blueprint_unit_ids": ["bu1"],
+                       "evidence_ids": [], "acceptance_method": "Inspect the final plan"}],
+    }
+    seen = []
+    def invoke(*args, **kw):
+        seen.append(kw["stage"])
+        if kw["stage"] == "understanding":
+            assert "顶层且只允许以下两个字段" not in kw["system"]
+            assert kw["data"]["bound_assets"]["quality_profiles"]
+            return proposal(state0), {"call_id": "A-stage"}
+        if kw["stage"] == "blueprint_planning":
+            assert kw["data"]["bound_assets"]["quality_profiles"]
+            return {"blueprint": blueprint, "evidence_records": []}, {"call_id": "B-stage"}
+        pytest.fail(f"unexpected stage {kw['stage']}")
+    monkeypatch.setattr(inference, "invoke", invoke)
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+
+    final = state_of(rid)
+    assert seen == ["understanding", "blueprint_planning"]
+    assert not final["intent_pending"]
+    assert final["plan"]["blueprint"]["content"]["structure"]["units"][0]["title"] == unit_title
+    assert final["intent_call"]["blueprint_contract"]["new_provider_dispatch"] is True
 
 
 @pytest.mark.parametrize("mode,value,research,network_expected,planning_expected", [

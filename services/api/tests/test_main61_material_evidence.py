@@ -126,7 +126,7 @@ def test_a_and_c_skills_are_versioned_and_executable():
     from app.v2.skills import review_skill
     a = skill()
     c = review_skill()
-    assert a["version"] == 8 and "quality_target_refs" in a["instructions"]
+    assert a["version"] == 10 and "quality_target_refs" in a["instructions"]
     assert "integration_plan" in a["instructions"]
     assert c["skill_id"] == "assessment-review" and c["version"] == 3
     assert "material_evidence" in c["instructions"]

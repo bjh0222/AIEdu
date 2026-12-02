@@ -855,9 +855,37 @@ def _public_research_topic(request, context):
     return " ".join(f"{key}:{value}" for key, value in clean.items() if value not in (None, "", [])) or "education content and assessment quality"
 
 
+RESEARCH_SCOPE_COVERAGE = {
+    "knowledge": "factual consistency, attributable support, concept coverage, prerequisite/structural coherence, explanation and representations, practice/retrieval alignment, boundary/uncertainty",
+    "proposition": "content correctness, target/cognitive alignment, solvability/sufficient premises, answer-stem consistency, wording clarity, construct-irrelevant load, observable difficulty components",
+}
+
+
+def research_scopes_for_context(context):
+    """Select research scopes before A without forcing both scopes for every format.
+
+    Item-bearing artifacts need proposition analysis; a tutorial that explicitly
+    contains no items does not. Knowledge/evidence analysis remains applicable to
+    both. This is a deterministic pre-A applicability gate, not A's final
+    output-design decision.
+    """
+    from .resolver import canonical_artifact_role, canonical_scene
+    artifacts = {
+        canonical_artifact_role(value)
+        for value in context.get("requested_artifacts", [])
+        if isinstance(value, str) and value
+    }
+    scene = canonical_scene(context.get("scene"))
+    item_bearing = bool(artifacts & {"exercise", "paper", "answer"}) or scene in {
+        "exercise", "exam", "exam_paper",
+    }
+    return ["knowledge", "proposition"] if item_bearing else ["knowledge"]
+
+
 def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None):
     request = state["context"].get("research_request", {})
     materials = selected_materials(state)
+    research_scopes = research_scopes_for_context(state["context"])
     from .planning import RESEARCH_STRATEGY_CONSUMER_INSTRUCTION
     strategy = state.get("research_strategy")
     if strategy:
@@ -906,6 +934,9 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
         "query_count": len(query_list),
         "search_request_budget": request_budget,
         "planned_search_requests": len(indexes) * len(query_list),
+        "research_scopes": research_scopes,
+        "scope_decision": "requested_artifacts_and_scene_before_A",
+        "unsupported_preferred_indexes": [value for value in declared_indexes if value not in supported],
     }
     frozen_discovery = _previous(run_id, "discovery")
     frozen_reads = _previous(run_id, "source_reads")
@@ -1021,12 +1052,14 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
         raise DomainError("RESEARCH_CLAIMS_WITHOUT_LITERAL_EVIDENCE", 422)
     dimensions, rubric_audits, scope_reviews = [], [], []
     dimension_scope_types = {}
-    for scope, coverage in (("knowledge", "factual consistency, attributable support, concept coverage, prerequisite/structural coherence, explanation and representations, practice/retrieval alignment, boundary/uncertainty"),
-        ("proposition", "content correctness, target/cognitive alignment, solvability/sufficient premises, answer-stem consistency, wording clarity, construct-irrelevant load, observable difficulty components")):
+    for scope in research_scopes:
+        coverage = RESEARCH_SCOPE_COVERAGE[scope]
         generated, audit = _call(run_id, worker, epoch, state, "research_rubric_"+scope,
             {"scope": scope, "coverage": coverage, "source_claims": claims, "dimension_json_schema": Dimension.model_json_schema(),
                 "existing_task_framework": state["context"].get("evaluation_framework"), "imported_materials": materials,
                 "task_contract": {k: state["context"].get(k) for k in ("raw_input", "domain_key", "branch", "requested_artifacts", "generation_scope", "hard_constraints")},
+                "research_scopes": research_scopes,
+                "stop_conditions": (strategy["content"].get("stop_conditions", []) if strategy else []),
                 "method_version": "task-rubric-scope-review.v1"},
             "Build an EXECUTABLE project diagnostic rubric for the requested scope. Return {dimensions:[Dimension]}. "
             "Produce the distinct dimensions warranted by the supplied evidence and requested scope, covering applicable supplied topics without inventing unsupported dimensions. Use the exact provided schema and scope. "
@@ -1147,7 +1180,8 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
         diagnostic = review_bound_profiles(run_id, worker, epoch, {**state, "context": frozen_context}, imported_units, "import:"+digest(materials), provider_factory)
     result = {"profile": profile, "rubric": rubric, "asset_refs": refs, "research_rubric_ref": rubric_ref,
         "import_quality_review": diagnostic, "discovery": discovery, "screening": screened, "sources": sources,
-        "source_claims": claims, "audits": [q_audit, s_audit, *claim_audits, *rubric_audits,
+        "source_claims": claims, "research_scopes": research_scopes,
+        "audits": [q_audit, s_audit, *claim_audits, *rubric_audits,
             *([p_audit] if p_audit else []), *profile_audits], "completed_at": datetime.now(timezone.utc).isoformat(),
         "professional_certification": "not_calibrated", "aggregate_score": None, "threshold": None}
     return _save(run_id, worker, epoch, "result", result)

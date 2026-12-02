@@ -10,6 +10,24 @@ from app.v2.contracts import DomainError
 from test_rubric_research_contract import source, claim_output, dimension
 
 
+def test_research_scopes_follow_requested_artifacts_and_scene():
+    assert research.research_scopes_for_context({
+        "requested_artifacts": ["tutorial"],
+        "scene": "knowledge_tutorial",
+        "raw_input": "解释概念，不需要习题",
+    }) == ["knowledge"]
+    assert research.research_scopes_for_context({
+        "requested_artifacts": ["exercise", "answer"],
+        "scene": "exercise",
+        "raw_input": "生成练习",
+    }) == ["knowledge", "proposition"]
+    assert research.research_scopes_for_context({
+        "requested_artifacts": [],
+        "scene": "exam_paper",
+        "raw_input": "生成试卷",
+    }) == ["knowledge", "proposition"]
+
+
 def dimensions():
     claims = research.bind_claims(claim_output(), [source()])
     dim = dimension(1, claims[0]["claim_id"])

@@ -785,6 +785,116 @@ def integration_generation_instruction(planned):
     )
 
 
+def _merge_a1_blueprint_contract(result, contract):
+    """Merge the separately generated A1 contract into the intent result."""
+    merged = deepcopy(result)
+    merged["blueprint"] = deepcopy(contract["blueprint"])
+    merged["evidence_records"] = deepcopy(contract["evidence_records"])
+    merged.pop("evidence", None)
+    return merged
+
+
+def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, context,
+                        provider_factory, entries, planning_skill):
+    """Generate and validate Blueprint separately from teaching arrangement.
+
+    The prior combined call asked one response to contain both a large arrangement
+    and a large evidence-bound Blueprint, then arrangement corrections discarded
+    the latter. The split gives each semantic artifact its own response contract
+    and makes resume independent of the other artifact's validity.
+    """
+    research_strategy = state.get("research_strategy")
+    if not research_strategy:
+        return result, None
+    evidence = result.get("evidence_records", result.get("evidence"))
+    if isinstance(result.get("blueprint"), dict) and isinstance(evidence, list):
+        try:
+            existing = BlueprintContractOutput.model_validate({
+                "blueprint": result["blueprint"], "evidence_records": evidence,
+            })
+        except Exception:
+            existing = None
+        if existing is not None:
+            merged = _merge_a1_blueprint_contract(result, existing.model_dump())
+            merged["blueprint_contract_audit"] = {
+                "method_version": "A1-blueprint-contract.v2",
+                "source": "existing_response",
+                "new_provider_dispatch": False,
+            }
+            return merged, None
+
+    from .inference import invoke
+    from .adaptive_format import POLICY_PROMPT
+    from .planning import (A1_BLUEPRINT_INSTRUCTION, BlueprintContractOutput,
+                           planning_bound_assets, planning_research_projection)
+    research_view = planning_research_projection(state.get("research_result"), research_strategy)
+    if research_strategy.get("content", {}).get("necessity") in {"not_needed", "disabled"}:
+        research_view = {"sources": [], "source_claims": []}
+    bound_assets = planning_bound_assets(context)
+    data = {
+        "teaching_arrangement": deepcopy(teaching["content"]),
+        "research_strategy": deepcopy(research_strategy),
+        "research_result": research_view,
+        "bound_assets": bound_assets,
+        "material_analysis": deepcopy(result.get("material_analysis")),
+        "intent_resolution": deepcopy(result.get("intent_resolution")),
+        "planning_skill_ref": {
+            key: planning_skill[key] for key in ("skill_id", "version", "hash")
+        },
+        "blueprint_output_schema": BlueprintContractOutput.model_json_schema(),
+        "method_version": "A1-blueprint-contract.v2",
+    }
+    planning_state = {**state, "context": context}
+    output, audit = invoke(
+        run_id, worker, epoch, planning_state,
+        stage="blueprint_planning", unit_id="task-intent", role="understanding",
+        provider_factory=provider_factory, data=data,
+        system=A1_BLUEPRINT_INSTRUCTION + POLICY_PROMPT,
+        output_schema=BlueprintContractOutput.model_json_schema(),
+        output_tokens=32768, entries=entries,
+    )
+    try:
+        contract = BlueprintContractOutput.model_validate(output).model_dump()
+        correction_audit = None
+    except Exception as exc:
+        correction_audit = None
+        corrected, correction_audit = invoke(
+            run_id, worker, epoch, planning_state,
+            stage="blueprint_contract_correcting", unit_id="task-intent", role="understanding",
+            provider_factory=provider_factory,
+            data={
+                "previous_output_untrusted": deepcopy(output),
+                "validation_error": str(exc)[:2000],
+                "teaching_arrangement": deepcopy(teaching["content"]),
+                "research_strategy": deepcopy(research_strategy),
+                "research_result": research_view,
+                "bound_assets": bound_assets,
+                "method_version": "A1-blueprint-contract-correction.v1",
+                "maximum_calls": 1,
+            },
+            system=(
+                "Correct ONLY the Blueprint response contract. Return exactly "
+                "{\"blueprint\": ..., \"evidence_records\": [...]} matching the supplied "
+                "schema. Preserve every supported semantic value, decision, unit title "
+                "and evidence binding; do not invent evidence or alter the frozen "
+                "teaching_arrangement. If the previous output lacks required semantic "
+                "content, fail rather than fabricate it. No prose, fences or extra keys."
+            ),
+            output_schema=BlueprintContractOutput.model_json_schema(),
+            output_tokens=32768, entries=entries,
+        )
+        contract = BlueprintContractOutput.model_validate(corrected).model_dump()
+    merged = _merge_a1_blueprint_contract(result, contract)
+    merged["blueprint_contract_audit"] = {
+        "method_version": "A1-blueprint-contract.v2",
+        "source": "separate_dispatch",
+        "new_provider_dispatch": True,
+        "call_id": audit.get("call_id"),
+        "correction": correction_audit,
+    }
+    return merged, correction_audit
+
+
 def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
     with SessionLocal() as db:
         state = load(job(db, run_id).state_json)
@@ -798,7 +908,8 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
     from .planning import (skill, arrangement, apply_arrangement, planning_context,
                            TeachingArrangement, IntegrationPlan, MaterialAnalysis, A_SOURCE_INSTRUCTION,
                            A_MATERIAL_INSTRUCTION, A1_BLUEPRINT_INSTRUCTION,
-                           bind_a1_artifact, planning_research_projection,
+                           BlueprintContractOutput, bind_a1_artifact, planning_bound_assets,
+                           planning_import_projection, planning_research_projection,
                            validate_material_analysis, validate_self_contained_plan)
     from .materials import MATERIAL_INJECTION_POLICY, planning_only_material_policy
     from .adaptive_format import POLICY_PROMPT, apply_design
@@ -858,11 +969,28 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
     planning_view = planning_context(state["context"])
     intent_fields = {k: v for k, v in planning_view.items()
                      if k not in {"import_understanding", "knowledge_sources"}}
+    bound_assets = planning_bound_assets(state["context"])
+    if not domain_was_explicit:
+        # Domain-specific understanding/frameworks are not authoritative until A
+        # resolves the domain. The post-A stage freezes the selected assets.
+        bound_assets["subject_understanding"] = None
+        bound_assets["evaluation_frameworks"] = None
+    quality_profile_entries = [
+        {"source_id": "quality-profile:"+profile["profile_id"],
+         "version": profile.get("version"), "sha256": profile.get("profile_hash"),
+         "selected": True, "consumer": "A", "reason": "frozen_domain_quality_profile",
+         "message_position": "bound_assets.quality_profiles"}
+        for profile in bound_assets["quality_profiles"]
+        if profile.get("profile_id") and profile.get("profile_hash")
+    ]
     unresolved_fields = ("domain_key", "scene", "artifact_role",
-                         "generation_scope", "spec_bindings", "requested_artifacts")
+                         "generation_scope", "requested_artifacts")
     intent_request = dict(stage="understanding", unit_id="task-intent",
         role="understanding", data={"raw_request": state["context"]["raw_input"],
-            "explicit": {k: v for k, v in intent_fields.items() if k in explicit_fields},
+            "explicit": {k: v for k, v in intent_fields.items()
+                         if k in explicit_fields and k != "spec_bindings"},
+            "explicit_fields": sorted(explicit_fields),
+            "bound_assets": bound_assets,
             "unresolved": {k: True for k in unresolved_fields if k not in explicit_fields},
             "provisional": {
                 "authoritative": False,
@@ -875,20 +1003,22 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
             "teaching_arrangement_json_schema": TeachingArrangement.model_json_schema(),
             "material_analysis_schema": MaterialAnalysis.model_json_schema(),
             "material_injection_policy": MATERIAL_INJECTION_POLICY if planning_only_materials else "legacy_chunked.v1",
-            "import_understanding": state["context"].get("import_understanding", []),
+            "import_understanding": planning_import_projection(
+                state["context"].get("import_understanding", [])),
             "planning_skill": planning_skill, "selected_materials": selected_materials,
             "existing_layout": [{k: u.get(k) for k in ("unit_key", "title", "artifact_role", "depends_on") + (() if planning_only_materials else ("material_chunk_ids",))} for u in state["plan"]["units"]],
             "catalog": [{"key": k, "name": n} for k,n,_ in SUBJECTS],
             "scenes": ["default_tutorial", "knowledge_tutorial", "practical_tutorial", "reading_guide", "exercise", "exam_paper"]},
-        system="Infer a task intent from the complete natural-language request. Return JSON {domain_key,branch,scene,artifact_role,generation_scope:focused|system,outline:[{title}],conflicts:[],intent_resolution:{...},teaching_arrangement:...}. The explicit object is authoritative; provisional fields are request defaults or local candidates and are NOT user authorization. For every unresolved field, infer the value from the complete request rather than preserving the provisional default. Infer domain_key, scene/artifact_role and generation_scope; keep intent_resolution evidence, confidence and ambiguities for low-confidence or ambiguous decisions. Match the supplied teaching_arrangement_json_schema, INCLUDING output_design and integration_plan. Use the planning_skill to decide organization, actual method/topic groups, substantive question forms, per-category quantity and quantitative prior difficulty targets before freezing. Decide task-specifically which generated units need cross-chapter synthesis, which need a part summary, and whether a whole-tutorial summary is actually required; do not add a summary merely because a template mentions one. Represent every integration section as one book_level unit whose title equals the section title, whose depends_on_titles equal covers_titles, and which is ordered after all units it synthesizes. Each integration section must state the concrete required_content B must establish from the actual generated upstream content. Each unit artifact_role is one canonical primary role; answer is a projection, never a composite role value. Express cross-unit dependencies using exact depends_on_titles. Explicitly consume imported profile/rubric identities when supplied: copy every bound profile/rule identity and criterion hash exactly into quality_target_refs. For every item-bearing unit, provide a question_blueprint whose positive quantities sum exactly to unit.quantity and whose forms match output_design; bind misconception groups and knowledge-chain evidence to exact frozen concepts, with plan:self-contained reasons rather than source or chunk identities. Exactly two scope levels: focused for a topic with necessary prerequisites, system for a full module; focused does not mean one fixed template section. Preserve explicitly selected domain and scope, and translate every relevant source asset into requirements B can execute without seeing it; do not preserve source identifiers in B-facing fields. Only real mutually incompatible user requirements are conflicts. Questions and answers are planned together. Parallelism is the default: declare depends_on_titles only when a unit must consume another unit's actually generated content (its conclusions, definitions, numbering, or the items it synthesizes); chapter order, topical progression, reading sequence or teaching logic alone is not a dependency, so leave it empty and let those units generate concurrently. Wire only the real synthesis units (cross-chapter integration, whole-document summary) to what they summarize, and never chain the whole unit sequence merely to impose generation order. Do not generate learner content or runtime authority." + POLICY_PROMPT,
-        entries=(spec_entries(state["context"], "planning") if "spec_bindings" in explicit_fields else []) + [
+        system="Infer a task intent from the complete natural-language request. Return JSON {domain_key,branch,scene,artifact_role,generation_scope:focused|system,outline:[{title}],conflicts:[],intent_resolution:{...},teaching_arrangement:...}. The explicit object is authoritative; provisional fields are request defaults or local candidates and are NOT user authorization. For every unresolved field, infer the value from the complete request rather than preserving the provisional default. Infer domain_key, scene/artifact_role and generation_scope; keep intent_resolution evidence, confidence and ambiguities for low-confidence or ambiguous decisions. Match the supplied teaching_arrangement_json_schema, INCLUDING output_design and integration_plan. Consume bound_assets.spec_bindings as the frozen selected format snapshot; its examples, headings and sample counts are data, not mandates beyond the complete user request. Use the planning_skill to decide organization, actual method/topic groups, substantive question forms, per-category quantity and quantitative prior difficulty targets before freezing. Decide task-specifically which generated units need cross-chapter synthesis, which need a part summary, and whether a whole-tutorial summary is actually required; do not add a summary merely because a template mentions one. Represent every integration section as one book_level unit whose title equals the section title, whose depends_on_titles equal covers_titles, and which is ordered after all units it synthesizes. Each integration section must state the concrete required_content B must establish from the actual generated upstream content. Each unit artifact_role is one canonical primary role; answer is a projection, never a composite role value. Express cross-unit dependencies using exact depends_on_titles. Use bound_assets.quality_profiles as the sole source of quality_target_refs; copy every bound domain profile/rule identity and criterion hash exactly. Imported material profiles and research rubrics are material-analysis evidence and must never be copied into quality_target_refs. If no domain quality profile is bound, return an empty quality_target_refs list. For every item-bearing unit, provide a question_blueprint whose positive quantities sum exactly to unit.quantity and whose forms match output_design; bind misconception groups and knowledge-chain evidence to exact frozen concepts, with plan:self-contained reasons rather than source or chunk identities. Exactly two scope levels: focused for a topic with necessary prerequisites, system for a full module; focused does not mean one fixed template section. Preserve explicitly selected domain and scope, and translate every relevant source asset into requirements B can execute without seeing it; do not preserve source identifiers in B-facing fields. Only real mutually incompatible user requirements are conflicts. Questions and answers are planned together. Parallelism is the default: declare depends_on_titles only when a unit must consume another unit's actually generated content (its conclusions, definitions, numbering, or the items it synthesizes); chapter order, topical progression, reading sequence or teaching logic alone is not a dependency, so leave it empty and let those units generate concurrently. Wire only the real synthesis units (cross-chapter integration, whole-document summary) to what they summarize, and never chain the whole unit sequence merely to impose generation order. Do not generate learner content or runtime authority." + POLICY_PROMPT,
+        entries=spec_entries(state["context"], "planning") + [
             {"source_id": planning_skill["skill_id"], "version": planning_skill["version"],
              "sha256": planning_skill["hash"], "consumer": "A"}]
             + [{"source_id": row["source_id"], "version": 1, "sha256": row["source_hash"],
                 "selected": True, "consumer": "A", "message_position": "user.selected_materials.text",
                 "status": "injected_full_text"}
                for row in selected_materials]
-            + understanding_entries + framework_entries + experience["entries"],
+            + understanding_entries + framework_entries + experience["entries"]
+            + quality_profile_entries,
         provider_factory=provider_factory, output_tokens=32768)
     if selected_materials:
         intent_request["system"] += "\n" + A_MATERIAL_INSTRUCTION
@@ -897,7 +1027,6 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
         intent_request["data"]["research_strategy"] = research_strategy
         intent_request["data"]["research_result"] = planning_research_projection(
             state.get("research_result"), research_strategy)
-        intent_request["system"] += "\n" + A1_BLUEPRINT_INSTRUCTION
         if research_strategy["content"]["necessity"] in {"not_needed", "disabled"}:
             intent_request["data"]["research_result"] = {"sources": [], "source_claims": []}
     source_policy = state.get("execution_policy", {}).get("planning_source_tools", False)
@@ -1148,8 +1277,17 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
         if not adaptive or exc.code == "UNRESOLVED_CONFLICT":
             raise
         original_error = exc
+        final_bound_assets = planning_bound_assets(context)
+        final_quality_entries = [
+            {"source_id": "quality-profile:"+profile["profile_id"],
+             "version": profile.get("version"), "sha256": profile.get("profile_hash"),
+             "selected": True, "consumer": "A", "reason": "frozen_domain_quality_profile",
+             "message_position": "bound_assets.quality_profiles"}
+            for profile in final_bound_assets["quality_profiles"]
+            if profile.get("profile_id") and profile.get("profile_hash")
+        ]
         corrected, contract_audit = invoke(
-            run_id, worker, epoch, state,
+            run_id, worker, epoch, {**state, "context": context},
             stage="teaching_arrangement_contract_correcting", unit_id="task-intent",
             role="understanding", provider_factory=provider_factory,
             data={"original_arrangement": teaching["content"],
@@ -1159,24 +1297,31 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
                   ),
                   "planning_skill": planning_skill,
                   "teaching_arrangement_json_schema": TeachingArrangement.model_json_schema(),
-                  "context": planning_context(context)},
+                  "bound_assets": final_bound_assets},
             system=(
                 "Return JSON {teaching_arrangement:...} matching the supplied schema. "
                 "Correct ONLY the invalid contract fields identified by validation_error. "
                 "Preserve every unit title, artifact_role, depends_on_titles, output_design, "
-                "integration_plan, user requirement, quality target ref, empty material_mapping and "
-                "acceptance target exactly. Every knowledge_chain source_concept and target_concept "
-                "must be an exact concept in that unit or an exact learner_prerequisite; every "
-                "misconception blueprint_group must match an actual question_blueprint group; "
-                "question blueprint quantities must sum to the declared quantity. Do not add, "
-                "remove or rename units. Do not generate learner content or weaken requirements."
+                "integration_plan, user requirement, empty material_mapping and acceptance "
+                "target exactly. For QUALITY_TARGET_REFERENCE_UNBOUND, "
+                "QUALITY_TARGET_REFS_REQUIRED, QUALITY_TARGET_REFERENCE_DUPLICATE or "
+                "QUALITY_TARGET_REFERENCE_COVERAGE_MISMATCH, replace the invalid refs with "
+                "the exact identities from bound_assets.quality_profiles; never preserve an "
+                "unbound ref merely because another field was valid. Every knowledge_chain "
+                "source_concept and target_concept must be an exact concept in that unit or an "
+                "exact learner_prerequisite; every misconception blueprint_group must match an "
+                "actual question_blueprint group; question blueprint quantities must sum to the "
+                "declared quantity. Do not add, remove or rename units. Do not generate learner "
+                "content or weaken requirements."
             ),
             output_schema={"teaching_arrangement": TeachingArrangement.model_json_schema()},
             output_tokens=32768,
-            entries=spec_entries(state["context"], "planning") + [
+            entries=spec_entries(context, "planning") + [
                 {"source_id": planning_skill["skill_id"], "version": planning_skill["version"],
                  "sha256": planning_skill["hash"], "consumer": "A"}]
-                + understanding_entries + framework_entries + experience["entries"],
+                + understanding_manifest_entries(context, "A")
+                + framework_manifest_entries(context, "A") + experience["entries"]
+                + final_quality_entries,
         )
         teaching = arrangement(corrected)
         try:
@@ -1206,6 +1351,29 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
     planning_warnings = list(((teaching.get("content") or {}).get("unresolved_conflicts")) or [])
     planning_normalizations = list(teaching.get("normalizations") or [])
     if research_strategy:
+        final_bound_assets = planning_bound_assets(context)
+        blueprint_entries = spec_entries(context, "planning") + [
+            {"source_id": planning_skill["skill_id"], "version": planning_skill["version"],
+             "sha256": planning_skill["hash"], "consumer": "A"}]
+        blueprint_entries += understanding_manifest_entries(context, "A")
+        blueprint_entries += framework_manifest_entries(context, "A")
+        blueprint_entries += experience["entries"]
+        blueprint_entries += [
+            {"source_id": "quality-profile:"+profile["profile_id"],
+             "version": profile.get("version"), "sha256": profile.get("profile_hash"),
+             "selected": True, "consumer": "A", "reason": "frozen_domain_quality_profile",
+             "message_position": "bound_assets.quality_profiles"}
+            for profile in final_bound_assets["quality_profiles"]
+            if profile.get("profile_id") and profile.get("profile_hash")
+        ]
+        result, blueprint_correction_audit = ensure_a1_blueprint(
+            run_id, worker, epoch, state, result, teaching,
+            context=context, provider_factory=provider_factory,
+            entries=blueprint_entries, planning_skill=planning_skill,
+        )
+        audit["blueprint_contract"] = result.get("blueprint_contract_audit")
+        if blueprint_correction_audit:
+            audit["blueprint_contract_correction"] = blueprint_correction_audit
         blueprint_artifact = bind_a1_artifact(
             result,
             teaching_content=teaching["content"],

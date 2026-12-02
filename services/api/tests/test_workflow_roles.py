@@ -161,7 +161,8 @@ def test_saved_model_routes_have_explicit_capacities():
     }
     for model, output_tokens in expected.items():
         capacity = get_capacity(gateway, model)
-        assert capacity["context_tokens"] == 1000000
+        expected_context = 1048576 if model in {"DeepSeek-V4.1-Flash-HS", "deepseek-flash"} else 1000000
+        assert capacity["context_tokens"] == expected_context
         assert capacity["max_output_tokens"] == output_tokens
         if model != "glm-5.3-flash":
             assert "not an upstream capacity certification" in capacity["source_uri_or_config"]
