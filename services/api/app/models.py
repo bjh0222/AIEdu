@@ -308,7 +308,7 @@ class GoalMaterial(Base, TimestampMixin):
     """学习目标下用户上传的参考资料 / 例题来源。
 
     文件本体落在 MATERIALS_DIR/{goal_id}/{id}{ext}，这里只存元数据与正文摘录，
-    摘录供「价值诊断 / 学习计划 / 教程生成」的 prompt 注入使用。
+    完整文字层仅供 A 规划消费；B 及后续模型只读取 A 产出的自包含计划。
     """
 
     __tablename__ = "goal_materials"
@@ -324,6 +324,7 @@ class GoalMaterial(Base, TimestampMixin):
     status = Column(String(20), default="ready")  # ready / failed
     error_message = Column(Text, default="")
     # ok / empty / unsupported / failed / truncated（truncated = 原文超过入库上限被截断）
+    # 新任务的 manifest 使用 full_text_planning_only.v1，不生成内容切块。
     extract_status = Column(String(20), default="pending")
     text_excerpt = Column(Text, default="")
     # 实际入库 / 实际注入的字数（可能被 MAX_EXCERPT_CHARS 截断）

@@ -50,16 +50,40 @@ def quality_refs(state):
     return rows
 
 
-def proposal(state):
+def proposal(state, *, material_sources=None):
     units = state["plan"]["units"] or [{"title": state["context"]["raw_input"].strip()[:40] or "合成学习单元",
                                         "artifact_role": "tutorial"}]
-    return {"conflicts": [], "teaching_arrangement": {"goals": ["保留原需求"],
+    arrangement = {"goals": ["保留原需求"],
         "learner_prerequisites": [], "scope": "focused", "quality_targets": ["有内容证据"],
         "quality_target_refs": quality_refs(state),
         "unresolved_conflicts": [], "generation_prompt": "Use contrasts before transfer, preserving user choices.",
         "units": [{"title": unit["title"], "artifact_role": unit.get("artifact_role") or "tutorial",
             "concepts": ["本学科概念"], "question_types": [], "difficulty_basis": {},
-            "quantity": None, "material_mapping": [], "acceptance_criteria": ["对应原任务"]} for unit in units]}}
+            "quantity": None, "material_mapping": [], "acceptance_criteria": ["对应原任务"],
+            "generation_requirements": ["执行用户明确要求和自包含计划"]} for unit in units]}
+    result = {"conflicts": [], "teaching_arrangement": arrangement}
+    if material_sources:
+        titles = [unit["title"] for unit in arrangement["units"]]
+        arrangement["execution_contract"] = {
+            "must_follow": ["执行从完整参考资料中解析出的自包含要求"],
+            "must_not": ["不得声称B看过参考资料"],
+            "completion_checks": ["题型、数量、难度与内容要求可由计划字段直接核对"],
+        }
+        result["material_analysis"] = {
+            "method_version": "A-material-analysis.v1",
+            "decisions": [{
+                "source_id": source_id,
+                "detected_role": "synthetic task reference",
+                "applicability": "supporting",
+                "assessment": "完整读取并转为自包含任务要求。",
+                "utilized_value": ["保留完整输入文本"],
+                "applied_to_units": titles,
+                "limitations": [],
+            } for source_id in material_sources],
+            "cross_material_findings": [],
+            "unresolved": [],
+        }
+    return result
 
 
 def test_resolve_task_keeps_explicit_fields_and_consumes_only_unresolved_model_candidates():
@@ -141,6 +165,8 @@ def test_A_unresolved_domain_does_not_inject_default_assets_and_refreezes_once(c
         assert data["provisional"]["authoritative"] is False
         assert data["provisional"]["source"] == "request_default_or_local_candidate"
         assert data["provisional"]["fields"]["domain_key"] == "general"
+        assert data["bound_assets"]["subject_understanding"] is None
+        assert data["bound_assets"]["evaluation_frameworks"] is None
         assert not any(
             str(entry.get("source_id", "")).startswith(("subject-understanding:", "evaluation-framework:"))
             for entry in kw["entries"]
@@ -170,6 +196,65 @@ def test_A_unresolved_domain_does_not_inject_default_assets_and_refreezes_once(c
     )
     assert state["plan"]["quality_target_rebinding"][-1]["source_domains"] == ["general"]
     assert state["plan"]["quality_target_rebinding"][-1]["target_domains"] == ["math_logic"]
+
+
+def test_research_A_uses_separate_blueprint_stage_and_persists_bound_plan(client, monkeypatch):
+    from app.v2 import inference, worker
+    from app.v2.runtime import dump, job, load, write
+
+    rid, epoch = queued(client, monkeypatch, research=True, domain_key="general")
+    state0 = state_of(rid)
+    unit_title = proposal(state0)["teaching_arrangement"]["units"][0]["title"]
+    with write() as db:
+        obj = job(db, rid)
+        state = load(obj.state_json)
+        state["research_strategy"] = {
+            "content": {"necessity": "not_needed", "user_requirements": [],
+                        "research_directions": [], "autonomous_additions": [],
+                        "search_strategy": {"queries": []}},
+            "hash": "r" * 64,
+        }
+        state["research_result"] = {"sources": [], "source_claims": []}
+        obj.state_json = dump(state)
+
+    blueprint = {
+        "method_version": "A1-blueprint.v1",
+        "task_understanding": {"task_type": "tutorial", "audience": "adult learner",
+                               "goals": ["preserve request"], "constraints": []},
+        "research_summary": {"key_findings": [], "evidence_ids": [], "unresolved_questions": []},
+        "structure": {"units": [{"blueprint_unit_id": "bu1", "title": unit_title,
+                                 "purpose": "Preserve the frozen teaching plan",
+                                 "required_content": ["preserve request"],
+                                 "depends_on_titles": [], "knowledge_relations": []}]},
+        "design": {"difficulty_strategy": ["task appropriate"],
+                   "teaching_or_assessment_strategy": ["explain"],
+                   "required_methods": ["preserve request"], "avoid": ["invent content"]},
+        "acceptance": {"hard_requirements": ["preserve request"], "quality_requirements": [],
+                       "verification_methods": ["inspect plan"]},
+        "flexibility": {"b_may_decide": ["examples"], "must_return_to_a_if_changed": ["scope"]},
+        "decisions": [{"decision_id": "d1", "statement": "Preserve the request",
+                       "requirement": "must_follow", "blueprint_unit_ids": ["bu1"],
+                       "evidence_ids": [], "acceptance_method": "Inspect the final plan"}],
+    }
+    seen = []
+    def invoke(*args, **kw):
+        seen.append(kw["stage"])
+        if kw["stage"] == "understanding":
+            assert "顶层且只允许以下两个字段" not in kw["system"]
+            assert kw["data"]["bound_assets"]["quality_profiles"]
+            return proposal(state0), {"call_id": "A-stage"}
+        if kw["stage"] == "blueprint_planning":
+            assert kw["data"]["bound_assets"]["quality_profiles"]
+            return {"blueprint": blueprint, "evidence_records": []}, {"call_id": "B-stage"}
+        pytest.fail(f"unexpected stage {kw['stage']}")
+    monkeypatch.setattr(inference, "invoke", invoke)
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+
+    final = state_of(rid)
+    assert seen == ["understanding", "blueprint_planning"]
+    assert not final["intent_pending"]
+    assert final["plan"]["blueprint"]["content"]["structure"]["units"][0]["title"] == unit_title
+    assert final["intent_call"]["blueprint_contract"]["new_provider_dispatch"] is True
 
 
 @pytest.mark.parametrize("mode,value,research,network_expected,planning_expected", [
@@ -330,17 +415,26 @@ def test_A_preserves_all_selected_source_bytes_across_tool_turns(client, monkeyp
     seen = []
     def invoke(*args, **kw):
         seen.append(deepcopy(kw))
-        assert kw["data"]["selected_materials"] == [{"source_id": source_id, "source_hash": source_hash,
-            "chunks": chunks, "text": text}]
+        selected = kw["data"]["selected_materials"]
+        assert len(selected) == 1 and selected[0]["text"] == text
+        assert selected[0]["source_id"] == source_id and selected[0]["source_hash"] == source_hash
+        assert "chunks" not in selected[0]
+        assert selected[0]["injection_policy"] == "full_text_planning_only.v1"
         if len(seen) == 1:
             return {"tool_requests": [{"name": "search_sources", "query": "public source pedagogy"}]}, {"call_id": "A1"}
-        return proposal(state_of(rid)), {"call_id": "A2"}
+        return proposal(state_of(rid), material_sources=[source_id]), {"call_id": "A2"}
     monkeypatch.setattr(inference, "invoke", invoke)
     monkeypatch.setattr(g, "invoke", invoke)
     monkeypatch.setattr(g, "_source_tool", lambda *a: {"status": "failed", "reason": "PUBLIC_SOURCE_HTTP_UNAVAILABLE"})
     worker.resolve_run_intent(rid, "A-source-fixture", epoch)
     state = state_of(rid)
     assert len(seen) == 2 and state["context"]["material_ids"] == [source_id]
+    assert "A_MATERIAL" not in state["plan"]
+    assert state["plan"]["material_injection"]["policy"] == "full_text_planning_only.v1"
+    assert state["plan"]["material_injection"]["consumers"] == ["A"]
+    assert state["plan"]["material_injection"]["b_material_text_injected"] is False
+    assert state["plan"]["material_analysis"]["decisions"][0]["source_id"] == source_id
+    assert state["plan"]["teaching_arrangement"]["content"]["execution_contract"]["must_follow"]
     assert state["plan"]["planning_network_research"]["receipts"][0]["result"]["status"] == "failed"
     assert BlobStore().get(source_hash) == text.encode()
 

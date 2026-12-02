@@ -297,6 +297,30 @@ python -m venv "$env:LOCALAPPDATA\AI Edu 2.0\venv"
 
 后端默认监听 `http://127.0.0.1:8010`。该脚本默认禁止真实付费模型调用；需要真实生成时，必须显式使用 `-AllowPaid` 并配置私有模型角色。
 
+#### PDF 转换依赖
+
+带文字层的 PDF 会在后端转换为 Markdown 后再入库。这个能力依赖固定版本：
+
+- `pymupdf==2.1`：PDF 解析与渲染引擎（PyMuPDF）。
+- `pymupdf4llm==2.1`：基于 PyMuPDF 的 Markdown 转换器，保留标题、表格、图片等结构；它会安装 `pymupdf-layout==2.1` 及数值/布局运行时。
+
+两者已经写在后端 `requirements.txt` 与 `requirements-offline.lock.txt`，标准安装命令会一并安装。如果只需要补装 PDF 能力，可对**实际运行后端使用的私有 venv**执行：
+
+```powershell
+& "$env:LOCALAPPDATA\AI Edu 2.0\venv\Scripts\python.exe" -m pip install `
+  --proxy http://127.0.0.1:7890 `
+  pymupdf==2.1 pymupdf4llm==2.1
+```
+
+`--proxy` 只适用于需要通过本机 HTTP 代理联网的环境；直连可用时删掉该参数，代理地址应按实际环境替换。安装后可用以下命令核对：
+
+```powershell
+& "$env:LOCALAPPDATA\AI Edu 2.0\venv\Scripts\python.exe" -c `
+  "import pymupdf4llm; print('PDF conversion ready')"
+```
+
+若缺少这两个包，应用不会崩溃，但 PDF 会降级为按页纯文本拼接：标题层级、表格结构与内嵌图片可能丢失。DOCX/PPTX 转换不走这条降级路径。PyMuPDF 与 pymupdf4llm 采用 AGPL-3.0 或 Artifex 商业双许可；本项目按 AGPL-3.0-only 分发。
+
 ### 2. 启动前端
 
 另开一个终端：
@@ -373,6 +397,8 @@ http://127.0.0.1:3001
 - 真实模型调用受并发、预算、lease、取消、unknown 隔离和防退化护栏约束。
 - 测试使用隔离数据库与隔离材料目录，不应指向个人主库。
 - 资源管理采用归档、回收站和永久清除分层操作；有历史引用时永久清除会被拒绝。
+- 大表的 `migration_delta_log` 默认使用 `AIEDU_DELTA_MODE=summary`，只记录变更列和字节数；小型表继续保留 v1 全量行。修改环境变量后必须重启后端才会重建触发器。
+- 设置页提供存储占用、用户数据/运行记录分区和 14 天默认保留策略。清理不会自动运行；真正删除主库审计行必须停服并通过离线 CLI 完成保护表备份、delta 元数据归档和 `VACUUM INTO` 校验。默认备份不复制待删除的整张 delta 大表，并默认只保留 1 份 `delta-prune` 备份，避免为清理再额外占用几十 GB。
 - 材料、导出、日志、数据库和模型配置不应提交到 Git。
 
 ## 质量与能力边界
@@ -429,6 +455,7 @@ python scripts/generate_v2_contracts.py --check
 进一步阅读：
 
 - [后端运行、API 与能力边界](services/api/README-v2.md)
+- [存储与数据维护](docs/storage.md)
 - [技术决策记录](docs/decisions.md)
 - [自动生成的架构地图](docs/ARCHITECTURE.generated.md)
 - [生成合同 Schema](docs/contracts/generation.v1.schema.json)

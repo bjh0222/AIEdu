@@ -68,7 +68,10 @@ def test_final_export_merges_units_without_chapter_files(client):
     assert manifest["quality_gate"]["certificate_required_for_unwaived_claims"] is True
     assert manifest["quality_gate"]["method"] == "delivery-decision.v1"
     assert [(f["file_id"], f["name"]) for f in manifest["files"]] == [("main", "main.md"), ("bundle", "bundle.zip")]
-    body_bytes = client.get(f"/api/v2/export-sets/{manifest['bundle_id']}/files/main").content
+    assert [(f["file_id"], f["download_name"]) for f in manifest["files"]] == [("main", "演示.md"), ("bundle", "演示.zip")]
+    main_response = client.get(f"/api/v2/export-sets/{manifest['bundle_id']}/files/main")
+    assert main_response.headers["content-disposition"] == "attachment; filename=\"export.md\"; filename*=UTF-8''%E6%BC%94%E7%A4%BA.md"
+    body_bytes = main_response.content
     body = body_bytes.decode("utf-8")
     assert first in body and second in body
     assert "交付状态：最终交付" in body and "质量：pass / passed" in body
@@ -145,6 +148,9 @@ def test_draft_export_uses_draft_filenames_with_compatible_file_ids(client):
     assert manifest["quality_gate"]["passed"] is False
     assert [(f["file_id"], f["name"]) for f in manifest["files"]] == [
         ("main", "draft-main.md"), ("answers", "draft-answers.md"), ("bundle", "draft-bundle.zip"),
+    ]
+    assert [(f["file_id"], f["download_name"]) for f in manifest["files"]] == [
+        ("main", "演示.md"), ("answers", "演示-参考答案.md"), ("bundle", "演示.zip"),
     ]
     body = client.get(f"/api/v2/export-sets/{manifest['bundle_id']}/files/main").text
     assert "交付状态：草稿" in body and "第1章正文。" in body

@@ -46,6 +46,10 @@ function sourceFormat(file: File | null): string {
   return (match?.[1] ?? "").toLowerCase();
 }
 
+function taskNameFromFile(file: File): string {
+  return file.name.replace(/\.[^.]+$/, "").trim() || "外部任务";
+}
+
 export default function ImportExternal() {
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -129,6 +133,7 @@ export default function ImportExternal() {
             onChange={(e) => pick(e.target.files)} />
           <p className="hint">选择 1 个 .md/.markdown/.docx/.pptx/.pdf 主文档，可同时选择同目录图片附件。旧版 .doc/.ppt 请先另存为 .docx/.pptx。</p>
           {mainFile && <p className="hint">主文件：{mainFile.name}（{SOURCE_LABEL[format] ?? format}）· {attachments.length} 个图片附件</p>}
+          {mainFile && <p className="hint" role="note">任务名：{taskNameFromFile(mainFile)}（取自主文件名，不含扩展名）</p>}
         </div>
 
         <div className="field">
@@ -165,7 +170,7 @@ export default function ImportExternal() {
         <section className="panel panel-pad" style={{ marginTop: 16 }} aria-labelledby="import-result">
           <h2 className="sub" id="import-result">导入结果</h2>
           <dl className="kv" style={{ gridTemplateColumns: "auto 1fr" }}>
-            <dt>标题</dt><dd>{result.title}</dd>
+            <dt>任务名</dt><dd>{result.title}</dd>
             <dt>来源格式</dt><dd>{SOURCE_LABEL[resultFormat] ?? resultFormat ?? "Markdown"}</dd>
             <dt>结构</dt><dd>{MODE_LABEL[result.parser.parser_mode] ?? result.parser.parser_mode}</dd>
             <dt>章节数</dt><dd>{result.unit_count}</dd>

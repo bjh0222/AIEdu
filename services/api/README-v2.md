@@ -48,7 +48,7 @@ GPT推理输出预留按[官方Chat参数](https://developers.openai.com/api/ref
 5. pause 用当前 state_revision；resume 用 checkpoint_hash 和 revision。unknown 不自动重发；显式新尝试须确认可能重复计费。总调用/token/金额/时间为 null，不取消单次资源限制。
 6. 按固定 version 创建 export-set，再按 manifest 下载。下载不触发生成；Markdown/ZIP 字节和 hash 固定，WikiLink 转相对文件或文字，主动 HTML/不安全链接降级。
 
-材料流程：创建 task → 以原始字节 POST /tasks/{id}/materials（X-Filename、X-Expected-Revision）→ PATCH input 选择返回的 source_id → 确认/启动。上传对象不会自动代表用户选择。支持 UTF-8 txt/md/csv、带文字层 PDF、纯文本 DOCX、EPUB；扫描/OCR、旧 DOC/PPT、非文本对象明确拒绝，不以空文本冒充完整。解析需工作区外 resource-policy.json；本机实测包络和错误/取消/背压结果见交接证据，不承诺无限容量。
+材料流程：创建 task → 以原始字节 POST /tasks/{id}/materials（X-Filename、X-Expected-Revision）→ PATCH input 选择返回的 source_id → 确认/启动。上传对象不会自动代表用户选择。支持 UTF-8 txt/md/csv、带文字层 PDF、纯文本 DOCX、EPUB；扫描/OCR、旧 DOC/PPT、非文本对象明确拒绝，不以空文本冒充完整。解析需工作区外 resource-policy.json；本机实测包络和错误/取消/背压结果见交接证据，不承诺无限容量。新任务冻结 `full_text_planning_only.v1`：提取后不做内容切块，完整文字层只注入 A；A 逐源判断材料作用并把题型、数量、内容、答案标准、难度/认知负荷和验收条件写成自包含执行合同，B/修复/优化/后续质量调用不接收素材正文、素材 ID 或 A 的素材审计。历史任务保留其冻结的旧注入策略。
 
 2026-11-17 整合入口：真实生成默认启用 `execution_policy.structured_arrangement=true`、`task_adaptive_format=true` 和 `quality_loop=true`，策略 `aiedu.repair.v2` 默认每问题6次、8轮、调用总数不限（`root_call_budget:null`）；取消、unknown隔离、lease、单次容量、无进展和防退化仍生效。既有80次等有限授权不静默清零，须在原root使用带CAS、幂等回执和确认的`budget_amendment`；无产物版本的失败/暂停/中断root绑定`checkpoint_hash`，已有版本仍绑定version/content/quality hash。研究、A理解、B生成/联网续写、C复核和优化共用祖先账本，不新建完整任务绕限。上传分支完整保留原始需求、scope和执行策略。材料研究另有明确可见开关，只发公共主题查询，不外发私有原文；金额未知不等于免费。
 

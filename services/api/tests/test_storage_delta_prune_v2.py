@@ -438,7 +438,7 @@ def test_execute_holds_write_lock_through_source_snapshot(monkeypatch):
     path = _scratch_path("lock")
     backup = path.with_name(path.name + ".backup.db")
     archive = path.with_name(path.name + ".archive.csv.gz")
-    real_copy = prune._copy_database
+    real_copy = prune._copy_protected_database
     attempts = {"count": 0}
     try:
         _create_prune_fixture(path)
@@ -452,7 +452,7 @@ def test_execute_holds_write_lock_through_source_snapshot(monkeypatch):
                         writer.execute("INSERT INTO tutorials VALUES('blocked','blocked')")
             return real_copy(source, target)
 
-        monkeypatch.setattr(prune, "_copy_database", checked_copy)
+        monkeypatch.setattr(prune, "_copy_protected_database", checked_copy)
         receipt = prune.execute_prune(
             path,
             backup=backup,
@@ -462,6 +462,10 @@ def test_execute_holds_write_lock_through_source_snapshot(monkeypatch):
         )
         assert attempts["count"] == 1
         assert receipt["deleted_rows"] == 1
+        assert receipt["backup"]["mode"] == "protected"
+        with closing(sqlite3.connect(backup)) as db:
+            assert db.execute("SELECT COUNT(*) FROM tutorials WHERE id='tutorial-1'").fetchone()[0] == 1
+            assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='migration_delta_log'").fetchone()[0] == 0
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT COUNT(*) FROM tutorials WHERE id='blocked'").fetchone()[0] == 0
     finally:
@@ -617,6 +621,8 @@ def test_manual_prune_execute_only_deletes_old_delta_rows_and_verifies_backup(mo
         )
         assert receipt["deleted_rows"] == 5
         assert receipt["backup"]["integrity_check"] == "ok"
+        assert receipt["backup"]["mode"] == "protected"
+        assert receipt["backup"]["excluded_tables"] == ["migration_delta_log"]
         assert receipt["backup"]["restore_copy_counts_match"] is True
         assert receipt["protected_table_counts_unchanged"] is True
         assert receipt["automatic_cleanup"] is False
@@ -861,3 +867,202 @@ def test_summary_trigger_benchmark_avoids_megabyte_row_payloads():
     finally:
         for path in paths:
             _cleanup(path)
+
+def test_quarantined_unknown_is_not_an_activity_blocker(monkeypatch):
+    prune = _load_prune_module()
+    monkeypatch.setattr(prune, "HARD_KEEP_ROWS", 0)
+    path = _scratch_path("quarantined_unknown")
+    try:
+        _create_prune_fixture(path)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "INSERT INTO generation_call_dispatches(call_id,status,outcome) VALUES(?,?,?)",
+                ("historical-call", "quarantined", "unknown"),
+            )
+        report = prune.report_database(path, keep_days=14)
+        assert report["blockers"] == []
+        assert report["plan"]["total_rows"] == 0
+    finally:
+        _cleanup(path)
+
+
+def test_legacy_untimestamped_rows_are_included_by_default(monkeypatch):
+    prune = _load_prune_module()
+    monkeypatch.setattr(prune, "HARD_KEEP_ROWS", 0)
+    path = _scratch_path("legacy_untimestamped")
+    try:
+        _create_prune_fixture(path)
+        _insert_delta(path, 2, created_at=None)
+        included = prune.report_database(path, keep_days=14)
+        excluded = prune.report_database(path, keep_days=14, include_untimestamped=False)
+        assert included["plan"]["eligible_rows"] == 2
+        assert included["plan"]["policy_warning"] == "LEGACY_UNTIMESTAMPED_ROWS_INCLUDED_UNDER_HARD_KEEP"
+        assert excluded["plan"]["eligible_rows"] == 0
+    finally:
+        _cleanup(path)
+
+
+def test_missing_timestamp_column_is_an_explicit_schema_error():
+    prune = _load_prune_module()
+    path = _scratch_path("missing_timestamp")
+    try:
+        _create_prune_fixture(path)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("ALTER TABLE migration_delta_log DROP COLUMN created_at")
+        with pytest.raises(prune.PruneError, match="SCHEMA_MISSING: migration_delta_log.created_at"):
+            prune.report_database(path, keep_days=14)
+    finally:
+        _cleanup(path)
+
+def test_stale_schema_owned_trigger_is_replaced_on_startup(client):
+    from app.db import engine
+    from app.v2.storage import install_delta_triggers, verify_delta_triggers
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql('DROP TRIGGER IF EXISTS "aiedu_delta_learning_goals_update"')
+        connection.exec_driver_sql(
+            'CREATE TRIGGER "aiedu_delta_learning_goals_update" '
+            'AFTER UPDATE ON "learning_goals" BEGIN SELECT 1; END'
+        )
+        install_delta_triggers(connection, mode="summary")
+        verify_delta_triggers(connection, mode="summary")
+        sql = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='aiedu_delta_learning_goals_update'"
+        ).scalar()
+    assert "aiedu.delta.v2" in sql
+    assert "json_object(" not in sql
+
+
+def test_payload_state_guard_rejects_null_on_migrated_database(client):
+    from sqlalchemy.exc import IntegrityError
+    from app.db import engine
+
+    with engine.begin() as connection:
+        with pytest.raises(IntegrityError, match="DELTA_PAYLOAD_STATE_REQUIRED"):
+            connection.exec_driver_sql(
+                "INSERT INTO migration_delta_log(event_id,entity_type,entity_id,operation,applied_key,payload_state) "
+                "VALUES('null-payload','test','test','insert','null-payload-key',NULL)"
+            )
+
+def test_new_database_payload_state_has_not_null_and_guard(client):
+    from app.db import engine
+
+    with engine.begin() as connection:
+        columns = {row[1]: row for row in connection.exec_driver_sql("PRAGMA table_info(migration_delta_log)")}
+        guards = connection.exec_driver_sql(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'aiedu_delta_payload_state_%'"
+        ).scalar()
+    assert columns["payload_state"][3] == 1
+    assert guards == 2
+
+
+def test_compaction_replace_failure_leaves_original_database_intact(monkeypatch):
+    prune = _load_prune_module()
+    path = _scratch_path("compact_atomic")
+    backup = path.with_name(path.name + ".backup.db")
+    try:
+        _create_prune_fixture(path)
+        _insert_delta(path, 2, created_at=_iso_days_ago(30))
+        with closing(sqlite3.connect(path)) as db, db:
+            expected = prune._table_counts(db)
+        monkeypatch.setattr(prune.os, "replace", lambda *_: (_ for _ in ()).throw(OSError("replace failed")))
+        with pytest.raises(OSError, match="replace failed"):
+            prune._compact_database(path, False, expected)
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert prune._table_counts(db) == expected
+        assert not list(path.parent.glob(f".{path.name}.compact-*"))
+    finally:
+        backup.unlink(missing_ok=True)
+        _cleanup(path)
+
+
+def test_cli_compaction_failure_is_not_success(monkeypatch, capsys):
+    prune = _load_prune_module()
+    monkeypatch.setattr(prune, "execute_prune", lambda *args, **kwargs: {
+        "deleted_rows": 1, "compaction": "failed", "compaction_error": "boom",
+    })
+    code = prune.main([
+        "--database", str(_scratch_path("cli_compact_failure")), "--execute",
+        "--offline-confirmed", "--backup", "backup", "--archive", "archive",
+        "--compact",
+    ])
+    assert code == 2
+    payload = json.loads(capsys.readouterr().err)
+    assert payload["ok"] is False
+    assert payload["error"] == "COMPACTION_NOT_COMPLETED"
+    assert payload["receipt"]["compaction"] == "failed"
+
+def test_full_backup_mode_keeps_delta_when_explicitly_requested(monkeypatch):
+    prune = _load_prune_module()
+    monkeypatch.setattr(prune, "HARD_KEEP_ROWS", 0)
+    path = _scratch_path("full_backup")
+    backup = path.with_name(path.name + ".backup.db")
+    archive = path.with_name(path.name + ".archive.csv.gz")
+    try:
+        _create_prune_fixture(path)
+        _insert_delta(path, 1, created_at=_iso_days_ago(30))
+        receipt = prune.execute_prune(
+            path,
+            backup=backup,
+            archive=archive,
+            keep_days=14,
+            offline_confirmed=True,
+            backup_mode="full",
+        )
+        assert receipt["backup"]["mode"] == "full"
+        with closing(sqlite3.connect(backup)) as db:
+            assert db.execute("SELECT COUNT(*) FROM migration_delta_log").fetchone()[0] == 1
+    finally:
+        _cleanup_prune_execution(path, backup, archive)
+
+def test_successful_prune_keeps_only_configured_delta_backups(monkeypatch):
+    prune = _load_prune_module()
+    monkeypatch.setattr(prune, "HARD_KEEP_ROWS", 0)
+    path = _scratch_path("backup_retention")
+    backup = path.with_name(path.name + ".backup.db")
+    archive = path.with_name(path.name + ".archive.csv.gz")
+    old = path.parent / f"delta-prune-old-{uuid4().hex}.db"
+    try:
+        _create_prune_fixture(path)
+        _insert_delta(path, 1, created_at=_iso_days_ago(30))
+        old.write_bytes(b"old backup sentinel")
+        receipt = prune.execute_prune(
+            path,
+            backup=backup,
+            archive=archive,
+            keep_days=14,
+            offline_confirmed=True,
+            keep_backups=1,
+        )
+        assert receipt["backup_retention"]["keep"] == 1
+        assert not old.exists()
+        assert backup.exists()
+    finally:
+        _cleanup_prune_execution(path, backup, archive)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            old.with_name(old.name + suffix).unlink(missing_ok=True)
+
+def test_scratch_prune_does_not_pollute_global_last_prune(monkeypatch):
+    prune = _load_prune_module()
+    monkeypatch.setattr(prune, "HARD_KEEP_ROWS", 0)
+    path = _scratch_path("retention_metadata_isolation")
+    backup = path.with_name(path.name + ".backup.db")
+    archive = path.with_name(path.name + ".archive.csv.gz")
+    calls = []
+    monkeypatch.setattr(prune, "record_last_prune", lambda receipt: calls.append(receipt))
+    try:
+        _create_prune_fixture(path)
+        _insert_delta(path, 1, created_at=_iso_days_ago(30))
+        receipt = prune.execute_prune(
+            path,
+            backup=backup,
+            archive=archive,
+            keep_days=14,
+            offline_confirmed=True,
+            keep_backups=None,
+        )
+        assert receipt["deleted_rows"] == 1
+        assert calls == []
+    finally:
+        _cleanup_prune_execution(path, backup, archive)

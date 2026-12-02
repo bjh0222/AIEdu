@@ -28,12 +28,23 @@ BACKEND_ROOT = REPO_ROOT / "services" / "api"
 sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.config import settings  # noqa: E402
+from app.v2.storage_policy import read_policy, record_last_prune  # noqa: E402
 
 HARD_KEEP_ROWS = 500
 HARD_KEEP_HOURS = 24
 REQUIRED_TABLES = ("migration_delta_log", "generation_jobs", "generation_call_dispatches")
+REQUIRED_COLUMNS = {
+    "migration_delta_log": {"txn_seq", "event_id", "entity_type", "entity_id", "operation",
+                             "before_json", "after_json", "schema_version", "applied_key",
+                             "changed_columns", "before_bytes", "after_bytes", "payload_state", "created_at"},
+    "generation_jobs": {"id", "status", "lease_until"},
+    "generation_call_dispatches": {"call_id", "status", "outcome"},
+}
 ACTIVE_JOB_STATUSES = ("queued", "running")
 ACTIVE_CALL_STATUSES = ("sent", "authorized", "unknown")
+PROTECTED_BACKUP_EXCLUDED = ("migration_delta_log",)
+BACKUP_MODES = ("protected", "full")
+DELTA_BACKUP_PREFIX = "delta-prune-"
 ARCHIVE_COLUMNS = (
     "txn_seq", "event_id", "entity_type", "entity_id", "operation",
     "before_bytes", "after_bytes", "changed_columns",
@@ -70,9 +81,15 @@ def _table_names(connection: sqlite3.Connection) -> set[str]:
 
 
 def _require_schema(connection: sqlite3.Connection) -> None:
-    missing = sorted(set(REQUIRED_TABLES) - _table_names(connection))
+    names = _table_names(connection)
+    missing = sorted(set(REQUIRED_TABLES) - names)
     if missing:
         raise PruneError("SCHEMA_MISSING: " + ", ".join(missing))
+    for table, required in REQUIRED_COLUMNS.items():
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({_quote(table)})")}
+        absent = sorted(required - columns)
+        if absent:
+            raise PruneError("SCHEMA_MISSING: " + ", ".join(f"{table}.{column}" for column in absent))
 
 
 def _table_counts(connection: sqlite3.Connection) -> dict[str, int]:
@@ -103,9 +120,12 @@ def _activity_blockers(connection: sqlite3.Connection, now: float) -> list[str]:
     ).fetchone()[0]
     if leases:
         blockers.append(f"ACTIVE_LEASES={leases}")
+    # `quarantined` is an explicitly isolated historical outcome. It does
+    # not occupy execution or make the primary database unsafe to prune.
     calls = connection.execute(
         "SELECT COUNT(*) FROM generation_call_dispatches "
-        f"WHERE status IN ({','.join('?' for _ in ACTIVE_CALL_STATUSES)}) OR outcome='unknown'",
+        f"WHERE status IN ({','.join('?' for _ in ACTIVE_CALL_STATUSES)}) "
+        "OR (outcome='unknown' AND status!='quarantined')",
         ACTIVE_CALL_STATUSES,
     ).fetchone()[0]
     if calls:
@@ -161,56 +181,78 @@ def _row_payload_bytes_sql() -> str:
     return "(COALESCE(length(CAST(before_json AS BLOB)),0)+COALESCE(length(CAST(after_json AS BLOB)),0))"
 
 
-def _plan(connection: sqlite3.Connection, keep_days: int, include_untimestamped: bool,
+def _timestamp_text(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _plan(connection: sqlite3.Connection, keep_days: int, include_untimestamped: bool = True,
           now: datetime | None = None) -> dict:
     if type(keep_days) is not int or keep_days < 1:
         raise PruneError("KEEP_DAYS_INVALID")
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=keep_days)
     recent_cutoff = now - timedelta(hours=HARD_KEEP_HOURS)
+    cutoff_text, recent_text = _timestamp_text(cutoff), _timestamp_text(recent_cutoff)
     max_seq = int(connection.execute("SELECT COALESCE(MAX(txn_seq),0) FROM migration_delta_log").fetchone()[0])
     max_keep_seq = max_seq - HARD_KEEP_ROWS
     clauses = ["txn_seq <= ?"]
     params: list[object] = [max_keep_seq]
     if include_untimestamped:
-        clauses.append("(created_at IS NULL OR (created_at < ? AND created_at < ?))")
-        params.extend([cutoff.isoformat(), recent_cutoff.isoformat()])
+        clauses.append("(created_at IS NULL OR created_at < ?)")
+        params.append(cutoff_text)
     else:
-        clauses.append("created_at IS NOT NULL AND created_at < ? AND created_at < ?")
-        params.extend([cutoff.isoformat(), recent_cutoff.isoformat()])
+        clauses.append("created_at IS NOT NULL AND created_at < ?")
+        params.append(cutoff_text)
     where = " AND ".join(clauses)
-    eligible = connection.execute(
-        f"SELECT COUNT(*), COALESCE(SUM({_row_payload_bytes_sql()}),0) FROM migration_delta_log WHERE {where}",
-        params,
-    ).fetchone()
-    total = connection.execute(
-        f"SELECT COUNT(*), COALESCE(SUM({_row_payload_bytes_sql()}),0) FROM migration_delta_log"
-    ).fetchone()
-    legacy = connection.execute(
-        f"SELECT COUNT(*), COALESCE(SUM({_row_payload_bytes_sql()}),0) "
-        "FROM migration_delta_log WHERE created_at IS NULL"
-    ).fetchone()
-    recent = connection.execute(
-        f"SELECT COUNT(*), COALESCE(SUM({_row_payload_bytes_sql()}),0) "
-        "FROM migration_delta_log WHERE created_at IS NULL OR created_at >= ?",
-        (recent_cutoff.isoformat(),),
-    ).fetchone()
+    eligible_rows = int(connection.execute(
+        f"SELECT COUNT(*) FROM migration_delta_log WHERE {where}", params
+    ).fetchone()[0])
+    total_rows = int(connection.execute("SELECT COUNT(*) FROM migration_delta_log").fetchone()[0])
+    legacy_rows = int(connection.execute(
+        "SELECT COUNT(*) FROM migration_delta_log WHERE created_at IS NULL"
+    ).fetchone()[0])
+    recent_rows = int(connection.execute(
+        "SELECT COUNT(*) FROM migration_delta_log WHERE created_at IS NULL OR created_at >= ?",
+        (recent_text,),
+    ).fetchone()[0])
+
+    def estimate_bytes(row_count: int, clause: str = "", values: tuple[object, ...] = ()) -> int:
+        if row_count <= 0:
+            return 0
+        where_sql = f" WHERE {clause}" if clause else ""
+        sample = connection.execute(
+            "SELECT COALESCE(AVG(payload_bytes),0),COUNT(*) FROM ("
+            f"SELECT {_row_payload_bytes_sql()} AS payload_bytes "
+            f"FROM migration_delta_log{where_sql} ORDER BY txn_seq DESC LIMIT 64"
+            ")",
+            values,
+        ).fetchone()
+        average, sampled = sample
+        return int(round(float(average or 0) * row_count)) if sampled else 0
     return {
         "keep_days": keep_days,
-        "cutoff": cutoff.isoformat(),
+        "cutoff": cutoff_text,
         "hard_keep_rows": HARD_KEEP_ROWS,
         "hard_keep_hours": HARD_KEEP_HOURS,
         "max_txn_seq": max_seq,
         "max_keep_txn_seq": max_keep_seq,
         "include_untimestamped": include_untimestamped,
-        "eligible_rows": int(eligible[0]),
-        "eligible_payload_bytes": int(eligible[1] or 0),
-        "total_rows": int(total[0]),
-        "total_payload_bytes": int(total[1] or 0),
-        "legacy_untimestamped_rows": int(legacy[0]),
-        "legacy_untimestamped_bytes": int(legacy[1] or 0),
-        "recent_or_unknown_age_rows": int(recent[0]),
-        "recent_or_unknown_age_bytes": int(recent[1] or 0),
+        "eligible_rows": eligible_rows,
+        "eligible_payload_bytes": estimate_bytes(eligible_rows, where, tuple(params)),
+        "total_rows": total_rows,
+        "total_payload_bytes": estimate_bytes(total_rows),
+        "legacy_untimestamped_rows": legacy_rows,
+        "legacy_untimestamped_bytes": estimate_bytes(legacy_rows, "created_at IS NULL"),
+        "recent_or_unknown_age_rows": recent_rows,
+        "recent_or_unknown_age_bytes": estimate_bytes(
+            recent_rows, "created_at IS NULL OR created_at >= ?", (recent_text,)
+        ),
+        "payload_bytes_estimated": True,
+        "payload_estimation_sample_rows": 64,
+        "policy_warning": (
+            "LEGACY_UNTIMESTAMPED_ROWS_INCLUDED_UNDER_HARD_KEEP"
+            if include_untimestamped and legacy_rows else None
+        ),
         "where": where,
         "where_params": params,
     }
@@ -332,6 +374,126 @@ def _copy_database(source: Path, target: Path) -> None:
             path.unlink(missing_ok=True)
 
 
+def _protected_expected_counts(counts: dict[str, int]) -> dict[str, int]:
+    return {name: value for name, value in counts.items() if name not in PROTECTED_BACKUP_EXCLUDED}
+
+
+def _protected_payload_bytes(connection: sqlite3.Connection) -> int:
+    """Estimate non-delta data bytes without scanning the multi-GB delta table."""
+    total = 0
+    for name in sorted(_table_names(connection)):
+        if name in PROTECTED_BACKUP_EXCLUDED:
+            continue
+        columns = [
+            row[1] for row in connection.execute(f"PRAGMA table_info({_quote(name)})")
+        ]
+        if not columns:
+            continue
+        expression = "+".join(
+            f"COALESCE(length(CAST({_quote(column)} AS BLOB)),0)" for column in columns
+        )
+        total += int(
+            connection.execute(
+                f"SELECT COALESCE(SUM({expression}),0) FROM {_quote(name)}"
+            ).fetchone()[0]
+        )
+    return total
+
+
+def _copy_protected_database(source: Path, target: Path) -> None:
+    """Create a small consistent backup of user/protected tables.
+
+    `migration_delta_log` is deliberately excluded: its metadata is archived
+    separately, and startup recreates the table and schema-owned triggers if a
+    backup ever has to be restored. Copying the 46 GB payload again would defeat
+    the purpose of pruning it.
+    """
+    if _has_reparse_component(source) or _has_reparse_component(target):
+        raise PruneError("UNSAFE_DATABASE_COPY")
+    source, target = source.resolve(), target.resolve()
+    if (source == target or not source.is_file() or target.exists()
+            or not target.parent.is_dir()
+            or any(path.exists() for path in _database_sidecars(target) - {target})):
+        raise PruneError("UNSAFE_DATABASE_COPY")
+    pending = target.with_name(f".{target.name}.pending-{uuid4().hex}")
+    try:
+        with closing(_connect(pending)) as destination:
+            destination.execute("PRAGMA journal_mode=DELETE")
+            destination.execute("PRAGMA foreign_keys=OFF")
+            destination.execute("ATTACH DATABASE ? AS src", (source.as_uri() + "?mode=ro",))
+            destination.execute("BEGIN")
+            tables = destination.execute(
+                "SELECT name,sql FROM src.sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                "AND name NOT IN (" + ",".join("?" for _ in PROTECTED_BACKUP_EXCLUDED) + ") "
+                "ORDER BY name",
+                PROTECTED_BACKUP_EXCLUDED,
+            ).fetchall()
+            if not tables:
+                raise PruneError("PROTECTED_BACKUP_EMPTY")
+            for name, ddl in tables:
+                if not ddl or ddl.lstrip().upper().startswith("CREATE VIRTUAL TABLE"):
+                    raise PruneError(f"PROTECTED_BACKUP_UNSUPPORTED_TABLE: {name}")
+                destination.execute(ddl)
+            for name, _ in tables:
+                columns = [
+                    row[1]
+                    for row in destination.execute(
+                        f"PRAGMA src.table_xinfo({_quote(name)})"
+                    ).fetchall()
+                    if row[6] == 0
+                ]
+                if not columns:
+                    continue
+                column_sql = ",".join(_quote(column) for column in columns)
+                destination.execute(
+                    f"INSERT INTO {_quote(name)} ({column_sql}) "
+                    f"SELECT {column_sql} FROM src.{_quote(name)}"
+                )
+            indexes = destination.execute(
+                "SELECT sql FROM src.sqlite_master "
+                "WHERE type='index' AND sql IS NOT NULL "
+                "AND tbl_name NOT IN (" + ",".join("?" for _ in PROTECTED_BACKUP_EXCLUDED) + ") "
+                "ORDER BY name",
+                PROTECTED_BACKUP_EXCLUDED,
+            ).fetchall()
+            for (ddl,) in indexes:
+                destination.execute(ddl)
+            user_version = int(destination.execute("PRAGMA src.user_version").fetchone()[0])
+            destination.execute(f"PRAGMA main.user_version={user_version}")
+            destination.commit()
+            destination.execute("DETACH DATABASE src")
+            integrity = str(destination.execute("PRAGMA main.integrity_check").fetchone()[0])
+            if integrity != "ok":
+                raise PruneError("PROTECTED_BACKUP_INTEGRITY_FAILED")
+        if target.exists() or any(path.exists() for path in _database_sidecars(target) - {target}):
+            raise PruneError("UNSAFE_DATABASE_COPY")
+        os.replace(pending, target)
+    finally:
+        for path in _database_sidecars(pending):
+            path.unlink(missing_ok=True)
+
+
+def _check_protected_copy(path: Path, expected_counts: dict[str, int]) -> dict:
+    protected_expected = _protected_expected_counts(expected_counts)
+    with closing(_connect(path, readonly=True)) as connection:
+        integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+        counts = _table_counts(connection)
+        user_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if integrity != "ok":
+        raise PruneError("RESTORE_INTEGRITY_FAILED")
+    if counts != protected_expected:
+        raise PruneError("RESTORE_COUNT_MISMATCH")
+    if any(name in counts for name in PROTECTED_BACKUP_EXCLUDED):
+        raise PruneError("PROTECTED_BACKUP_CONTAINS_EXCLUDED_TABLE")
+    return {
+        "integrity_check": integrity,
+        "table_counts": counts,
+        "user_version": user_version,
+        "excluded_tables": list(PROTECTED_BACKUP_EXCLUDED),
+    }
+
+
 def _check_copy(path: Path, expected_counts: dict[str, int]) -> dict:
     with closing(_connect(path, readonly=True)) as connection:
         integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
@@ -389,7 +551,8 @@ def _verify_archive_pair(archive: Path, manifest_path: Path, backup: Path, *,
             "archive_sha256": manifest["archive_sha256"], "backup_sha256": manifest["backup_sha256"]}
 
 
-def _archive_rows(backup: Path, plan: dict, archive: Path, *, backup_sha256: str = "") -> dict:
+def _archive_rows(backup: Path, plan: dict, archive: Path, *, backup_sha256: str = "",
+                  backup_mode: str = "full", excluded_tables: list[str] | None = None) -> dict:
     archive = archive.resolve()
     manifest_path = archive.with_name(archive.name + ".manifest.json")
     if archive.exists() or manifest_path.exists() or not archive.parent.is_dir():
@@ -419,6 +582,8 @@ def _archive_rows(backup: Path, plan: dict, archive: Path, *, backup_sha256: str
             "schema_version": "aiedu.delta-prune.v2",
             "archive_sha256": archive_hash,
             "backup_sha256": backup_sha256 or _sha256_file(backup),
+            "backup_mode": backup_mode,
+            "backup_excluded_tables": list(excluded_tables or []),
             "row_count": rows,
             "columns": list(ARCHIVE_COLUMNS),
             "policy": {key: plan[key] for key in (
@@ -462,7 +627,7 @@ def _database_integrity(database: Path) -> str:
         return str(connection.execute("PRAGMA integrity_check").fetchone()[0])
 
 
-def report_database(database: Path, keep_days: int = 14, include_untimestamped: bool = False) -> dict:
+def report_database(database: Path, keep_days: int = 14, include_untimestamped: bool = True) -> dict:
     database = database.resolve()
     if not database.is_file():
         raise PruneError("DATABASE_NOT_FOUND")
@@ -487,9 +652,10 @@ def report_database(database: Path, keep_days: int = 14, include_untimestamped: 
 
 
 def execute_prune(database: Path, *, backup: Path, archive: Path, keep_days: int = 14,
-                  include_untimestamped: bool = False, offline_confirmed: bool = False,
+                  include_untimestamped: bool = True, offline_confirmed: bool = False,
                   allow_production_database: bool = False, compact: bool = False,
-                  enable_incremental_auto_vacuum: bool = False) -> dict:
+                  enable_incremental_auto_vacuum: bool = False,
+                  backup_mode: str = "protected", keep_backups: int | None = None) -> dict:
     if not offline_confirmed:
         raise PruneError("OFFLINE_CONFIRMATION_REQUIRED")
     database = database.resolve()
@@ -501,6 +667,12 @@ def execute_prune(database: Path, *, backup: Path, archive: Path, keep_days: int
         raise PruneError("PRODUCTION_DATABASE_FLAG_REQUIRED")
     if enable_incremental_auto_vacuum and not compact:
         raise PruneError("COMPACTION_REQUIRED_FOR_AUTO_VACUUM")
+    if backup_mode not in BACKUP_MODES:
+        raise PruneError("BACKUP_MODE_INVALID")
+    if keep_backups is None:
+        keep_backups = read_policy().get("backups_keep")
+    if keep_backups is not None and (type(keep_backups) is not int or keep_backups < 1):
+        raise PruneError("BACKUP_KEEP_INVALID")
     database, backup, archive, restore_check_path, _ = _validate_execution_paths(
         database, backup, archive
     )
@@ -516,26 +688,42 @@ def execute_prune(database: Path, *, backup: Path, archive: Path, keep_days: int
                 raise PruneError("PRUNE_BLOCKED: " + ",".join(blockers))
             source_counts = _table_counts(connection)
             source_plan = _plan(connection, keep_days, include_untimestamped, now)
-            copy_size_bound = _copy_size_bound(database, connection)
+            if backup_mode == "protected":
+                protected_bytes = _protected_payload_bytes(connection)
+                copy_size_bound = max(protected_bytes * 2 + 64 * 1024 * 1024, 256 * 1024 * 1024)
+            else:
+                copy_size_bound = _copy_size_bound(database, connection) * 2 + 64 * 1024 * 1024
             free_bytes = shutil.disk_usage(database.parent).free
-            if free_bytes < copy_size_bound * 2 + 64 * 1024 * 1024:
+            if free_bytes < copy_size_bound:
                 raise PruneError("INSUFFICIENT_SPACE_FOR_BACKUP_AND_RESTORE_CHECK")
 
-            _copy_database(database, backup)
-            backup_check = _check_copy(backup, source_counts)
-            _copy_database(backup, restore_check_path)
-            restore_check = _check_copy(restore_check_path, source_counts)
+            if backup_mode == "protected":
+                _copy_protected_database(database, backup)
+                backup_check = _check_protected_copy(backup, source_counts)
+                _copy_database(backup, restore_check_path)
+                restore_check = _check_protected_copy(restore_check_path, source_counts)
+            else:
+                _copy_database(database, backup)
+                backup_check = _check_copy(backup, source_counts)
+                _copy_database(backup, restore_check_path)
+                restore_check = _check_copy(restore_check_path, source_counts)
             restore_check_path.unlink(missing_ok=True)
             backup_hash = _sha256_file(backup)
-            with closing(_connect(backup, readonly=True)) as backup_connection:
-                execution_plan = _plan(backup_connection, keep_days, include_untimestamped, now)
+            # Re-read the plan under the same write lock. A protected backup
+            # intentionally omits delta rows, so it cannot be used as the plan
+            # source; the locked source is the authoritative snapshot.
+            execution_plan = _plan(connection, keep_days, include_untimestamped, now)
             plan_keys = (
                 "where", "where_params", "max_txn_seq", "max_keep_txn_seq",
                 "eligible_rows", "total_rows", "total_payload_bytes", "cutoff",
             )
             if any(source_plan[key] != execution_plan[key] for key in plan_keys):
                 raise PruneError("DATABASE_CHANGED_AFTER_BACKUP")
-            archive_result = _archive_rows(backup, execution_plan, archive, backup_sha256=backup_hash)
+            archive_result = _archive_rows(
+                database, execution_plan, archive, backup_sha256=backup_hash,
+                backup_mode=backup_mode,
+                excluded_tables=list(PROTECTED_BACKUP_EXCLUDED) if backup_mode == "protected" else [],
+            )
             archive_result["verified"] = _verify_archive_pair(
                 Path(archive_result["path"]), Path(archive_result["manifest_path"]), backup,
                 expected_backup_sha256=backup_hash,
@@ -574,34 +762,41 @@ def execute_prune(database: Path, *, backup: Path, archive: Path, keep_days: int
         finally:
             _remove_database_files(restore_check_path)
 
+    expected_final_counts = dict(source_counts)
+    expected_final_counts["migration_delta_log"] -= archive_result["row_count"]
     compaction = "not_requested"
     compaction_error = None
+    compaction_result = None
+    warnings: list[str] = []
     if compact:
-        with closing(_connect(database, readonly=True)) as connection:
-            compact_size_bound = _copy_size_bound(database, connection)
-        if shutil.disk_usage(database.parent).free < compact_size_bound + 64 * 1024 * 1024:
-            compaction = "skipped_insufficient_space"
+        if archive_result["row_count"] == 0:
+            compaction = "skipped_no_deletions"
+            warnings.append("COMPACTION_SKIPPED_NO_DELETIONS")
         else:
-            try:
-                _compact_database(database, enable_incremental_auto_vacuum)
-                compaction = "completed"
-            except (PruneError, sqlite3.Error, OSError) as exc:
-                # Deletion has already committed; report optional compaction
-                # failure explicitly instead of implying that no prune occurred.
-                compaction = "failed"
-                compaction_error = str(exc)
+            with closing(_connect(database, readonly=True)) as connection:
+                compact_size_bound = _copy_size_bound(database, connection)
+            if shutil.disk_usage(database.parent).free < compact_size_bound + 64 * 1024 * 1024:
+                compaction = "skipped_insufficient_space"
+                warnings.append("COMPACTION_SKIPPED_INSUFFICIENT_SPACE")
+            else:
+                try:
+                    compaction_result = _compact_database(
+                        database, enable_incremental_auto_vacuum, expected_final_counts
+                    )
+                    compaction = "completed"
+                except (PruneError, sqlite3.Error, OSError) as exc:
+                    # Deletion has already committed; report optional compaction
+                    # failure explicitly instead of implying that no prune occurred.
+                    compaction = "failed"
+                    compaction_error = str(exc)
+                    warnings.append("COMPACTION_FAILED")
 
     final_integrity = _database_integrity(database)
     with closing(_connect(database, readonly=True)) as connection:
         final_metrics = _storage_metrics(database, connection)
         final_counts = _table_counts(connection)
-    expected_final_counts = dict(source_counts)
-    expected_final_counts["migration_delta_log"] -= archive_result["row_count"]
     if final_counts != expected_final_counts:
         raise PruneError("FINAL_TABLE_COUNTS_MISMATCH")
-    warnings = []
-    if compaction_error:
-        warnings.append("COMPACTION_FAILED")
     receipt = {
         "mode": "execute",
         "database": str(database),
@@ -611,6 +806,8 @@ def execute_prune(database: Path, *, backup: Path, archive: Path, keep_days: int
         "backup": {
             "path": str(backup),
             "sha256": backup_hash,
+            "mode": backup_mode,
+            "excluded_tables": list(PROTECTED_BACKUP_EXCLUDED) if backup_mode == "protected" else [],
             "integrity_check": backup_check["integrity_check"],
             "user_version": backup_check["user_version"],
             "restore_copy_integrity_check": restore_check["integrity_check"],
@@ -625,30 +822,100 @@ def execute_prune(database: Path, *, backup: Path, archive: Path, keep_days: int
         "lock_scope": "source_snapshot_through_delta_delete",
         "compaction": compaction,
         "compaction_error": compaction_error,
+        "compaction_result": compaction_result,
         "incremental_auto_vacuum_requested": enable_incremental_auto_vacuum,
         "metrics_after": final_metrics,
         "final_integrity_check": final_integrity,
+        "backup_retention": {"keep": keep_backups, "removed": [], "kept_previous": None},
         "warnings": warnings,
         "production_restore": "not_run",
     }
     if final_integrity != "ok":
         receipt["warnings"].append("FINAL_INTEGRITY_CHECK_FAILED")
         raise PruneError("FINAL_INTEGRITY_CHECK_FAILED", receipt=receipt)
+    if keep_backups is not None:
+        try:
+            receipt["backup_retention"] = _cleanup_old_delta_backups(backup, keep_backups)
+        except (OSError, PruneError) as exc:
+            receipt["warnings"].append("BACKUP_RETENTION_CLEANUP_FAILED")
+            receipt["backup_retention"] = {"keep": keep_backups, "removed": [], "error": str(exc)}
+    if _known_production_path(database):
+        record_last_prune(receipt)
     return receipt
 
 
-def _compact_database(database: Path, enable_incremental_auto_vacuum: bool) -> None:
-    with closing(_connect(database)) as connection:
-        if enable_incremental_auto_vacuum:
-            connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
-        connection.execute("VACUUM")
-        if enable_incremental_auto_vacuum:
-            mode = int(connection.execute("PRAGMA auto_vacuum").fetchone()[0])
-            if mode != 2:
+def _cleanup_old_delta_backups(current: Path, keep: int) -> dict:
+    """Keep the current protected backup plus `keep - 1` recent prior runs."""
+    if type(keep) is not int or keep < 1:
+        raise PruneError("BACKUP_KEEP_INVALID")
+    current = current.resolve()
+    parent = current.parent
+    candidates = []
+    for candidate in parent.iterdir():
+        name = candidate.name
+        if (not name.startswith(DELTA_BACKUP_PREFIX) or not name.endswith(".db")
+                or ".restore-check." in name or not candidate.is_file()
+                or candidate.is_symlink()):
+            continue
+        resolved = candidate.resolve()
+        if resolved.parent != parent or resolved == current:
+            continue
+        candidates.append(resolved)
+    candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    keep_previous = max(0, keep - 1)
+    removed = []
+    for candidate in candidates[keep_previous:]:
+        for path in _database_sidecars(candidate):
+            path.unlink(missing_ok=True)
+        removed.append(str(candidate))
+    return {"keep": keep, "removed": removed, "kept_previous": min(len(candidates), keep_previous)}
+
+
+def _remove_sidecars(database: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        database.with_name(database.name + suffix).unlink(missing_ok=True)
+
+
+def _compact_database(database: Path, enable_incremental_auto_vacuum: bool,
+                      expected_counts: dict[str, int] | None = None) -> dict:
+    """Build and verify a compact replacement, then atomically install it.
+
+    The original file is never modified by VACUUM. A crash or verification
+    failure therefore leaves the already-pruned database intact and only
+    removes the scratch replacement.
+    """
+    database = database.resolve()
+    compact = database.with_name(f".{database.name}.compact-{uuid4().hex}")
+    try:
+        with closing(_connect(database)) as source:
+            source.execute("VACUUM INTO ?", (str(compact),))
+        with closing(_connect(compact)) as target:
+            if enable_incremental_auto_vacuum:
+                target.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                target.execute("VACUUM")
+            integrity = str(target.execute("PRAGMA integrity_check").fetchone()[0])
+            if integrity != "ok":
+                raise PruneError("COMPACT_INTEGRITY_FAILED")
+            if expected_counts is not None and _table_counts(target) != expected_counts:
+                raise PruneError("COMPACT_COUNT_MISMATCH")
+            if enable_incremental_auto_vacuum and int(target.execute("PRAGMA auto_vacuum").fetchone()[0]) != 2:
                 raise PruneError("INCREMENTAL_AUTO_VACUUM_NOT_APPLIED")
-        busy, _, _ = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        if busy:
-            raise PruneError("CHECKPOINT_BUSY")
+            busy, _, _ = target.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                raise PruneError("CHECKPOINT_BUSY")
+        if not compact.is_file() or compact.stat().st_size <= 0:
+            raise PruneError("COMPACT_FILE_MISSING")
+        with closing(_connect(database)) as source:
+            busy, _, _ = source.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                raise PruneError("CHECKPOINT_BUSY")
+        os.replace(compact, database)
+        _remove_sidecars(database)
+        return {"size_bytes": database.stat().st_size, "integrity_check": "ok",
+                "table_counts_match": expected_counts is not None,
+                "incremental_auto_vacuum": bool(enable_incremental_auto_vacuum)}
+    finally:
+        _remove_database_files(compact)
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI Edu manual delta-log pruning")
@@ -658,16 +925,32 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-production-database", action="store_true")
     parser.add_argument("--backup", type=Path)
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--keep-days", type=int, default=settings.storage_delta_retention_days)
-    parser.add_argument("--include-untimestamped", action="store_true")
-    parser.add_argument("--compact", action="store_true", help="offline VACUUM after successful deletion")
+    parser.add_argument("--backup-mode", choices=BACKUP_MODES, default="protected",
+                        help="protected: small critical-table backup; full: whole database copy")
+    parser.add_argument("--keep-days", type=int, default=None)
+    # Existing databases predate created_at. Include those legacy rows by
+    # default so a 14-day policy is not a silent "delete 0 rows" operation;
+    # operators can still opt out explicitly.
+    parser.add_argument("--include-untimestamped", dest="include_untimestamped", action="store_true", default=True)
+    parser.add_argument("--exclude-untimestamped", dest="include_untimestamped", action="store_false")
+    parser.add_argument("--compact", action="store_true", help="offline VACUUM into a verified replacement")
     parser.add_argument("--enable-incremental-auto-vacuum", action="store_true")
     return parser
+
+
+def _resolved_keep_days(value: int | None) -> int:
+    selected = value
+    if selected is None:
+        selected = read_policy().get("delta_days")
+    if type(selected) is not int or selected < 1:
+        raise PruneError("RETENTION_DISABLED")
+    return selected
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
+        keep_days = _resolved_keep_days(args.keep_days)
         if args.execute:
             if args.backup is None or args.archive is None:
                 raise PruneError("BACKUP_AND_ARCHIVE_REQUIRED")
@@ -675,21 +958,29 @@ def main(argv=None) -> int:
                 args.database,
                 backup=args.backup,
                 archive=args.archive,
-                keep_days=args.keep_days,
+                keep_days=keep_days,
                 include_untimestamped=args.include_untimestamped,
                 offline_confirmed=args.offline_confirmed,
                 allow_production_database=args.allow_production_database,
                 compact=args.compact,
                 enable_incremental_auto_vacuum=args.enable_incremental_auto_vacuum,
+                backup_mode=args.backup_mode,
             )
         else:
-            result = report_database(args.database, args.keep_days, args.include_untimestamped)
+            result = report_database(args.database, keep_days, args.include_untimestamped)
     except (PruneError, sqlite3.Error, OSError) as exc:
         payload = {"ok": False, "error": str(exc)}
         receipt = getattr(exc, "receipt", None)
         if receipt:
             payload["receipt"] = receipt
         print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
+        return 2
+    if args.execute and result.get("compaction") in {"failed", "skipped_insufficient_space"}:
+        print(json.dumps({
+            "ok": False,
+            "error": "COMPACTION_NOT_COMPLETED",
+            "receipt": result,
+        }, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps({"ok": True, **result}, ensure_ascii=False, indent=2))
     return 0

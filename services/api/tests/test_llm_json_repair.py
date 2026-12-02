@@ -43,6 +43,35 @@ def test_extract_json_returns_non_dict_for_arrays():
     assert extract_json("[1, 2, 3]") == [1, 2, 3]
 
 
+def test_extract_json_repairs_only_terminal_closing_delimiters():
+    # Historical provider failures: complete values with the last root object
+    # missing, closing delimiters transposed, or extra final closers appended.
+    assert extract_json('{"items":[{"id":"a"}]', finish_reason="stop") == {
+        "items": [{"id": "a"}]
+    }
+    assert extract_json('{"items":[{"id":"a"}}]}', finish_reason="stop") == {
+        "items": [{"id": "a"}]
+    }
+    assert extract_json('{"a":{"b":[1]}}]}', finish_reason="stop") == {
+        "a": {"b": [1]}
+    }
+
+
+def test_extract_json_repairs_internal_missing_array_closer():
+    malformed = '{"blueprint":{"units":[{"id":"u"}},"design":{"x":1}}'
+    assert extract_json(malformed, finish_reason="stop") == {
+        "blueprint": {"units": [{"id": "u"}]},
+        "design": {"x": 1},
+    }
+
+
+def test_closing_delimiter_repair_never_salvages_truncation_or_extra_values():
+    with pytest.raises(LLMError):
+        extract_json('{"a":"unterminated', finish_reason="stop")
+    with pytest.raises(LLMError):
+        extract_json('{"a":1} {"b":2}', finish_reason="stop")
+
+
 def test_extract_json_raises_readable_error():
     with pytest.raises(LLMError) as exc:
         extract_json('{"unclosed": "x"')

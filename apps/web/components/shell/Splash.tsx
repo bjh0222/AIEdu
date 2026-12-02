@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState, type AnimationEvent as ReactAnimationEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type AnimationEvent as ReactAnimationEvent, type CSSProperties } from "react";
 import SplashArt from "./SplashArt";
 import styles from "./Splash.module.css";
 
@@ -13,6 +13,42 @@ const COPY_LINES: Record<(typeof VARIANTS)[number], string[]> = {
   green: ["愿你踏遍山川", "愿你满怀青绿"],
   distance: ["愿你始终自由", "始终美好", "始终奔赴热爱"],
 };
+
+const FONT_FAMILY = '"AI Edu HuaWenXingKai"';
+const FONT_LOAD_SPEC = `400 32px ${FONT_FAMILY}`;
+const FONT_TEXT = Array.from(new Set([...Object.values(COPY_LINES).flat().join(""), "AI Edu", "跳过开屏"])).join("");
+const FONT_LOAD_TIMEOUT_MS = 4_000;
+
+function loadSplashFont(): Promise<boolean> {
+  if (typeof document === "undefined" || !document.fonts) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(ready);
+    };
+    timer = window.setTimeout(() => finish(false), FONT_LOAD_TIMEOUT_MS);
+    document.fonts.load(FONT_LOAD_SPEC, FONT_TEXT)
+      .then(() => finish(document.fonts.check(FONT_LOAD_SPEC, FONT_TEXT)))
+      .catch(() => finish(false));
+  });
+}
+
+function WrittenCharacters({ text, offset = 0, horizontal = false }: { text: string; offset?: number; horizontal?: boolean }) {
+  return Array.from(text).map((char, index) => (
+    <span
+      key={`${char}-${index}`}
+      className={styles.inkChar}
+      data-writing={horizontal ? "horizontal" : "vertical"}
+      style={{ animationDelay: `${(horizontal ? 820 : 110) + (offset + index) * (horizontal ? 42 : 55)}ms` } as CSSProperties}
+    >
+      {char === " " ? "\u00a0" : char}
+    </span>
+  ));
+}
 
 export type Variant = (typeof VARIANTS)[number];
 type Phase = "pending" | "playing" | "closing" | "done";
@@ -69,7 +105,7 @@ export default function Splash() {
   useEffect(() => {
     if (phase !== "playing") return;
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const delay = reduceMotion ? 900 : 3050;
+    const delay = reduceMotion ? 900 : 2600;
     closeAtRef.current = Date.now() + delay;
     closeTimerRef.current = window.setTimeout(close, delay);
     return () => {
@@ -90,9 +126,15 @@ export default function Splash() {
     let cancelled = false;
     let onVisible: () => void = () => undefined;
 
-    function start() {
+    async function start() {
       if (cancelled || readPlayedMark()) return;
       writePlayedMark();
+      const fontReady = await loadSplashFont();
+      if (cancelled) return;
+      if (!fontReady) {
+        setPhase("done");
+        return;
+      }
       const currentIndex = readRotationIndex();
       const nextIndex = currentIndex === null ? 0 : (currentIndex + 1) % VARIANTS.length;
       startedAtRef.current = Date.now();
@@ -164,18 +206,25 @@ export default function Splash() {
       onAnimationEnd={onAnimationEnd}
       data-phase={phase}
       data-variant={variant}
+      data-font-ready={variant === null ? "false" : "true"}
       aria-label="AI Edu 开屏"
     >
       <button type="button" className={styles.skip} onClick={skip}>跳过开屏</button>
       <div className={styles.scene} aria-hidden="true"><SplashArt variant={variant} /></div>
       <p className={styles.copy}>
-        {variant !== null && COPY_LINES[variant].map((line) => (
-          <span key={line} className={styles.copyLine}>{line}</span>
+        {variant !== null && COPY_LINES[variant].map((line, lineIndex) => (
+          <span key={line} className={styles.copyLine}>
+            <WrittenCharacters text={line} offset={lineIndex * 8} />
+          </span>
         ))}
       </p>
       <div className={styles.brand}>
         <Image className={styles.logo} src="/ai-edu-mark.svg" alt="" width={84} height={84} unoptimized />
-        <span className={styles.brandName}>AI Edu</span>
+        {variant !== null && (
+          <span className={styles.brandName} aria-label="AI Edu">
+            <WrittenCharacters text="AI Edu" horizontal />
+          </span>
+        )}
       </div>
     </section>
   );

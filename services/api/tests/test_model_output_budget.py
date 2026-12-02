@@ -109,3 +109,28 @@ def test_context_shortage_is_explicit_and_never_silently_overflows():
     with pytest.raises(DomainError, match="CALL_CAPACITY_EXCEEDED"):
         request_capacity([{"role": "system", "content": "x" * 400}, {"role": "user", "content": "{}"}],
                          capacity, 32768)
+
+
+def test_all_generation_path_deadlines_are_1800_seconds():
+    from uuid import uuid4
+
+    from pydantic import ValidationError
+
+    from app.config import GENERATION_TIMEOUT_SECONDS
+    from app.model_settings import ModelProfile
+    from app.v2 import prompt_polish, public_sources
+    from app.v2.contracts import TransportRetry
+
+    assert GENERATION_TIMEOUT_SECONDS == 1800
+    assert public_sources.PUBLIC_SOURCE_TIMEOUT_SECONDS == 1800
+    assert prompt_polish.PROMPT_POLISH_RUNNING_GRACE_SECONDS == 1800
+    saved = ModelProfile(id="deadline", name="deadline", base_url="https://fixture.invalid/v1",
+                         model="fixture")
+    assert saved.timeout == 1800
+    assert saved.read_timeout == 1800
+    with pytest.raises(ValidationError):
+        ModelProfile(id="too-long", name="too-long", base_url="https://fixture.invalid/v1",
+                     model="fixture", timeout=1801)
+    with pytest.raises(ValidationError):
+        TransportRetry(call_id=uuid4(), request_hash="a" * 64,
+                       previous_read_timeout_seconds=1799, read_timeout_seconds=1801)

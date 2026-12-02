@@ -192,6 +192,75 @@ def _tolerant_loads(text: str) -> Any:
     return json.loads("".join(out))
 
 
+def _repair_closing_delimiters(text: str) -> str | None:
+    if not isinstance(text, str):
+        return None
+    raw = text.rstrip()
+    if not raw:
+        return None
+    expected = {'{': '}', '[': ']'}
+    out = []
+    stack = []
+    in_string = escaped = False
+    changed = False
+    last_significant = None
+    for char in raw:
+        if in_string:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == chr(34):
+                in_string = False
+            continue
+        if char == chr(34):
+            in_string = True
+            out.append(char)
+            last_significant = char
+            continue
+        if char in expected:
+            stack.append(char)
+            out.append(char)
+            last_significant = char
+            continue
+        if char in '}]':
+            if stack and expected[stack[-1]] == char:
+                out.append(char)
+                stack.pop()
+                last_significant = char
+                continue
+            while stack and expected[stack[-1]] != char and len(stack) >= 2 and expected[stack[-2]] == char:
+                out.append(expected[stack[-1]])
+                stack.pop()
+                changed = True
+            if stack and expected[stack[-1]] == char:
+                out.append(char)
+                stack.pop()
+                last_significant = char
+            else:
+                changed = True
+            continue
+        out.append(char)
+        if not char.isspace():
+            last_significant = char
+    if in_string:
+        return None
+    if stack:
+        if last_significant not in '}]':
+            return None
+        out.extend(expected[item] for item in reversed(stack))
+        changed = True
+    if not changed:
+        return None
+    candidate = ''.join(out)
+    try:
+        json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    return candidate
+
+
 def extract_json(text: str, finish_reason: str = "") -> dict:
     """从模型输出中提取 JSON（容忍围栏、前后缀、裸换行与未转义引号）。
 
@@ -206,7 +275,8 @@ def extract_json(text: str, finish_reason: str = "") -> dict:
     4. 转义字符串内部的非法转义反斜杠（LaTeX \\frac / \\underline 等）；
     5. 同时清理对象/数组末尾的多余逗号；
     6. 最后用容错扫描器处理未转义引号（其内部同样修复非法转义）；
-    7. 仍失败时，尝试剥离整体 ```json 围栏后重试以上步骤。
+    7. 修复已结束结构中的缺失/多余/错序闭合符（包括中间的 `]`/`}`）；字符串未闭合或正文其他语法错误仍失败。
+    8. 仍失败时，尝试剥离整体 ```json 围栏后重试以上步骤。
 
     不做「截断 salvaging」：被截断的输出补全括号只会静默丢字段/丢章节，
     正确做法是把失败原因（含结尾与长度）暴露给上层触发重试或确定性兜底。
@@ -237,8 +307,11 @@ def extract_json(text: str, finish_reason: str = "") -> dict:
             _strip_trailing_commas(
                 _escape_control_chars_in_strings(_escape_invalid_backslashes(candidate))
             ),
+            _repair_closing_delimiters(candidate),
         ]
         for attempt in attempts:
+            if attempt is None:
+                continue
             try:
                 return json.loads(attempt)
             except json.JSONDecodeError:

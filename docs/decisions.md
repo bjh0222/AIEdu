@@ -1,5 +1,117 @@
 # Architecture Decisions
 
+## ADR-2026-12-02-01: Separate A assets, Blueprint and Research scopes
+
+Status: accepted.
+
+Context: new configured tasks combined task intent, the complete teaching
+arrangement and the evidence-bound A1 Blueprint in one large response. The model
+was told to copy quality-profile identities that were absent from its request,
+while imported research rubrics and audit-heavy scope-review logs were present.
+Arrangement corrections returned only `teaching_arrangement`, so a valid Blueprint
+was lost and `BLUEPRINT_REQUIRED` repeated on resume. Research also ran before A
+format applicability and always generated both knowledge and proposition rubrics,
+including for explicitly exercise-free tutorials.
+
+Decision:
+
+- A receives a `bound_assets` block containing the frozen spec bindings, domain
+  quality profiles (with planning guidance), subject-understanding composition
+  and evaluation frameworks. Auto-selected specs use the same path as explicit
+  specs. Imported material understanding is projected to semantic profile data
+  plus a dimension inventory; audit-only scope reviews and anchor bodies stay in
+  storage and out of A.
+- `quality_target_refs` may only be copied from
+  `bound_assets.quality_profiles`. Material-import profile/rubric identities are
+  never quality references. Arrangement correction may repair an unbound ref
+  from the bound set instead of preserving invalid input.
+- Teaching arrangement and A1 Blueprint are separate requests. The arrangement
+  request owns intent/organization; the `blueprint_planning` request receives the
+  frozen arrangement and returns exactly `{blueprint, evidence_records}`. A
+  bounded `blueprint_contract_correcting` request handles schema failure only.
+- Before Research, `requested_artifacts` and scene deterministically select
+  research scopes. Non-item tasks use the knowledge scope only; exercise, paper
+  and answer tasks add the proposition scope. Final template applicability still
+  belongs to A.
+- Capacity registry entries use sourced or explicitly operator-authorized
+  envelopes. DeepSeek family entries align to 1,048,576 context and 393,216
+  output; gateway metadata lacking capacity fields is not described as
+  certification.
+
+Consequences:
+
+- A no longer has to satisfy two large semantic artifacts in one response, and a
+  correction to one artifact cannot erase the other.
+- Imported audit data no longer consumes the planning context budget, while the
+  authoritative domain quality profile is available before quality refs are
+  emitted.
+- Exercise-free tutorials avoid proposition rubric generation and review calls.
+  The scope gate is intentionally based on requested artifacts/scene, not on
+  guessed template defaults.
+- Historical frozen runs and their call receipts remain unchanged.
+
+Verification:
+
+- `tests/test_s11_research_blueprint.py` verifies the canonical Blueprint
+  envelope and separate worker stage.
+- `tests/test_planning_source_tools.py` verifies the initial A request does not
+  carry the Blueprint instruction, while a research A run persists the separate
+  Blueprint stage and bound plan.
+- `tests/test_structured_a_contract.py` verifies bound assets and the material
+  understanding projection.
+- `tests/test_rubric_scope_review.py` verifies knowledge-only and item-bearing
+  scope selection.
+- Full backend suite: `2725 passed`, 133 warnings, 0 failed.
+
+## ADR-2026-12-01-01: Full-text references are consumed only by A
+
+Status: accepted.
+
+Context: the previous material path sliced extracted text, mapped chunks to
+units, injected selected chunks into B, and reopened the source package for some
+repair and review calls. That allowed B to depend on raw documents it might not
+receive consistently, while A's material judgment could remain implicit or be
+replaced by source pointers.
+
+Decision:
+
+- New runs freeze `material_injection_policy=full_text_planning_only.v1`.
+- Material ingestion verifies and stores the complete extracted UTF-8 text but
+  creates no content chunks. Source segments remain provenance metadata only.
+- A receives the complete text of every selected material. A must return one
+  `material_analysis` decision per source, with an open-ended detected role,
+  applicability, utilized value, applied unit titles and limitations.
+- B, repair, optimization and later quality calls do not receive source text,
+  source IDs, chunk IDs or A's material-analysis audit. Historical runs without
+  the new policy retain their frozen legacy behavior.
+- A must translate every useful source-backed property into a self-contained
+  plan: `execution_contract`, unit `generation_requirements`, quantities,
+  question forms, difficulty targets, answer requirements, exclusions,
+  acceptance checks and dependencies. `material_mapping` must be empty.
+- A new-run plan missing the execution contract, per-unit requirements, an
+  item-bearing difficulty target, or still containing a source ID fails closed
+  before B dispatch.
+- Deterministic material check C5 verifies the A-only injection record rather
+  than a B-side chunk injection. This policy does not claim that A used an
+  irrelevant source correctly merely because the record exists.
+
+Consequences:
+
+- Source text can be large and must fit the planning model; the implementation
+  does not silently truncate it. Provider capacity failures remain explicit.
+- B's behavior is driven by the frozen plan rather than document guessing, and
+  repair cannot recover hidden source details that A failed to encode.
+- Legacy task states remain readable and resumable under their original policy.
+
+Verification:
+
+- Material ingestion tests assert full-text coverage, `split_policy=none` and
+  no chunk inventory.
+- `tests/test_material_a_only.py` covers material-role coverage, source-reference
+  rejection, self-contained B payloads and absence of post-plan material reopen.
+- Planning tests assert complete text reaches A and the resulting plan records
+  `consumers=["A"]` and `b_material_text_injected=false`.
+
 ## ADR-2026-11-21-01: Bind structured A targets to B and C
 
 Status: accepted.
@@ -532,3 +644,29 @@ Consequences:
 - Existing built-in formats receive code corrections on the next controlled
   backend startup; user-created specifications are unaffected.
 - Historical full-v1 runs remain readable and immutable.
+
+## ADR-2026-11-30-01: Summary delta, guarded schema migration and offline-only storage pruning
+
+Status: implemented in code; live production prune remains user-confirmed and offline-only.
+
+Context: the production SQLite file is about 46 GiB because legacy `migration_delta_log` rows contain full before/after JSON. The large-table trigger path had v2 summary code, but legacy rows and an unguarded `payload_state` column left schema and operational gaps. The settings surface had no storage-domain view, and the prune CLI required the whole database to be stopped but still performed an in-place `VACUUM`.
+
+Decision:
+
+- Keep v1 lossless rows for ordinary tables. Large, high-churn tables write v2 summary rows containing entity identity, operation, changed-column names and changed-value byte counts; row payloads are intentionally absent.
+- Use a static summary-table allowlist. Unknown/new tables stay on the lossless path.
+- Verify schema-owned triggers after installation so a stale definition fails startup instead of silently writing full payloads.
+- Add a startup guard that rejects NULL `payload_state` on migrated databases; new databases declare `NOT NULL DEFAULT 'full'`.
+- Treat legacy NULL `created_at` rows as eligible for the explicit 14-day retention window by default, while retaining the latest 500 rows and latest 24 hours. `--exclude-untimestamped` remains available.
+- Quarantined historical unknown calls do not block maintenance. Only active `sent/authorized/unknown` dispatches and active jobs/leases do.
+- The web API exposes read-only usage/preview and retention settings. It must not delete rows or VACUUM the live primary database. The operator stops the service and runs the CLI, which verifies a protected-table backup, restore copy, integrity, table counts, archive manifest and a `VACUUM INTO` replacement before atomic install.
+- The default backup intentionally excludes `migration_delta_log`, whose metadata is archived separately. This avoids creating another 46 GB database copy for the sole purpose of deleting that table. `--backup-mode full` remains available for explicit whole-database replay needs.
+- Retention defaults to one `delta-prune-*.db` backup. After a later prune produces and verifies a replacement, older delta-prune backups beyond the configured count are removed. This bounds repeat maintenance at roughly one current backup plus the compact main database, while other historical backups remain untouched.
+- Compaction failure is reported as a non-zero CLI result with a receipt; it is never printed as an unqualified success.
+
+Consequences:
+
+- The first controlled backend start after this change rebuilds schema-owned triggers and adds the NULL guard. Existing large historical rows are not rewritten; they are removed only by the explicit offline prune.
+- The settings page can explain storage pressure and prepare a command without pretending the live web process performed a destructive maintenance operation.
+- Storage usage splits are conservative estimates for database content and exact for filesystem directories. A full offline scan remains the authority for deletion planning.
+- `production_restore=not_run` remains explicit until a real restore drill is performed.

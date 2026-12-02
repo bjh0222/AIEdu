@@ -17,10 +17,12 @@ from urllib.parse import urljoin, urlsplit, urlencode
 
 import httpx
 
+from ..config import GENERATION_TIMEOUT_SECONDS
 from .contracts import DomainError, digest, sha
 from .network_evidence import discovered_proxy
 
 MAX_BYTES = 2_000_000
+PUBLIC_SOURCE_TIMEOUT_SECONDS = GENERATION_TIMEOUT_SECONDS
 
 
 class PinnedTLS(ssl.SSLContext):
@@ -100,16 +102,16 @@ def read_source(url, *, transport=None, resolve=True, json_allowed=False):
     original, hops = url, []
     proxy = discovered_proxy()
     tls = PinnedTLS()
-    deadline = time.monotonic()+45
+    deadline = time.monotonic() + PUBLIC_SOURCE_TIMEOUT_SECONDS
     try:
         with httpx.Client(proxy=proxy if transport is None else None, transport=transport,
                           verify=tls, limits=httpx.Limits(max_keepalive_connections=0),
-                          trust_env=False, follow_redirects=False, timeout=httpx.Timeout(25)) as client:
+                          trust_env=False, follow_redirects=False, timeout=httpx.Timeout(PUBLIC_SOURCE_TIMEOUT_SECONDS)) as client:
             for _ in range(5):
                 remaining = deadline-time.monotonic()
                 if remaining <= 0:
                     raise DomainError("PUBLIC_SOURCE_TOTAL_TIMEOUT", 422)
-                client.timeout = httpx.Timeout(min(25, remaining))
+                client.timeout = httpx.Timeout(min(PUBLIC_SOURCE_TIMEOUT_SECONDS, remaining))
                 parsed = validate_url(url, resolve=False)
                 headers = {"User-Agent": "AI-Edu-Public-Research/2.0",
                     "Accept": "text/html,text/plain,application/json,application/xml;q=0.9"}

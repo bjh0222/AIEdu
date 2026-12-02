@@ -7,6 +7,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]  # ai-edu/
 BACKEND_ROOT = Path(__file__).resolve().parents[1]  # services/api/
 
+# Every generation-path deadline uses this same value. Watchdog leases, database
+# lock waits, login sessions and UI polling are not generation deadlines.
+GENERATION_TIMEOUT_SECONDS = 1800
+
 
 def _resolve_path(value: str) -> str:
     """相对路径一律相对后端目录解析。
@@ -58,7 +62,7 @@ class Settings:
         self.llm_base_url = os.getenv("LLM_BASE_URL", "").strip()
         self.llm_api_key = os.getenv("LLM_API_KEY", "").strip()
         self.llm_model = os.getenv("LLM_MODEL", "").strip()
-        self.llm_timeout = int(os.getenv("LLM_TIMEOUT", "120") or 120)
+        self.llm_timeout = int(os.getenv("LLM_TIMEOUT", str(GENERATION_TIMEOUT_SECONDS)) or GENERATION_TIMEOUT_SECONDS)
         # 单次输出上限（max_tokens）：0 表示不发送，沿用提供方默认。章节正文很长时
         # 可能被截断（finish_reason=length），调大此值可减少截断，代价是单次调用更慢。
         self.llm_max_tokens = int(os.getenv("LLM_MAX_TOKENS", "0") or 0)

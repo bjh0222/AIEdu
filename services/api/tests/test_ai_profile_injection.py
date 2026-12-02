@@ -107,6 +107,11 @@ def test_A_and_C_consume_same_profile_rubric_and_only_literal_score(client, monk
         assert bindings[0]["rubric"]["hash"] == refs["rubric"]["hash"]
         if kw["stage"] == "understanding":
             assert kw["data"]["planning_skill"]["hash"]
+            assert kw["data"]["bound_assets"]["quality_profiles"]
+            assert kw["data"]["bound_assets"]["spec_bindings"]
+            assert kw["data"]["import_understanding"][0]["projection_version"] == "A-material-understanding-projection.v1"
+            assert "spec_bindings" not in kw["data"]["explicit"]
+            assert "quality_profiles" not in kw["data"]["explicit"]
             return {"outline": [{"title": "lesson"}], "conflicts": []}, {"call_id": "A"}
         skill = review_skill()
         assert kw["entries"].count(skill_entry(skill, "C")) == 1

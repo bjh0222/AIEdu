@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import PurePath
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Response, UploadFile
@@ -23,6 +26,15 @@ from ..v2.security import action_key, create_session, owner
 from ..v2.storage import CallDispatch
 from ..v2.responses import DraftSnapshot, RunSnapshot, TaskPage, VersionPage
 from ..v2.worker import execute_run
+
+
+def _attachment_disposition(filename: str) -> str:
+    """RFC 6266 download name with a stable ASCII fallback for legacy clients."""
+    name = PurePath(filename)
+    suffix = name.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", name.suffix) else ""
+    stem = re.sub(r"[^A-Za-z0-9._ -]+", "-", name.stem).strip(" .-")
+    fallback = f"{stem or 'export'}{suffix}"
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 router = APIRouter(prefix="/v2", tags=["task-run.v2"])
 secured = APIRouter(dependencies=[Depends(owner)])
@@ -292,8 +304,9 @@ def export_set(artifact_id: str, payload: ExportRequest, key=Depends(action_key)
 def download(bundle_id: str, file_id: str, request: Request):
     data, metadata = exports.download(bundle_id, file_id)
     etag = '"' + metadata["sha256"] + '"'
+    download_name = str(metadata.get("download_name") or metadata["name"])
     headers = {"ETag": etag, "Cache-Control": "private,no-cache",
-               "Content-Disposition": f'attachment; filename="{metadata["name"]}"'}
+               "Content-Disposition": _attachment_disposition(download_name)}
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
     return Response(content=data, media_type="application/zip" if file_id == "bundle" else "text/markdown; charset=utf-8", headers=headers)
@@ -302,6 +315,10 @@ def download(bundle_id: str, file_id: str, request: Request):
 @secured.get("/actions/receipt")
 def action_receipt(key=Depends(action_key)):
     from ..model_settings import read_config
+    from ..v2.storage_policy import read_action_receipt
+    storage = read_action_receipt(key)
+    if storage:
+        return storage
     private = read_config()
     managed = private.get("v2_management_receipts", {}).get(digest(key))
     if managed:

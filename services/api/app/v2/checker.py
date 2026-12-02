@@ -51,21 +51,23 @@ def blind_bundle(state, unit, item):
     from .planning import review_requirements
     task["teaching_requirements"] = review_requirements(state, unit)
     sources = []
-    from ..db import SessionLocal
-    from ..models import GoalMaterial
-    with SessionLocal() as db:
-        for mid in context["material_ids"]:
-            obj = db.get(GoalMaterial, mid)
-            if not obj or obj.extract_status != "ok":
-                continue
-            from .runtime import load
-            manifest = load(obj.manifest_json)
-            raw = BlobStore().get(manifest["extracted_hash"])
-            selected = set(unit.get("injected_chunk_ids", []))
-            for chunk in manifest["chunks"]:
-                if chunk["chunk_id"] in selected:
-                    sources.append({"source_id": mid, "chunk_id": chunk["chunk_id"], "sha256": chunk["sha256"],
-                                    "text": raw[chunk["start_byte"]:chunk["end_byte"]].decode()})
+    from .materials import planning_only_material_policy
+    if not planning_only_material_policy(state):
+        from ..db import SessionLocal
+        from ..models import GoalMaterial
+        with SessionLocal() as db:
+            for mid in context["material_ids"]:
+                obj = db.get(GoalMaterial, mid)
+                if not obj or obj.extract_status != "ok":
+                    continue
+                from .runtime import load
+                manifest = load(obj.manifest_json)
+                raw = BlobStore().get(manifest["extracted_hash"])
+                selected = set(unit.get("injected_chunk_ids", []))
+                for chunk in manifest.get("chunks", []):
+                    if chunk["chunk_id"] in selected:
+                        sources.append({"source_id": mid, "chunk_id": chunk["chunk_id"], "sha256": chunk["sha256"],
+                                        "text": raw[chunk["start_byte"]:chunk["end_byte"]].decode()})
     planned = state.get("plan", {}).get("units", [])
     local = [u for u in planned if u["unit_id"] == unit["unit_id"]]
     review_scope = {"method_version": "frozen-unit-review-scope.v1", "plan_hash": state.get("plan", {}).get("plan_hash"),

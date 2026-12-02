@@ -8,7 +8,8 @@ import time
 import httpx
 
 from ..config import settings
-from ..llm.provider import LLMError, OpenAICompatibleProvider, extract_json, parse_usage
+from ..llm.provider import (LLMError, OpenAICompatibleProvider, _repair_closing_delimiters,
+                           extract_json, parse_usage)
 from .capacity import get_capacity, planned_output_tokens, request_capacity
 from .contracts import DomainError, canonical, digest, request_hash
 from .runtime import authorize_call, mark_sent, settle
@@ -131,6 +132,12 @@ def recover_flat_clause_sequence(content):
             tail = text[pos:].strip()
             if tail and all(char in "}] \r\n\t" for char in tail):
                 break
+            # Some providers close the assessment array, append more bare
+            # clauses, then repeat the root's rating/closers at EOF. Only that
+            # exact empty metadata fragment is ignored; any other trailing text
+            # remains invalid.
+            if re.fullmatch(r'\]\s*,\s*"rating"\s*:\s*null\s*\}\s*\]\s*\}', tail):
+                break
             if text[pos] != ",":
                 return None
             pos += 1
@@ -155,14 +162,18 @@ def recover_flat_clause_sequence(content):
     rows = list(first["assessments"]) + values[1:]
     if not rows or any(not isinstance(row, dict) for row in rows):
         return None
-    allowed = {"request_id", "clause_id", "result", "reason", "evidence"}
+    allowed = {"request_id", "clause_id", "result", "reason", "evidence", "rating"}
+    nested = {"request_id", "rating", "clauses"}
     by_request = {}
-    for row in rows:
+
+    def add_flat(row):
         if set(row) - allowed or not all(isinstance(row.get(key), str) and row.get(key).strip()
                                          for key in ("request_id", "clause_id", "result", "reason")):
-            return None
+            return False
         if not isinstance(row.get("evidence"), list):
-            return None
+            return False
+        if row.get("rating") is not None and type(row.get("rating")) is not int:
+            return False
         request_id = row["request_id"]
         group = by_request.setdefault(request_id, {
             "request_id": request_id,
@@ -170,6 +181,31 @@ def recover_flat_clause_sequence(content):
             "clauses": [],
         })
         group["clauses"].append({key: row[key] for key in ("clause_id", "result", "reason", "evidence")})
+        return True
+
+    for row in rows:
+        if set(row) == nested:
+            request_id = row.get("request_id")
+            row_rating = row.get("rating")
+            clauses = row.get("clauses")
+            if (not isinstance(request_id, str) or not request_id.strip()
+                    or (row_rating is not None and type(row_rating) is not int)
+                    or not isinstance(clauses, list)):
+                return None
+            group = by_request.setdefault(request_id, {
+                "request_id": request_id,
+                "rating": row_rating,
+                "clauses": [],
+            })
+            for clause in clauses:
+                if (not isinstance(clause, dict) or set(clause) != {"clause_id", "result", "reason", "evidence"}
+                        or not all(isinstance(clause.get(key), str) and clause.get(key).strip()
+                                   for key in ("clause_id", "result", "reason"))
+                        or not isinstance(clause.get("evidence"), list)):
+                    return None
+                group["clauses"].append(clause)
+        elif not add_flat(row):
+            return None
     return {"assessments": list(by_request.values())}
 
 
@@ -228,6 +264,26 @@ def recover_assessment_sequence(content):
     return {"assessments": first["assessments"] + extras}
 
 
+def _response_normalization_method(content, output):
+    """Return the existing audit label for a deterministic provider repair."""
+    if complete_object_prefix(content) == output:
+        return "complete_object_redundant_closers.v1"
+    if recover_assessment_sequence(content) == output:
+        return "assessment_sequence_recovery.v1"
+    if recover_flat_clause_sequence(content) == output:
+        return "flat_clause_sequence_recovery.v1"
+    if recover_extra_nested_closer(content) == output:
+        return "extra_nested_closer_recovery.v1"
+    repaired = _repair_closing_delimiters(content)
+    if repaired is not None:
+        try:
+            if json.loads(repaired) == output:
+                return "closing_delimiter_repair.v1"
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
 class AuditedProvider(OpenAICompatibleProvider):
     def __init__(self, profile):
         super().__init__(profile)
@@ -235,6 +291,7 @@ class AuditedProvider(OpenAICompatibleProvider):
         self.read_timeout = getattr(profile, "llm_read_timeout", None)
 
     def complete_json(self, system, user):
+        self.response_normalization = None
         payload = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         for name in ("temperature", "reasoning_effort"):
             value = getattr(self, name, None)
@@ -301,6 +358,9 @@ class AuditedProvider(OpenAICompatibleProvider):
             validation = "JSON_PARSE_FAILED"
             try:
                 output = extract_json(content, str(finish_reason or ""))
+                method = _response_normalization_method(content, output)
+                if method is not None:
+                    self.response_normalization = {"method": method, "raw_hash": digest(content)}
             except LLMError:
                 output, method = None, None
                 if finish_reason == "stop":
@@ -308,13 +368,13 @@ class AuditedProvider(OpenAICompatibleProvider):
                     if output is not None:
                         method = "complete_object_redundant_closers.v1"
                     else:
-                        output = recover_flat_clause_sequence(content)
+                        output = recover_assessment_sequence(content)
                         if output is not None:
-                            method = "flat_clause_sequence_recovery.v1"
+                            method = "assessment_sequence_recovery.v1"
                         else:
-                            output = recover_assessment_sequence(content)
+                            output = recover_flat_clause_sequence(content)
                             if output is not None:
-                                method = "assessment_sequence_recovery.v1"
+                                method = "flat_clause_sequence_recovery.v1"
                             else:
                                 output = recover_extra_nested_closer(content)
                                 if output is not None:

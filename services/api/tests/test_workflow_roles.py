@@ -148,19 +148,33 @@ def test_workflow_metrics_keep_wall_time_and_provider_time_separate():
     assert quality["tokens_known"] == 18
 
 
-def test_workflow_target_models_have_explicit_conservative_capacities():
+def test_saved_model_routes_have_explicit_capacities():
     from app.v2.capacity import get_capacity, planned_output_tokens
 
-    base_url = "http://47.118.177.109:8080/v1"
-    for model in ("DeepSeek-V4.1-Flash-HS", "qwen3.8-flash"):
-        capacity = get_capacity(base_url, model)
-        assert capacity["context_tokens"] == 1000000
-        assert capacity["max_output_tokens"] == 131072
-        assert "not an upstream capacity certification" in capacity["source_uri_or_config"]
+    gateway = "http://47.118.177.109:8080/v1"
+    expected = {
+        "glm-5.3-flash": 128000,
+        "DeepSeek-V4.1-Flash-HS": 393216,
+        "deepseek-flash": 393216,
+        "qwen3.7-flash": 131072,
+        "qwen3.8-flash": 131072,
+    }
+    for model, output_tokens in expected.items():
+        capacity = get_capacity(gateway, model)
+        expected_context = 1048576 if model in {"DeepSeek-V4.1-Flash-HS", "deepseek-flash"} else 1000000
+        assert capacity["context_tokens"] == expected_context
+        assert capacity["max_output_tokens"] == output_tokens
+        if model != "glm-5.3-flash":
+            assert "not an upstream capacity certification" in capacity["source_uri_or_config"]
         planned = planned_output_tokens(
-            type("Profile", (), {"llm_base_url": base_url, "llm_model": model,
+            type("Profile", (), {"llm_base_url": gateway, "llm_model": model,
                                  "llm_output_limit_tokens": None})(),
             None,
             capacity,
         )
-        assert planned["reserved_output_tokens"] == 131072
+        assert planned["reserved_output_tokens"] == output_tokens
+
+    direct = get_capacity("https://api.deepseek.com/v1", "deepseek-flash")
+    assert direct["context_tokens"] == 1048576
+    assert direct["max_output_tokens"] == 393216
+    assert "authenticated metadata" in direct["source_uri_or_config"]

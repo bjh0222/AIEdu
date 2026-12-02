@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
-from ..config import settings
+from ..config import GENERATION_TIMEOUT_SECONDS
 from ..db import SessionLocal
 from ..llm.service import AIService, AIServiceError
 from ..models import PropositionConfig
@@ -21,7 +21,7 @@ from .skills import entry as skill_entry, prompt_polish_skill
 
 
 PROMPT_POLISH_PREFIX = "prompt-polish:"
-PROMPT_POLISH_RUNNING_GRACE_SECONDS = max(settings.llm_timeout + 60, 300)
+PROMPT_POLISH_RUNNING_GRACE_SECONDS = GENERATION_TIMEOUT_SECONDS
 
 
 def _record_id(key: str) -> str:

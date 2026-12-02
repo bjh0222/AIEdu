@@ -21,6 +21,7 @@ type Finding = { finding_id: string; claim: string; status: string; severity_cla
 type PinState = { finding: Finding; n: number; ok: boolean; reason?: string; start?: number; end?: number };
 
 const ROLE: Record<string, string> = { tutorial: "教程", exercise: "练习", answer: "参考答案", paper: "试卷", cheatsheet: "速查", chapter: "章节", book_level: "全书层" };
+const CHAT_DRAG_CLOSE_THRESHOLD = 88;
 
 function useStablePrefs() {
   const [prefs, setPrefs] = useState<Prefs>(defaultPrefs);
@@ -69,6 +70,9 @@ export default function Reader({ taskId }: { taskId: string }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const chatPanelRef = useRef<HTMLDivElement>(null);
   const chatReturnFocusRef = useRef<HTMLElement | null>(null);
+  const chatDragRef = useRef<{ pointerId: number; startY: number; moved: boolean } | null>(null);
+  const suppressChatHandleClickRef = useRef(false);
+  const chatCloseTimerRef = useRef<number | null>(null);
 
   // 目录侧栏开合：未设置时按视口默认（桌面展开、平板折叠），设置后按持久化值。
   useEffect(() => {
@@ -307,6 +311,84 @@ export default function Reader({ taskId }: { taskId: string }) {
     return () => window.removeEventListener("keydown", toggleChat);
   }, []);
 
+  useEffect(() => () => {
+    if (chatCloseTimerRef.current !== null) window.clearTimeout(chatCloseTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!chatSheetOpen) return;
+    if (chatCloseTimerRef.current !== null) {
+      window.clearTimeout(chatCloseTimerRef.current);
+      chatCloseTimerRef.current = null;
+    }
+    suppressChatHandleClickRef.current = false;
+    const panel = chatPanelRef.current;
+    panel?.style.removeProperty("--chat-drag-y");
+    panel?.removeAttribute("data-dragging");
+  }, [chatSheetOpen]);
+
+  const setChatPanelDragOffset = (offset: number | null) => {
+    const panel = chatPanelRef.current;
+    if (!panel) return;
+    if (offset === null) {
+      panel.style.removeProperty("--chat-drag-y");
+      return;
+    }
+    panel.style.setProperty("--chat-drag-y", `${Math.round(offset * 10) / 10}px`);
+  };
+
+  const onChatHandlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    chatDragRef.current = { pointerId: event.pointerId, startY: event.clientY, moved: false };
+    suppressChatHandleClickRef.current = false;
+    setChatPanelDragOffset(0);
+    chatPanelRef.current?.setAttribute("data-dragging", "true");
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* 合成事件或旧浏览器不支持捕获 */ }
+  };
+
+  const onChatHandlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = chatDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dy = event.clientY - drag.startY;
+    if (Math.abs(dy) > 4) drag.moved = true;
+    const panelHeight = chatPanelRef.current?.getBoundingClientRect().height ?? 720;
+    const maxOffset = Math.max(72, panelHeight * 0.64);
+    // 只让把手捕获指针；向下阻尼跟随，向上留少量回弹余量，内容区仍保持独立滚动。
+    const resisted = dy >= 0 ? Math.min(maxOffset, dy * 0.82) : Math.max(-18, dy * 0.16);
+    setChatPanelDragOffset(resisted);
+  };
+
+  const endChatHandleDrag = (event: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
+    const drag = chatDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dy = event.clientY - drag.startY;
+    chatDragRef.current = null;
+    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* 指针已释放 */ }
+    const panel = chatPanelRef.current;
+    panel?.removeAttribute("data-dragging");
+    if (drag.moved) suppressChatHandleClickRef.current = true;
+
+    if (!cancelled && dy >= CHAT_DRAG_CLOSE_THRESHOLD) {
+      const panelHeight = panel?.getBoundingClientRect().height ?? 720;
+      setChatPanelDragOffset(panelHeight + 32);
+      chatCloseTimerRef.current = window.setTimeout(() => {
+        chatCloseTimerRef.current = null;
+        setChatSheetOpen(false);
+      }, 170);
+      return;
+    }
+    setChatPanelDragOffset(0);
+  };
+
+  const onChatHandleClick = () => {
+    if (suppressChatHandleClickRef.current) {
+      suppressChatHandleClickRef.current = false;
+      return;
+    }
+    setChatSheetOpen(false);
+  };
+
   const gotoPin = useCallback((n: number) => {
     document.querySelectorAll(".is-active").forEach((e) => e.classList.remove("is-active"));
     const el = document.querySelector<HTMLElement>(`[data-pin="${n}"], [data-pin-block="${n}"]`);
@@ -503,8 +585,12 @@ export default function Reader({ taskId }: { taskId: string }) {
         >
           <div className="scrim" onClick={() => setChatSheetOpen(false)} aria-hidden="true" />
           <div ref={chatPanelRef} className={`chat-sheet-panel${chatCompact ? " chat-sheet-compact" : ""}`} role="dialog" aria-modal="true" aria-label="AI 聊天" tabIndex={-1}>
-            <div className="drawer-grab" role="button" tabIndex={0} aria-label="收起问答面板"
-              onClick={() => setChatSheetOpen(false)}
+            <div className="drawer-grab" role="button" tabIndex={0} aria-label="收起问答面板，向下拖动可关闭"
+              onPointerDown={onChatHandlePointerDown}
+              onPointerMove={onChatHandlePointerMove}
+              onPointerUp={(event) => endChatHandleDrag(event)}
+              onPointerCancel={(event) => endChatHandleDrag(event, true)}
+              onClick={onChatHandleClick}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();

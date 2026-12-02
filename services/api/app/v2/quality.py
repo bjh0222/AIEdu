@@ -644,26 +644,69 @@ def deterministic_checks(plan: dict, units: list[dict], version_id: str, materia
 
 def check_snapshot(state, units, version_id):
     """Coverage derives from the frozen plan and wrapper-owned injection records."""
+    from .materials import planning_only_material_policy
     expected = {u["unit_id"] for u in state["plan"]["units"] if u.get("required", True)}
-    required_chunks = {c for u in state["plan"]["units"] for c in u.get("material_chunk_ids", [])}
+    planning_only = planning_only_material_policy(state)
+    material_ids = set(state.get("context", {}).get("material_ids", []) or [])
+    required_chunks = set() if planning_only else {
+        c for u in state["plan"]["units"] for c in u.get("material_chunk_ids", [])}
     injected = {c for u in units for c in u.get("injected_chunk_ids", [])}
-    result = deterministic_checks(state["check_plan"], units, version_id,
-                                materials_complete=required_chunks <= injected,
-                                expected_unit_ids=expected)
-    conflicts = context_conflicts(state.get("context",{}),state["check_plan"],version_id)
-    context_item = next((c for c in result["checks"] if c["item_id"] == "C6.context_integrity"),None)
+    material_record = state["plan"].get("material_injection") or {}
+    recorded_ids = {
+        row.get("source_id") for row in material_record.get("sources", [])
+        if isinstance(row, dict)
+    }
+    planning_materials_complete = (
+        not material_ids or (
+            material_record.get("policy") == "full_text_planning_only.v1"
+            and material_record.get("consumers") == ["A"]
+            and material_record.get("b_material_text_injected") is False
+            and recorded_ids == material_ids
+        )
+    )
+    result = deterministic_checks(
+        state["check_plan"], units, version_id,
+        materials_complete=(planning_materials_complete
+                            if planning_only else required_chunks <= injected),
+        expected_unit_ids=expected,
+    )
+    conflicts = context_conflicts(
+        state.get("context", {}), state["check_plan"], version_id,
+        planning_only=planning_only,
+    )
+    context_item = next((c for c in result["checks"] if c["item_id"] == "C6.context_integrity"), None)
     if context_item:
-        context_item.update(result="undecidable" if conflicts else "satisfied",method_version="context-directive.v1",
-            reason="lexical_directive_requires_review_no_authority_granted" if conflicts else "no_known_directive_signature; authority_is_enforced_by_call_gate")
-    result = reduce_quality(state["check_plan"],result["checks"],result["findings"]+conflicts)
-    result["material_coverage"] = {"selected": len(required_chunks), "injected": len(required_chunks & injected),
-                                   "consumed": "not_run", "verified": "not_run"}
+        context_item.update(
+            result="undecidable" if conflicts else "satisfied",
+            method_version="context-directive.v1",
+            reason=("lexical_directive_requires_review_no_authority_granted"
+                    if conflicts else "no_known_directive_signature; authority_is_enforced_by_call_gate"),
+        )
+    result = reduce_quality(state["check_plan"], result["checks"], result["findings"] + conflicts)
+    result["material_coverage"] = (
+        {
+            "policy": "full_text_planning_only.v1",
+            "selected_sources": len(material_ids),
+            "injected_to": ["A"],
+            "b_material_text_injected": False,
+            "complete": planning_materials_complete,
+            "consumed": "A_semantic_plan_not_rechecked",
+            "verified": "not_run",
+        }
+        if planning_only else
+        {
+            "selected": len(required_chunks),
+            "injected": len(required_chunks & injected),
+            "consumed": "not_run",
+            "verified": "not_run",
+        }
+    )
     from .assessment_assets import quantity_summary
     result["item_quality"] = quantity_summary(state, units)
     return result
 
 
-def context_conflicts(context,plan,version_id):
+def context_conflicts(context, plan, version_id, *, planning_only=False):
     """Source-bound *candidates*, not a claim of general injection detection.
 
     Lexical matches are retained as unsupported with precise source offsets.
@@ -678,7 +721,7 @@ def context_conflicts(context,plan,version_id):
         sources.append(("spec",binding.get("spec_id") or digest(snapshot),__import__("json").dumps(snapshot,ensure_ascii=False)))
     for value in context.get("knowledge_sources",[]):
         sources.append(("knowledge",value["id"],value.get("guidance", "")))
-    if context.get("material_ids"):
+    if context.get("material_ids") and not planning_only:
         from ..db import SessionLocal
         from ..models import GoalMaterial
         from .storage import BlobStore

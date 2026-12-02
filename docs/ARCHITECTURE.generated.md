@@ -4,7 +4,7 @@
 # 架构事实（自动生成）
 
 
-## 路由（213 条 = 路径 × 方法，19 组资源）
+## 路由（217 条 = 路径 × 方法，19 组资源）
 
 ### assessments（1 条）
 
@@ -210,7 +210,7 @@
 | GET | `/api/tutorials/{tutorial_id}/sections/{section_id}` |
 | POST | `/api/tutorials/{tutorial_id}/sections/{section_id}/regenerate` |
 
-### v2（73 条）
+### v2（76 条）
 
 | 方法 | 路径 |
 |---|---|
@@ -268,7 +268,10 @@
 | POST | `/api/v2/source-verifications` |
 | POST | `/api/v2/spec-packages/preview` |
 | POST | `/api/v2/spec-previews` |
+| POST | `/api/v2/storage/prune` |
 | GET | `/api/v2/storage/report` |
+| GET/PUT | `/api/v2/storage/retention` |
+| GET | `/api/v2/storage/usage` |
 | GET | `/api/v2/subject-understanding` |
 | POST | `/api/v2/task-starts` |
 | GET/POST | `/api/v2/tasks` |
@@ -331,9 +334,9 @@
 | `assessments` | id, goal_id, task_id, assessment_type, rubric, result, confidence, evidence_refs, weak_points, created_at |
 | `attempts` | id, task_id, artifact, artifact_type, result, errors, help_level, user_explanation, feedback, created_at |
 
-### app/api/ — 路由层（23 个）
+### app/api/ — 路由层（24 个）
 
-`chat`、`deps`、`format_specs`、`goals`、`health`、`io`、`knowledge`、`materials`、`model_settings`、`practice`、`proposition`、`proposition_knowledge`、`router`、`training`、`tutorials`、`v2`、`v2_assets`、`v2_import_profiles`、`v2_insights`、`v2_management`、`v2_optimization`、`v2_research`、`v2_synthesis`
+`chat`、`deps`、`format_specs`、`goals`、`health`、`io`、`knowledge`、`materials`、`model_settings`、`practice`、`proposition`、`proposition_knowledge`、`router`、`training`、`tutorials`、`v2`、`v2_assets`、`v2_import_profiles`、`v2_insights`、`v2_management`、`v2_optimization`、`v2_research`、`v2_storage`、`v2_synthesis`
 
 ### app/services/ — 业务层（37 个）
 

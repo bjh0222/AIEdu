@@ -10,10 +10,47 @@ def test_planning_skill_requires_task_specific_integration_plan():
     from app.v2.planning import skill
 
     value = skill()
-    assert value["version"] == 7
+    assert value["version"] == 10
+    assert "Reference-material consumption and self-contained planning" in value["instructions"]
+    assert "not supplied to B, C, repair, synthesis or export" in value["instructions"]
+    assert "material_analysis" in value["instructions"]
     assert "integration_plan" in value["instructions"]
     assert "whole_tutorial_summary" in value["instructions"]
     assert "not a template field to copy" in value["instructions"]
+
+
+def test_A_gets_bound_assets_and_import_projection_separates_quality_from_material():
+    from app.v2.planning import planning_bound_assets, planning_import_projection
+
+    ctx = context()
+    ctx.update({
+        "subject_understanding": {"composition_hash": "s" * 64, "general": {}, "subjects": []},
+        "evaluation_frameworks": {"frameworks": [{"id": "framework"}]},
+        "import_understanding": [{
+            "binding_hash": "b" * 64,
+            "profile": {"id": "material-profile", "version": 1, "hash": "p" * 64,
+                        "content": {"knowledge": {"structure": ["actual material"]}}},
+            "rubric": {"id": "material-rubric", "version": 1, "hash": "r" * 64,
+                       "content": {"rubric_id": "material-rubric", "dimensions": [
+                           {"dimension_id": "d1", "name": "material dimension", "scope": "knowledge",
+                            "construct_definition": "audit-only definition", "indicators": [{"indicator_id": "i"}]}
+                       ], "scope_reviews": [{"huge": "audit-only review"}],
+                       "dimension_scopes": {"d1": {"domains": ["math_logic"]}}}},
+        }],
+    })
+    assets = planning_bound_assets(ctx)
+    assert assets["spec_bindings"] == ctx["spec_bindings"]
+    assert assets["quality_profiles"][0]["profile_hash"] == ctx["quality_profiles"][0]["profile_hash"]
+    assert assets["subject_understanding"]["composition_hash"] == "s" * 64
+    assert assets["evaluation_frameworks"]["frameworks"][0]["id"] == "framework"
+
+    projected = planning_import_projection(ctx["import_understanding"])
+    assert projected[0]["profile"]["content"]["knowledge"]["structure"] == ["actual material"]
+    assert projected[0]["rubric"]["content"]["dimensions"] == [
+        {"dimension_id": "d1", "name": "material dimension", "scope": "knowledge"}
+    ]
+    assert "scope_reviews" not in projected[0]["rubric"]["content"]
+    assert "dimension_scopes" not in projected[0]["rubric"]["content"]
 
 
 def profile(domain="math_logic"):

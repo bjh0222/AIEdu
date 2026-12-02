@@ -2866,6 +2866,154 @@
         "title": "Proposal",
         "type": "object"
       },
+      "PrunePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_mode": {
+            "enum": [
+              "protected",
+              "full"
+            ],
+            "title": "Backup Mode",
+            "type": "string"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "database": {
+            "title": "Database",
+            "type": "string"
+          },
+          "deleted_rows": {
+            "title": "Deleted Rows",
+            "type": "integer"
+          },
+          "dry_run": {
+            "const": true,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "boolean"
+          },
+          "execution": {
+            "const": "offline_cli_required",
+            "title": "Execution",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "requires_full_scan": {
+            "title": "Requires Full Scan",
+            "type": "boolean"
+          },
+          "retention_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention Days"
+          },
+          "will_free_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Will Free Bytes"
+          }
+        },
+        "required": [
+          "dry_run",
+          "requires_full_scan",
+          "estimated",
+          "blockers",
+          "deleted_rows",
+          "will_free_bytes",
+          "retention_days",
+          "database",
+          "command",
+          "reason",
+          "execution",
+          "backup_mode"
+        ],
+        "title": "PrunePreview",
+        "type": "object"
+      },
+      "PruneRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "default": true,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "full_scan": {
+            "default": false,
+            "title": "Full Scan",
+            "type": "boolean"
+          },
+          "keep_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Days"
+          },
+          "targets": {
+            "items": {
+              "const": "delta",
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "title": "PruneRequest",
+        "type": "object"
+      },
       "QuarantineCall": {
         "additionalProperties": false,
         "properties": {
@@ -3200,6 +3348,164 @@
           "checkpoint_hash"
         ],
         "title": "Resume",
+        "type": "object"
+      },
+      "RetentionUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "backups_keep": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backups Keep"
+          },
+          "delta_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Days"
+          },
+          "dispatch_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatch Days"
+          },
+          "expected_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Hash"
+          },
+          "logs_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logs Days"
+          }
+        },
+        "title": "RetentionUpdate",
+        "type": "object"
+      },
+      "RetentionView": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_cleanup": {
+            "const": false,
+            "title": "Auto Cleanup",
+            "type": "boolean"
+          },
+          "backups_keep": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backups Keep"
+          },
+          "delta_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Days"
+          },
+          "dispatch_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatch Days"
+          },
+          "last_prune": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Prune"
+          },
+          "logs_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logs Days"
+          },
+          "policy_hash": {
+            "title": "Policy Hash",
+            "type": "string"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "delta_days",
+          "dispatch_days",
+          "logs_days",
+          "backups_keep",
+          "schema_version",
+          "policy_hash",
+          "auto_cleanup"
+        ],
+        "title": "RetentionView",
         "type": "object"
       },
       "Review": {
@@ -3991,6 +4297,145 @@
           "confirmed_context_hash"
         ],
         "title": "StartRun",
+        "type": "object"
+      },
+      "StorageBreakdownItem": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "minimum": 0.0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "domain": {
+            "enum": [
+              "user_assets",
+              "run_artifacts",
+              "config"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "domain",
+          "bytes",
+          "estimated",
+          "detail"
+        ],
+        "title": "StorageBreakdownItem",
+        "type": "object"
+      },
+      "StorageUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "breakdown": {
+            "items": {
+              "$ref": "#/components/schemas/StorageBreakdownItem"
+            },
+            "title": "Breakdown",
+            "type": "array"
+          },
+          "config_bytes": {
+            "minimum": 0.0,
+            "title": "Config Bytes",
+            "type": "integer"
+          },
+          "database_bytes": {
+            "minimum": 0.0,
+            "title": "Database Bytes",
+            "type": "integer"
+          },
+          "database_parts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Database Parts",
+            "type": "object"
+          },
+          "growth_basis": {
+            "title": "Growth Basis",
+            "type": "string"
+          },
+          "growth_per_run_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Growth Per Run Bytes"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/RetentionView"
+          },
+          "run_artifacts_bytes": {
+            "minimum": 0.0,
+            "title": "Run Artifacts Bytes",
+            "type": "integer"
+          },
+          "skipped_reparse_entries": {
+            "title": "Skipped Reparse Entries",
+            "type": "integer"
+          },
+          "total_bytes": {
+            "minimum": 0.0,
+            "title": "Total Bytes",
+            "type": "integer"
+          },
+          "user_assets_bytes": {
+            "minimum": 0.0,
+            "title": "User Assets Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "as_of",
+          "total_bytes",
+          "user_assets_bytes",
+          "run_artifacts_bytes",
+          "config_bytes",
+          "database_bytes",
+          "database_parts",
+          "breakdown",
+          "blockers",
+          "growth_per_run_bytes",
+          "growth_basis",
+          "skipped_reparse_entries",
+          "retention"
+        ],
+        "title": "StorageUsage",
         "type": "object"
       },
       "SubjectBinding": {
@@ -4941,13 +5386,13 @@
             "type": "string"
           },
           "previous_read_timeout_seconds": {
-            "maximum": 600.0,
+            "maximum": 1800.0,
             "minimum": 5.0,
             "title": "Previous Read Timeout Seconds",
             "type": "integer"
           },
           "read_timeout_seconds": {
-            "maximum": 600.0,
+            "maximum": 1800.0,
             "minimum": 5.0,
             "title": "Read Timeout Seconds",
             "type": "integer"
@@ -8960,6 +9405,78 @@
         ]
       }
     },
+    "/api/v2/storage/prune": {
+      "post": {
+        "operationId": "preview_storage_prune_api_v2_storage_prune_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PruneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrunePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Preview Storage Prune",
+        "tags": [
+          "storage.v2"
+        ]
+      }
+    },
     "/api/v2/storage/report": {
       "get": {
         "operationId": "storage_report_api_v2_storage_report_get",
@@ -8981,6 +9498,128 @@
         "summary": "Storage Report",
         "tags": [
           "assets.v2"
+        ]
+      }
+    },
+    "/api/v2/storage/retention": {
+      "get": {
+        "operationId": "storage_retention_api_v2_storage_retention_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Storage Retention",
+        "tags": [
+          "storage.v2"
+        ]
+      },
+      "put": {
+        "operationId": "update_storage_retention_api_v2_storage_retention_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetentionUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Update Storage Retention",
+        "tags": [
+          "storage.v2"
+        ]
+      }
+    },
+    "/api/v2/storage/usage": {
+      "get": {
+        "operationId": "storage_usage_api_v2_storage_usage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Storage Usage",
+        "tags": [
+          "storage.v2"
         ]
       }
     },

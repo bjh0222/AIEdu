@@ -150,10 +150,54 @@ def test_a0_a1_prompts_are_separate_and_strategy_preserves_user_and_autonomous_i
 
     assert "teaching_arrangement" not in A0_RESEARCH_STRATEGY_PROMPT
     assert "blueprint" in A1_BLUEPRINT_INSTRUCTION
+    assert '"evidence_records"' in A1_BLUEPRINT_INSTRUCTION
+    assert "不要返回 teaching_arrangement" in A1_BLUEPRINT_INSTRUCTION
     value = research_strategy(_strategy())
     assert value["content"]["user_requirements"] == ["Prefer official education sources."]
     assert value["content"]["autonomous_additions"][0]["direction_id"] == "d2"
     assert value["hash"] == digest(value["content"])
+
+
+def test_blueprint_contract_requires_separate_blueprint_and_evidence_top_level():
+    from pydantic import ValidationError
+    from app.v2.planning import BlueprintContractOutput
+
+    schema = BlueprintContractOutput.model_json_schema()
+    assert set(schema["required"]) == {"blueprint", "evidence_records"}
+    with pytest.raises(ValidationError):
+        BlueprintContractOutput.model_validate({"teaching_arrangement": _teaching()})
+
+
+def test_worker_generates_blueprint_in_a_separate_owned_stage(monkeypatch):
+    from app.v2 import inference, worker
+
+    calls = []
+    def invoke(*args, **kw):
+        calls.append(kw)
+        return {"blueprint": _blueprint(), "evidence_records": [_evidence()]}, {"call_id": "blueprint-call"}
+    monkeypatch.setattr(inference, "invoke", invoke)
+    state = {
+        "research_strategy": {"content": {"necessity": "required"}},
+        "research_result": {"sources": [], "source_claims": []},
+        "context": {"context_hash": "c" * 64},
+        "plan": {"plan_hash": "p" * 64},
+    }
+    result = {"material_analysis": {"method_version": "A-material-analysis.v1", "decisions": []}}
+    teaching = {"content": _teaching()}
+    merged, correction = worker.ensure_a1_blueprint(
+        "run", "worker", 0, state, result, teaching,
+        context={"quality_profiles": [], "spec_bindings": [], "subject_understanding": None,
+                 "evaluation_frameworks": None},
+        provider_factory=None, entries=[], planning_skill={"skill_id": "teaching-arrangement", "version": 10, "hash": "h" * 64},
+    )
+    assert [call["stage"] for call in calls] == ["blueprint_planning"]
+    assert calls[0]["data"]["bound_assets"]["quality_profiles"] == []
+    assert set(calls[0]["data"]["planning_skill_ref"]) == {"skill_id", "version", "hash"}
+    assert "instructions" not in calls[0]["data"]["planning_skill_ref"]
+    assert merged["blueprint"]["method_version"] == "A1-blueprint.v1"
+    assert merged["evidence_records"][0]["evidence_id"] == "e1"
+    assert merged["blueprint_contract_audit"]["new_provider_dispatch"] is True
+    assert correction is None
 
 
 def test_a0_allows_autonomous_strategy_to_name_more_than_three_queries():

@@ -8,6 +8,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from ..config import GENERATION_TIMEOUT_SECONDS
+
 SCHEMA = "aiedu.task-run.v2"
 CANONICAL = "aiedu.canonical-json.v1"
 
@@ -144,8 +146,8 @@ class QuarantineUnknown(Revision):
 class TransportRetry(Contract):
     call_id: UUID
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    previous_read_timeout_seconds: int = Field(ge=5, le=600)
-    read_timeout_seconds: int = Field(ge=5, le=600)
+    previous_read_timeout_seconds: int = Field(ge=5, le=GENERATION_TIMEOUT_SECONDS)
+    read_timeout_seconds: int = Field(ge=5, le=GENERATION_TIMEOUT_SECONDS)
     acknowledge_possible_duplicate_cost: bool = False
 
 

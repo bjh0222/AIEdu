@@ -20,6 +20,11 @@ from ..db import Base
 from .contracts import DomainError, canonical, digest, sha
 
 
+def utc_now_text() -> str:
+    """Canonical timestamp shared by ORM rows and SQLite triggers."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%fZ")
+
+
 class CallDispatch(Base):
     __tablename__ = "generation_call_dispatches"
     call_id = Column(String(36), primary_key=True)
@@ -87,8 +92,7 @@ class MigrationDelta(Base):
     before_bytes = Column(Integer, nullable=True)
     after_bytes = Column(Integer, nullable=True)
     payload_state = Column(String(16), default="full", nullable=False)
-    created_at = Column(String(40), nullable=True,
-                        default=lambda: datetime.now(timezone.utc).isoformat())
+    created_at = Column(String(40), nullable=True, default=utc_now_text)
 
 
 DELTA_SCHEMA_V1 = "aiedu.delta.v1"
@@ -186,6 +190,41 @@ def _byte_sum_sql(columns, operation: str, side: str = "OLD") -> str:
     return "(" + "+".join(terms or ["0"]) + ")"
 
 
+def install_delta_integrity_guard(connection) -> None:
+    """Enforce the model's NOT NULL payload_state contract on migrated tables.
+
+    SQLite cannot add NOT NULL to an existing column with ALTER TABLE. The
+    startup migration adds the column with NOT NULL for fresh databases; this
+    guard closes the same hole for databases upgraded from older schemas.
+    """
+    if connection.dialect.name != "sqlite":
+        return
+    names = {r[0] for r in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "migration_delta_log" not in names:
+        return
+    statements = {
+        "aiedu_delta_payload_state_insert": (
+            "CREATE TRIGGER IF NOT EXISTS aiedu_delta_payload_state_insert "
+            "BEFORE INSERT ON migration_delta_log "
+            "WHEN NEW.payload_state IS NULL BEGIN "
+            "SELECT RAISE(ABORT, 'DELTA_PAYLOAD_STATE_REQUIRED'); END"
+        ),
+        "aiedu_delta_payload_state_update": (
+            "CREATE TRIGGER IF NOT EXISTS aiedu_delta_payload_state_update "
+            "BEFORE UPDATE OF payload_state ON migration_delta_log "
+            "WHEN NEW.payload_state IS NULL BEGIN "
+            "SELECT RAISE(ABORT, 'DELTA_PAYLOAD_STATE_REQUIRED'); END"
+        ),
+    }
+    for name, sql in statements.items():
+        existing = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+        ).scalar()
+        if existing and existing.replace("CREATE TRIGGER", "CREATE TRIGGER IF NOT EXISTS", 1) != sql:
+            connection.exec_driver_sql('DROP TRIGGER "' + name + '"')
+        connection.exec_driver_sql(sql)
+
+
 def install_delta_triggers(connection, mode: str | None = None):
     """Journal SQLite writers atomically.
 
@@ -202,6 +241,7 @@ def install_delta_triggers(connection, mode: str | None = None):
     names = {r[0] for r in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
     if "migration_delta_log" not in names:
         return
+    install_delta_integrity_guard(connection)
     for table in Base.metadata.sorted_tables:
         if table.name == "migration_delta_log" or table.name not in names:
             continue
@@ -266,6 +306,31 @@ def install_delta_triggers(connection, mode: str | None = None):
             if existing and existing.replace("CREATE TRIGGER", "CREATE TRIGGER IF NOT EXISTS", 1) != sql:
                 connection.exec_driver_sql("DROP TRIGGER " + trigger)
             connection.exec_driver_sql(sql)
+
+
+def verify_delta_triggers(connection, mode: str | None = None) -> None:
+    """Fail startup instead of silently running with stale trigger definitions."""
+    if connection.dialect.name != "sqlite":
+        return
+    selected_mode = (mode or settings.v2_delta_mode).strip().lower()
+    names = {r[0] for r in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "migration_delta_log" not in names:
+        return
+    missing = []
+    for table in Base.metadata.sorted_tables:
+        if table.name == "migration_delta_log" or table.name not in names:
+            continue
+        summary = selected_mode == "summary" and table.name in DELTA_SUMMARY_TABLES
+        wanted_version = DELTA_SCHEMA_V2 if summary else DELTA_SCHEMA_V1
+        for operation in ("insert", "update", "delete"):
+            name = "aiedu_delta_" + table.name + "_" + operation
+            sql = connection.exec_driver_sql(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+            ).scalar()
+            if not sql or wanted_version not in sql:
+                missing.append(name)
+    if missing:
+        raise RuntimeError("DELTA_TRIGGER_DEPLOYMENT_INCOMPLETE: " + ", ".join(sorted(missing)))
 
 
 class BlobStore:

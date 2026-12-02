@@ -27,6 +27,10 @@ type ModelSettings = {
   workflow_roles?: Record<WorkflowRoleKey, WorkflowRoleStatus>;
   workflow_role_assignments?: Partial<Record<WorkflowRoleKey, string>>;
 };
+type StorageBreakdown = { key: string; label: string; domain: "user_assets" | "run_artifacts" | "config"; bytes: number; estimated: boolean; detail: string };
+type Retention = { delta_days: number | null; dispatch_days: number | null; logs_days: number | null; backups_keep: number | null; schema_version: string; policy_hash: string; auto_cleanup: false; updated_at?: string | null; last_prune?: Record<string, unknown> | null };
+type StorageUsage = { as_of: string; total_bytes: number; user_assets_bytes: number; run_artifacts_bytes: number; config_bytes: number; database_bytes: number; database_parts: Record<string, number>; breakdown: StorageBreakdown[]; blockers: string[]; growth_per_run_bytes: number | null; growth_basis: string; skipped_reparse_entries: number; retention: Retention };
+type PrunePreview = { dry_run: true; requires_full_scan: boolean; estimated: boolean; blockers: string[]; deleted_rows: number; will_free_bytes: number | null; retention_days: number | null; database: string; command: string | null; reason: string; execution: "offline_cli_required"; backup_mode: "protected" | "full"; note?: string | null };
 const WORKFLOW_ROLE_KEYS: WorkflowRoleKey[] = ["understanding_planning", "generation_repair", "quality", "chat"];
 const WORKFLOW_ROLE_TEXT: Record<WorkflowRoleKey, string> = {
   understanding_planning: "理解与规划",
@@ -64,6 +68,17 @@ export default function Settings() {
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [managementRevision, setManagementRevision] = useState(0);
+  const [storage, setStorage] = useState<StorageUsage | null>(null);
+  const [retention, setRetention] = useState<Retention | null>(null);
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageError, setStorageError] = useState("");
+  const [prunePreview, setPrunePreview] = useState<PrunePreview | null>(null);
+
+  const loadStorage = () => {
+    Promise.all([get<StorageUsage>("/storage/usage"), get<Retention>("/storage/retention")])
+      .then(([u, r]) => { setStorage(u); setRetention(r); setStorageError(""); })
+      .catch((e) => setStorageError(explain(e)));
+  };
 
   const load = () => {
     get<ModelSettings>("/model-settings").then((m) => {
@@ -82,7 +97,7 @@ export default function Settings() {
     }).catch((e) => { setBackendDown(true); setError(explain(e)); });
   };
   useEffect(() => {
-    const t = setTimeout(() => { setPrefs(readPrefs()); load(); }, 0);
+    const t = setTimeout(() => { setPrefs(readPrefs()); load(); loadStorage(); }, 0);
     return () => clearTimeout(t);
   }, []);
 
@@ -135,6 +150,47 @@ export default function Settings() {
   async function select(id: string | null) {
     if (!models) return;
     await writeConfig("select", { profile_id: id }, "已切换");
+  }
+
+  async function saveRetention() {
+    if (!retention || storageBusy) return;
+    setStorageBusy(true); setStorageError("");
+    try {
+      await act("PUT", "/storage/retention", {
+        delta_days: retention.delta_days,
+        dispatch_days: retention.dispatch_days,
+        logs_days: retention.logs_days,
+        backups_keep: retention.backups_keep,
+        expected_hash: retention.policy_hash,
+      }, { kind: "storage_retention" });
+      toast("存储保留策略已保存");
+      await loadStorage();
+    } catch (err) { setStorageError(explain(err)); }
+    finally { setStorageBusy(false); }
+  }
+
+  async function previewPrune() {
+    if (!retention || storageBusy) return;
+    setStorageBusy(true); setStorageError("");
+    try {
+      const preview = await post<PrunePreview>("/storage/prune", {
+        dry_run: true,
+        keep_days: retention.delta_days,
+        full_scan: false,
+        targets: ["delta"],
+      });
+      setPrunePreview(preview);
+    } catch (err) { setStorageError(explain(err)); }
+    finally { setStorageBusy(false); }
+  }
+
+  function formatBytes(bytes: number) {
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes;
+    let index = -1;
+    do { value /= 1024; index += 1; } while (value >= 1024 && index < units.length - 1);
+    return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[index]}`;
   }
 
   return (
@@ -323,6 +379,86 @@ export default function Settings() {
                 <p className="hint">背景资料不是掌握程度测量；具体教学偏好和困惑请在阅读页反馈。</p>
                 <button className="btn btn-sm" disabled={busy || Boolean(pending)}>保存背景资料</button>
               </form>
+            </section>
+          )}
+
+          {storage && retention ? (
+            <section className="panel panel-pad" style={{ display: "grid", gap: 12 }} aria-labelledby="s-storage">
+              <h2 className="sub" id="s-storage">存储与数据</h2>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+                <div><span className="hint">总占用</span><div className="num"><b>{formatBytes(storage.total_bytes)}</b></div></div>
+                <div><span className="hint">教程与资料</span><div className="num"><b>{formatBytes(storage.user_assets_bytes)}</b></div></div>
+                <div><span className="hint">运行记录</span><div className="num"><b>{formatBytes(storage.run_artifacts_bytes)}</b></div></div>
+              </div>
+              <p className="hint">运行记录清理不会删除教程、版本、资料和导出。数据库内容按逻辑大小估算；页面不会在运行中直接删除主库。</p>
+              <div className="field">
+                <label htmlFor="storage-days">运行审计保留期</label>
+                <select
+                  id="storage-days"
+                  value={retention.delta_days ?? 0}
+                  disabled={storageBusy}
+                  onChange={(e) => setRetention({ ...retention, delta_days: Number(e.target.value) || null })}
+                >
+                  <option value={7}>7 天</option>
+                  <option value={14}>14 天</option>
+                  <option value={30}>30 天</option>
+                  <option value={0}>永久保留（不自动清理）</option>
+                </select>
+                <p className="hint">按用户裁定默认 14 天，不自动执行；真正删除必须停服并通过离线 CLI 确认备份与完整性检查。</p>
+                <div><button className="btn btn-sm" disabled={storageBusy} onClick={() => void saveRetention()}>保存保留策略</button></div>
+              </div>
+              <div className="field">
+                <label htmlFor="backup-keep">保护表备份保留份数</label>
+                <select
+                  id="backup-keep"
+                  value={retention.backups_keep ?? 0}
+                  disabled={storageBusy}
+                  onChange={(e) => setRetention({ ...retention, backups_keep: Number(e.target.value) || null })}
+                >
+                  <option value={1}>1 份（推荐，控制总占用）</option>
+                  <option value={2}>2 份</option>
+                  <option value={3}>3 份</option>
+                  <option value={0}>永久保留，不自动删除旧备份</option>
+                </select>
+                <p className="hint">只管理 `delta-prune-*.db` 保护表备份；旧备份要等下一次成功清理并验证新备份后才删除。其他历史备份不受影响。</p>
+              </div>
+              {storage.blockers.length > 0 && <div className="banner banner-warn" role="status"><div><b>当前不可清理。</b> {storage.blockers.join("，")}</div></div>}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button className="btn btn-sm" disabled={storageBusy || retention.delta_days === null || storage.blockers.length > 0} onClick={() => void previewPrune()}>生成清理预览（只读）</button>
+                {storageBusy && <span className="hint">读取中…</span>}
+              </div>
+              {storageError && <p className="err" role="alert">{storageError}</p>}
+              {prunePreview && (
+                <div className="panel" style={{ padding: 12, display: "grid", gap: 8 }}>
+                  <b>{prunePreview.estimated ? "快速行数结果" : "完整读取结果"}</b>
+                  <p className="hint" style={{ margin: 0 }}>
+                    预计可删行：{prunePreview.deleted_rows}
+                    {prunePreview.will_free_bytes !== null ? `；审计载荷约 ${formatBytes(prunePreview.will_free_bytes)}` : "；实际释放字节由离线 CLI 计算"}
+                    {prunePreview.requires_full_scan ? "（行数按当前策略统计；释放字节和执行前完整核验由离线 CLI 完成）" : ""}
+                  </p>
+                  {prunePreview.blockers.length > 0 && <p className="err" style={{ margin: 0 }}>阻断：{prunePreview.blockers.join("，")}</p>}
+                  <p className="hint" style={{ margin: 0 }}>备份模式：{prunePreview.backup_mode === "protected" ? "保护表小备份（不复制待删除 delta 大表）" : "整库备份"}</p>
+                  {prunePreview.command && <code style={{ display: "block", overflowX: "auto", fontSize: 11, padding: 8, background: "var(--sunk)", borderRadius: 6 }}>{prunePreview.command}</code>}
+                  {prunePreview.command && <div><button className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(prunePreview.command ?? "")}>复制离线命令</button></div>}
+                  <p className="hint" style={{ margin: 0 }}>网页只生成命令，不会替你在运行中的实例里执行删除。</p>
+                </div>
+              )}
+              <details>
+                <summary>查看空间明细</summary>
+                <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+                  {storage.breakdown.map((item) => (
+                    <div key={item.key} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13 }}>
+                      <span title={item.detail}>{item.label}{item.estimated ? "（估算）" : ""}</span>
+                      <span className="num">{formatBytes(item.bytes)}</span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            </section>
+          ) : (
+            <section className="panel panel-pad" style={{ display: "grid", gap: 10 }} aria-labelledby="s-storage">
+              <h2 className="sub" id="s-storage">存储与数据</h2>
+              <p className="muted">{storageError || "正在读取存储信息…"}</p>
             </section>
           )}
 

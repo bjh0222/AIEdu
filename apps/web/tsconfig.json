@@ -76,7 +76,13 @@
     ".next-e2e-reader-fix/types/**/*.ts",
     ".next-e2e-reader-fix/dev/types/**/*.ts",
     ".next-e2e-reader-fix2/types/**/*.ts",
-    ".next-e2e-reader-fix2/dev/types/**/*.ts"
+    ".next-e2e-reader-fix2/dev/types/**/*.ts",
+    ".next-reader-b-mobile/types/**/*.ts",
+    ".next-reader-b-mobile/dev/types/**/*.ts",
+    ".next-reader-b-splash/types/**/*.ts",
+    ".next-reader-b-splash/dev/types/**/*.ts",
+    ".next-agent-a/types/**/*.ts",
+    ".next-agent-a/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
