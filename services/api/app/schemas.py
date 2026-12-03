@@ -1010,6 +1010,16 @@ class ReaderChatContextUnit(BaseModel):
     unit_id: str = Field(min_length=1, max_length=100)
     title: str = Field(default="", max_length=300)
     body: str = Field(min_length=1, max_length=200000)
+    # New clients bind the submitted body to a frozen version unit. These are
+    # optional for wire compatibility; the backend enforces them in strict mode.
+    unit_hash: Optional[str] = Field(default=None, max_length=128)
+    body_hash: Optional[str] = Field(default=None, max_length=128)
+
+
+class ReaderChatQuoteBinding(BaseModel):
+    unit_id: str = Field(min_length=1, max_length=100)
+    unit_hash: str = Field(min_length=1, max_length=128)
+    quote_hash: str = Field(min_length=1, max_length=128)
 
 
 class ChatRequest(BaseModel):
@@ -1018,6 +1028,8 @@ class ChatRequest(BaseModel):
     section_id: Optional[str] = None
     task_id: Optional[str] = Field(default=None, max_length=100)
     artifact_id: Optional[str] = Field(default=None, max_length=100)
+    version_id: Optional[str] = Field(default=None, max_length=100)
+    content_hash: Optional[str] = Field(default=None, max_length=128)
     question: str = Field(min_length=1, max_length=20000)
     # New reader clients send exactly one of the three current-context scopes.
     # The legacy scopes remain accepted so older saved clients stay compatible.
@@ -1027,12 +1039,11 @@ class ChatRequest(BaseModel):
     ] = "current_unit"
     context_units: list[ReaderChatContextUnit] = Field(default_factory=list, max_length=50)
     selected_quote: Optional[str] = Field(default=None, max_length=10000)
+    quote_binding: Optional[ReaderChatQuoteBinding] = None
 
     @model_validator(mode="after")
     def validate_reader_context_scope(self):
         if self.context_scope == "current_quote":
-            if not (self.selected_quote or "").strip():
-                raise ValueError("current_quote requires selected_quote")
             if self.context_units:
                 raise ValueError("current_quote must not include context_units")
         elif self.context_scope in {"current_section", "current_chapter"} and len(self.context_units) != 1:
@@ -1046,6 +1057,10 @@ class ChatMessageOut(BaseModel):
     content: str
     created_at: Optional[str] = None
     demo: bool = False
+    artifact_id: Optional[str] = None
+    version_id: Optional[str] = None
+    content_hash: Optional[str] = None
+    binding_status: Optional[Literal["verified", "legacy_unverified"]] = None
 
 
 # ---------------------------------------------------------------- io

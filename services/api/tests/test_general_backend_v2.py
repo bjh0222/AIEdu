@@ -162,15 +162,19 @@ def test_claim_identity_is_stable_across_quality_versions():
     assert one["normalized_claim_hash"] == two["normalized_claim_hash"]
 
 
-def test_same_family_cannot_be_independent(client, monkeypatch):
-    from app.v2 import model_roles
+def test_same_family_review_executes_but_is_not_independent(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.v2 import checker, model_roles
     from app.model_settings import save_profile, ModelProfile
     save_profile(ModelProfile(id="same", name="same", base_url="https://example.test/v1", model="another", api_key="test", model_family="deepseek"))
     monkeypatch.setattr(model_roles, "role_config", lambda: ({"same": {"id": "same", "name": "same", "base_url": "https://example.test/v1",
         "model": "another", "api_key": "test", "timeout": 120, "model_family": "deepseek"}}, {"review": "same"}))
-    from app.v2.contracts import DomainError
-    with pytest.raises(DomainError, match="MODEL_FAMILY_NOT_INDEPENDENT"):
-        model_roles.for_role("review", independent_of=["deepseek"])
+    profile = model_roles.for_role("review")
+    assert profile.llm_model_family == "deepseek"
+    assert checker.family_independent(
+        SimpleNamespace(llm_model_family="deepseek"),
+        SimpleNamespace(llm_model_family="deepseek"),
+    ) is False
 
 
 def test_saved_roles_override_private_defaults_and_keep_private_only_roles(tmp_path, monkeypatch):
@@ -200,9 +204,7 @@ def test_saved_roles_override_private_defaults_and_keep_private_only_roles(tmp_p
     assert profiles["generation"]["api_key"] == "test"
     assert roles["blind_solver"] == "review"
     assert model_roles.for_role("blind_solver").llm_model_family == "glm"
-    from app.v2.contracts import DomainError
-    with pytest.raises(DomainError, match="MODEL_FAMILY_NOT_INDEPENDENT"):
-        model_roles.for_role("review", independent_of=["deepseek"])
+    assert model_roles.for_role("review").llm_profile_id == "generation"
 
 
 def test_api_saved_role_choices_match_readback_and_runtime(client, tmp_path, monkeypatch):

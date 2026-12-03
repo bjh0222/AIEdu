@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Capabilities } from "@/lib/v2/api";
-import { ApiError, UnknownOutcomeError, explain, getReceipt, newKey, act } from "@/lib/v2/client";
+import { ApiError, act, explain, isUnknownActionOutcome, sha256Hex } from "@/lib/v2/client";
+import { useActionReceipts } from "@/lib/v2/use-action-receipt";
+import ActionReceiptNotice from "@/components/ui/ActionReceiptNotice";
 
 type Conflict = { code?: string; artifact_role?: string; scene?: string; [k: string]: unknown };
 type PolishResponse = {
@@ -16,6 +18,8 @@ type PolishResponse = {
 function pendingPlaceholder(item: string): string {
   return item.startsWith("【待裁决｜") ? item : `【待裁决｜大方向事项】${item}`;
 }
+
+const START_ACTION_KINDS = ["task_start", "create_task", "upload_material", "patch_input", "confirm", "start_run"] as const;
 
 const SCENE_TEXT: Record<string, string> = {
   default_tutorial: "通用教程", knowledge_tutorial: "知识讲解", practical_tutorial: "实践操作", reading_guide: "阅读指引",
@@ -42,17 +46,12 @@ export default function NewTask() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [polishing, setPolishing] = useState(false);
-  const [polishError, setPolishError] = useState("");
   const [pendingDecisions, setPendingDecisions] = useState<string[]>([]);
-  const [polishUnknownKey, setPolishUnknownKey] = useState<string | null>(null);
-  const [unknownKey, setUnknownKey] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<{ taskId: string; list: Conflict[] } | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [research, setResearch] = useState(true);
   const [callBudget, setCallBudget] = useState<number | null>(null);
-  const keyRef = useRef<string>("");
-  const bodyRef = useRef<string>("");
 
   useEffect(() => {
     api.capabilities().then(setCaps).catch((e) => setCapsError(explain(e)));
@@ -62,10 +61,23 @@ export default function NewTask() {
   const materialsReady = caps?.materials.resource_policy_status === "ready";
   // S10: 用户端只有真实生成。paid_calls_enabled=false 时显示无法开始，
   // 不再自动降级 demo；demo 只保留给 AI 测试/基准/内部验证。
-  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !polishing && !unknownKey && !polishUnknownKey
+  const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
+  const polishReceipts = useActionReceipts({
+    kinds: ["prompt_polish"],
+    taskId: null,
+    onCompleted: ({ response }) => applyPolishResponse(response),
+  });
+  const startReceipts = useActionReceipts({
+    kinds: START_ACTION_KINDS,
+    onCompleted: ({ kind, taskId, response }) => {
+      const value = response && typeof response === "object" ? response as Record<string, unknown> : {};
+      if (kind === "task_start" && typeof value.task_id === "string") router.push(`/tasks/${value.task_id}`);
+      else if (kind === "start_run" && taskId) router.push(`/tasks/${taskId}`);
+    },
+  });
+  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !polishing && !startReceipts.isBlocked() && !polishReceipts.isBlocked()
     && (files.length === 0 || materialsReady)
     && (callBudget === null || Number.isInteger(callBudget) && callBudget > 0);
-  const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
 
   function bodyOf() {
     const body: Record<string, unknown> = { raw_input: text, mode: "configured" };
@@ -99,27 +111,39 @@ export default function NewTask() {
     return body;
   }
 
+  async function runStartStep<T>(kind: string, key: string, taskId: string | null, run: () => Promise<T>): Promise<T> {
+    startReceipts.begin(kind, key, taskId);
+    try {
+      const result = await run();
+      startReceipts.markCompleted(kind, key, result, taskId);
+      return result;
+    } catch (e) {
+      if (isUnknownActionOutcome(e)) {
+        startReceipts.markUnknown(kind, key, undefined, taskId);
+      } else {
+        startReceipts.markFailed(kind, key, explain(e), taskId);
+      }
+      throw e;
+    }
+  }
+
   async function start() {
     setBusy(true);
     setError("");
     setConflicts(null);
     try {
       const body = bodyOf();
-      // 同一份输入重试复用同一个幂等键；内容变了才换新键。
       const fileHashes = await Promise.all(files.map(async (f) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()))).map((b) => b.toString(16).padStart(2, "0")).join("")));
       const signature = JSON.stringify({ body, files: files.map((f, i) => ({ name: f.name, hash: fileHashes[i] })) });
-      if (!keyRef.current || bodyRef.current !== signature) {
-        keyRef.current = newKey();
-        bodyRef.current = signature;
-      }
-      if (files.length > 0) await startWithMaterials(body);
+      const baseKey = `nt:${(await sha256Hex(signature)).slice(0, 32)}`;
+      if (files.length > 0) await startWithMaterials(body, baseKey);
       else {
-        const result = await api.taskStart(body as never, keyRef.current);
+        const key = `${baseKey}:start`;
+        const result = await runStartStep("task_start", key, null, () => api.taskStart(body as never, key));
         await afterStart(result);
       }
     } catch (e) {
-      if (e instanceof UnknownOutcomeError) setUnknownKey(e.key);
-      setError(explain(e));
+      if (!isUnknownActionOutcome(e) && !(e instanceof ApiError)) setError(explain(e));
     } finally {
       setBusy(false);
     }
@@ -134,100 +158,71 @@ export default function NewTask() {
   }
 
   // 有资料：必须走“创建 → 上传 → 选择 → 确认 → 启动”。资料不会被自动选中，也不伪造解析成功。
-  async function startWithMaterials(body: Record<string, unknown>) {
-    const k = keyRef.current;
+  async function startWithMaterials(body: Record<string, unknown>, baseKey: string) {
     const input = { ...Object.fromEntries(Object.entries(body).filter(([key]) => key !== "mode")), title: (body.title as string) ?? "新学习任务" };
-    const created = await api.createTask(input as never, `${k}:create`);
+    const createKey = `${baseKey}:create`;
+    const created = await runStartStep("create_task", createKey, null, () => api.createTask(input as never, createKey));
     const ids: string[] = [];
     let revision = created.input_revision ?? 1;
     for (const [index, f] of files.entries()) {
       const bytes = await f.arrayBuffer();
       const contentHash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map((b) => b.toString(16).padStart(2, "0")).join("");
-      const res = await act<{ source_id: string }>("POST", `/tasks/${created.task_id}/materials`, null, { kind: "upload_material", taskId: created.task_id, expectedRevision: revision, key: `${k}:m:${index}:${contentHash}` }, {
+      const uploadKey = `${baseKey}:m:${index}:${contentHash.slice(0, 32)}`;
+      const res = await runStartStep("upload_material", uploadKey, created.task_id, () => act<{ source_id: string }>("POST", `/tasks/${created.task_id}/materials`, null, { kind: "upload_material", taskId: created.task_id, expectedRevision: revision, key: uploadKey }, {
         rawBody: bytes, headers: { "X-Filename-UTF8": encodeURIComponent(f.name), "X-Expected-Revision": String(revision), "Content-Type": "application/octet-stream" },
         bodyForHash: { name: f.name, sha256: contentHash },
-      });
+      }));
       ids.push(res.source_id);
     }
-    const patched = await api.patchInput(created.task_id, { expected_revision: revision, input: { ...(input as object), material_ids: ids } as never }, `${k}:patch`);
+    const patchKey = `${baseKey}:patch`;
+    const patched = await runStartStep("patch_input", patchKey, created.task_id, () => api.patchInput(created.task_id, { expected_revision: revision, input: { ...(input as object), material_ids: ids } as never }, patchKey));
     revision = patched.input_revision ?? revision + 1;
     if (patched.task_state === "awaiting_input") {
       setConflicts({ taskId: created.task_id, list: (patched.conflicts as Conflict[]) ?? [] });
       return;
     }
-    const confirmed = await api.confirm(created.task_id, { expected_revision: revision, context_hash: patched.context_hash! }, `${k}:confirm`);
-    await api.startRun(created.task_id, { expected_revision: confirmed.input_revision ?? revision, confirmed_context_hash: confirmed.context_hash!, mode: "configured" }, `${k}:run`);
+    const confirmKey = `${baseKey}:confirm`;
+    const confirmed = await runStartStep("confirm", confirmKey, created.task_id, () => api.confirm(created.task_id, { expected_revision: revision, context_hash: patched.context_hash! }, confirmKey));
+    const runKey = `${baseKey}:run`;
+    await runStartStep("start_run", runKey, created.task_id, () => api.startRun(created.task_id, { expected_revision: confirmed.input_revision ?? revision, confirmed_context_hash: confirmed.context_hash!, mode: "configured" }, runKey));
     router.push(`/tasks/${created.task_id}`);
+  }
+
+  function applyPolishResponse(value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const result = value as { polished_prompt?: unknown; pending_decisions?: unknown; warnings?: unknown };
+    if (typeof result.polished_prompt !== "string") return;
+    const pending = Array.isArray(result.pending_decisions)
+      ? result.pending_decisions.filter((x): x is string => typeof x === "string")
+      : Array.isArray(result.warnings)
+        ? result.warnings.filter((x): x is string => typeof x === "string")
+        : [];
+    setText(result.polished_prompt);
+    setPendingDecisions(pending.map(pendingPlaceholder));
   }
 
   async function polishRequirement() {
     const rawInput = text.trim();
-    if (!rawInput || polishing || polishUnknownKey) return;
-    const key = newKey();
+    if (!rawInput || polishing || polishReceipts.isBlocked("prompt_polish")) return;
+    const key = `polish:${await sha256Hex(rawInput)}`;
     setPolishing(true);
-    setPolishError("");
     setPendingDecisions([]);
+    polishReceipts.begin("prompt_polish", key, null);
     try {
       const result = await act<PolishResponse>(
         "POST", "/prompt-polish", { raw_input: rawInput },
         { kind: "prompt_polish", taskId: null, expectedRevision: null, key },
       );
-      setText(result.polished_prompt);
-      setPendingDecisions((result.pending_decisions ?? result.warnings ?? []).map(pendingPlaceholder));
+      polishReceipts.markCompleted("prompt_polish", key, result, null);
+      applyPolishResponse(result);
     } catch (e) {
-      if (e instanceof UnknownOutcomeError || (e instanceof ApiError && e.code === "PROMPT_POLISH_OUTCOME_UNKNOWN")) {
-        setPolishUnknownKey(key);
-        setPolishError("润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。");
+      if (isUnknownActionOutcome(e)) {
+        polishReceipts.markUnknown("prompt_polish", key, "润色结果未知，可能已经产生一次模型调用。", null);
       } else {
-        setPolishError(explain(e));
+        polishReceipts.markFailed("prompt_polish", key, explain(e), null);
       }
     } finally {
       setPolishing(false);
-    }
-  }
-
-  async function checkPolishReceipt() {
-    if (!polishUnknownKey) return;
-    try {
-      const receipt = await getReceipt(polishUnknownKey);
-      if (receipt.status === "completed" && receipt.response && typeof receipt.response === "object") {
-        const result = receipt.response as { polished_prompt?: unknown; pending_decisions?: unknown; warnings?: unknown };
-        if (typeof result.polished_prompt === "string") {
-          const pending = Array.isArray(result.pending_decisions)
-            ? result.pending_decisions.filter((x): x is string => typeof x === "string")
-            : Array.isArray(result.warnings)
-              ? result.warnings.filter((x): x is string => typeof x === "string")
-              : [];
-          setText(result.polished_prompt);
-          setPendingDecisions(pending.map(pendingPlaceholder));
-          setPolishError("");
-          setPolishUnknownKey(null);
-          return;
-        }
-      }
-      if (receipt.status === "failed") {
-        setPolishUnknownKey(null);
-        setPolishError("润色已明确失败，原需求没有被修改，可以重新润色。");
-        return;
-      }
-      setPolishError(receipt.status === "running" ? "润色仍在进行，请稍后查询。" : "仍不能确认润色结果，请不要重复提交。");
-    } catch (e) {
-      setPolishError(explain(e));
-    }
-  }
-
-  async function checkReceipt() {
-    if (!unknownKey) return;
-    try {
-      const r = await getReceipt(unknownKey);
-      if (r.status === "completed") {
-        const id = (r.task_id as string | undefined) ?? undefined;
-        setError(id ? "已确认：上一次提交已生效。" : "已确认：上一次提交已生效，请到任务列表查看。");
-        setUnknownKey(null);
-        router.push(id ? `/tasks/${id}` : "/");
-      } else setError("暂未查到回执，仍不能断定未执行。请继续查询，勿重复提交。");
-    } catch (e) {
-      setError(explain(e));
     }
   }
 
@@ -254,16 +249,13 @@ export default function NewTask() {
             </div>
           )}
           <div style={{ marginTop: 10 }}>
-            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || !!polishUnknownKey || busy} aria-busy={polishing}>
+            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || polishReceipts.isBlocked("prompt_polish") || busy} aria-busy={polishing}>
               {polishing ? "正在润色…" : "润色需求"}
             </button>
           </div>
-          {polishError && (
-            <div className="banner banner-danger" role="alert" style={{ marginTop: 10 }}>
-              <div>{polishError}</div>
-              {polishUnknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkPolishReceipt()}>查询回执</button>}
-            </div>
-          )}
+          <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+            {polishReceipts.entries.map((entry) => <ActionReceiptNotice key={`${entry.kind}:${entry.key}`} kind={entry.kind} state={entry.state} onCheck={() => void polishReceipts.check(entry.kind, entry.key)} onDismiss={() => polishReceipts.dismiss(entry.kind, entry.key)} />)}
+          </div>
         </div>
 
         <details className="disclosure panel panel-pad">
@@ -347,9 +339,11 @@ export default function NewTask() {
         {error && (
           <div className="banner banner-danger" role="alert">
             <div>{error}</div>
-            {unknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkReceipt()}>查询回执</button>}
           </div>
         )}
+        <div style={{ display: "grid", gap: 8 }}>
+          {startReceipts.entries.map((entry) => <ActionReceiptNotice key={`${entry.kind}:${entry.key}`} kind={entry.kind} state={entry.state} onCheck={() => void startReceipts.check(entry.kind, entry.key)} onDismiss={() => startReceipts.dismiss(entry.kind, entry.key)} />)}
+        </div>
 
         <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn btn-primary" type="submit" disabled={!canStart} aria-busy={busy}>开始生成</button>

@@ -3,7 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VersionRead } from "@/lib/v2/api";
 import Prose from "@/components/reader/Prose";
-import { sendReaderChat, type ChatContextUnit, type ChatMessageView, type ChatScope } from "@/lib/v2/chat-api";
+import { clearPending, explain, getReceipt, newKey, pendingActions, sha256Hex } from "@/lib/v2/client";
+import {
+  chatResultFromResponse,
+  readerChatPendingKey,
+  sendReaderChat,
+  type ChatContextUnit,
+  type ChatMessageView,
+  type ChatQuoteBinding,
+  type ChatScope,
+} from "@/lib/v2/chat-api";
 import type { SectionSlice } from "@/lib/v2/reader-core";
 
 type ChatSession = {
@@ -40,6 +49,8 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
   const [quote, setQuote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [receiptBusy, setReceiptBusy] = useState(false);
+  const [pendingReceipt, setPendingReceipt] = useState<{ key: string; sessionId: string } | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -49,9 +60,24 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
 
   const units = useMemo(() => read?.content.units ?? [], [read]);
   const currentUnit = units.find((u) => u.unit_id === currentUnitId) ?? units[0];
+  const chatIdentityReady = Boolean(read?.artifact_id && read.version_id && read.content_hash && currentUnit?.unit_id && currentUnit.content_hash);
   const active = sessions.find((s) => s.id === activeId) ?? sessions[0];
   const fallbackScope: ChatScope = currentSection ? "current_section" : "current_chapter";
   const previousUnitIdRef = useRef(currentUnitId);
+
+  useEffect(() => {
+    // sessionStorage is browser-only; restore on the next frame to avoid a
+    // server/client hydration mismatch and to remain compatible with the
+    // repository's react-hooks/set-state-in-effect rule.
+    const frame = window.requestAnimationFrame(() => {
+      const pending = pendingActions()
+        .filter((item) => item.action_kind === "reader_chat" && item.task_id === taskId)
+        .sort((a, b) => a.at - b.at);
+      const latest = pending[pending.length - 1];
+      if (latest) setPendingReceipt({ key: latest.key, sessionId: "chat-1" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [taskId]);
 
   useEffect(() => {
     if (previousUnitIdRef.current === currentUnitId) return;
@@ -160,8 +186,12 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     const prompt = question.trim();
-    if (!prompt || busy || !active) return;
+    if (!prompt || busy || pendingReceipt || !active) return;
     const sentQuote = scope === "current_quote" ? quote.trim() : "";
+    if (!read?.artifact_id || !read.version_id || !read.content_hash || !currentUnit?.unit_id || !currentUnit.content_hash) {
+      setError("当前版本缺少完整的产物、版本或正文身份，暂不能发送问题。");
+      return;
+    }
     if (scope === "current_quote" && !sentQuote) {
       setError("请先在正文中选择要提问的文字。");
       return;
@@ -174,19 +204,36 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
       setError("当前版本没有可读取的章节。");
       return;
     }
-    const contextUnits: ChatContextUnit[] = scope === "current_quote"
-      ? []
-      : scope === "current_section" && currentSection && currentUnit
-        ? [{
-            unit_id: currentUnit.unit_id,
-            title: [currentUnit.title, currentSection.title].filter(Boolean).join(" / "),
-            body: currentSection.body,
-          }]
-        : currentUnit
-          ? [{ unit_id: currentUnit.unit_id, title: currentUnit.title ?? "", body: currentUnit.body }]
-          : [];
+    let contextUnits: ChatContextUnit[] = [];
+    let quoteBinding: ChatQuoteBinding | null = null;
+    if (scope === "current_section" && currentSection) {
+      const body = currentSection.body;
+      contextUnits = [{
+        unit_id: currentUnit.unit_id,
+        title: [currentUnit.title, currentSection.title].filter(Boolean).join(" / "),
+        body,
+        unit_hash: currentUnit.content_hash,
+        body_hash: await sha256Hex(body),
+      }];
+    } else if (scope === "current_chapter") {
+      const body = currentUnit.body;
+      contextUnits = [{
+        unit_id: currentUnit.unit_id,
+        title: currentUnit.title ?? "",
+        body,
+        unit_hash: currentUnit.content_hash,
+        body_hash: await sha256Hex(body),
+      }];
+    } else {
+      quoteBinding = {
+        unit_id: currentUnit.unit_id,
+        unit_hash: currentUnit.content_hash,
+        quote_hash: await sha256Hex(sentQuote),
+      };
+    }
 
     const sessionId = active.id;
+    const requestKey = newKey();
     followLatestRef.current = true;
     // 手机发送后收起软键盘，给回答留出可视高度；桌面端保留输入焦点，便于连续追问。
     if (sessionsCollapsed) textareaRef.current?.blur();
@@ -195,17 +242,56 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
     try {
       const result = await sendReaderChat({
         task_id: taskId,
-        artifact_id: read?.version_id ?? null,
+        artifact_id: read.artifact_id,
+        version_id: read.version_id,
+        content_hash: read.content_hash,
         question: prompt,
         scope,
         context_units: contextUnits,
         selected_quote: sentQuote || null,
-      });
+        quote_binding: quoteBinding,
+      }, { key: requestKey });
       addMessage(sessionId, { id: result.assistant.id, role: "assistant", content: result.assistant.content });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "聊天请求失败。");
+      const pendingKey = readerChatPendingKey(err);
+      if (pendingKey) {
+        setPendingReceipt({ key: pendingKey, sessionId });
+        setError(explain(err));
+      } else {
+        setError(err instanceof Error ? err.message : "聊天请求失败。");
+      }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function queryChatReceipt() {
+    if (!pendingReceipt || receiptBusy) return;
+    setReceiptBusy(true);
+    setError("");
+    try {
+      const receipt = await getReceipt(pendingReceipt.key);
+      if (receipt.status === "completed") {
+        const result = chatResultFromResponse(receipt.response);
+        addMessage(pendingReceipt.sessionId, { id: result.assistant.id, role: "assistant", content: result.assistant.content });
+        clearPending(pendingReceipt.key);
+        setPendingReceipt(null);
+      } else if (receipt.status === "failed") {
+        clearPending(pendingReceipt.key);
+        setPendingReceipt(null);
+        const detail = receipt.error && typeof receipt.error === "object" && "message" in receipt.error
+          ? (receipt.error as { message?: unknown }).message
+          : null;
+        setError(typeof detail === "string" && detail ? detail : "聊天请求已明确失败。");
+      } else if (receipt.status === "running") {
+        setError("聊天请求仍在处理中，请稍后再次查询。");
+      } else {
+        setError("尚未查到已完成回执，仍不能断定请求未执行。");
+      }
+    } catch (err) {
+      setError(`回执查询失败：${explain(err)}`);
+    } finally {
+      setReceiptBusy(false);
     }
   }
 
@@ -317,6 +403,14 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
       </div>
 
       <form className="panel panel-pad chat-compose" style={{ flex: "0 0 auto", padding: 8, display: "grid", gap: 6 }} onSubmit={submit}>
+        {pendingReceipt && (
+          <div className="banner banner-warn" role="alert" style={{ margin: 0 }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span>上一条消息结果未知，可能已经产生回答。</span>
+              <button type="button" className="btn btn-sm" aria-busy={receiptBusy} disabled={receiptBusy} onClick={() => void queryChatReceipt()}>查询回执</button>
+            </div>
+          </div>
+        )}
         {error && <p className="err" role="alert" style={{ margin: 0 }}>{error}</p>}
         <label className="sr-only" htmlFor="reader-chat-input">聊天输入</label>
         <textarea ref={textareaRef} id="reader-chat-input" className="chat-input" value={question} rows={2}
@@ -342,7 +436,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <small className="muted chat-compose-meta">范围：{SCOPE_LABEL[scope]}{scope === "current_quote" ? " · 仅引用文本" : ""}</small>
-          <button className="btn btn-primary btn-sm" type="submit" disabled={busy || !question.trim()}>发送</button>
+          <button className="btn btn-primary btn-sm" type="submit" disabled={busy || Boolean(pendingReceipt) || !chatIdentityReady || !question.trim()}>发送</button>
         </div>
       </form>
     </aside>

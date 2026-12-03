@@ -179,6 +179,13 @@ class DeliveryWaiverRequest(Revision):
         default_factory=list, max_length=2
     )
     acknowledge_professional_uncertainty: bool = False
+    # Optional additive version-binding fields. Old callers may omit all of
+    # them; when present the backend checks them against the fixed version.
+    artifact_id: str | None = None
+    content_hash: str | None = None
+    quality_hash: str | None = None
+    current_version_id: str | None = None
+    is_current: bool | None = None
 
 
 class UserReview(Revision):

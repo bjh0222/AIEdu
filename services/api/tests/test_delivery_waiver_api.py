@@ -73,8 +73,16 @@ def prepared_run(client, *, c3="undecidable", c1="satisfied"):
     return created, run, snapshot(created["task_id"]), version_id
 
 
-def waiver_payload(snapshot, *, action="accept", soft_item_ids=None):
-    return {
+def version_binding(client, snapshot):
+    response = client.get(
+        f"/api/v2/artifacts/{snapshot['artifact_id']}/versions/{snapshot['version_id']}"
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["export_binding"]
+
+
+def waiver_payload(snapshot, *, action="accept", soft_item_ids=None, binding=None):
+    payload = {
         "expected_revision": snapshot["state_revision"],
         "checkpoint_hash": snapshot["checkpoint_hash"],
         "version_id": snapshot["version_id"],
@@ -82,6 +90,15 @@ def waiver_payload(snapshot, *, action="accept", soft_item_ids=None):
         "soft_item_ids": soft_item_ids or [],
         "acknowledge_professional_uncertainty": action == "accept",
     }
+    if binding is not None:
+        payload.update({
+            "artifact_id": binding["artifact_id"],
+            "content_hash": binding["content_hash"],
+            "quality_hash": binding["quality_hash"],
+            "current_version_id": binding["current_version_id"],
+            "is_current": binding["is_current"],
+        })
+    return payload
 
 
 def test_waiver_route_is_explicit_persistent_and_export_body_stays_stable(client):
@@ -89,10 +106,11 @@ def test_waiver_route_is_explicit_persistent_and_export_body_stays_stable(client
     from app.models import TutorialVersion
     created, run, snap, version_id = prepared_run(client)
     assert snap["delivery_decision"]["state"] == "waiver_required"
+    binding = version_binding(client, snap)
     headers = owner(client)
     accepted = post(
         client, f"/runs/{run['run_id']}/delivery-waivers",
-        waiver_payload(snap, soft_item_ids=["C3.correctness"]),
+        waiver_payload(snap, soft_item_ids=["C3.correctness"], binding=binding),
         headers, "waiver-accept-1",
     )
     assert accepted.status_code == 200, accepted.text
@@ -119,7 +137,7 @@ def test_waiver_route_is_explicit_persistent_and_export_body_stays_stable(client
     current = client.get(f"/api/v2/tasks/{created['task_id']}/snapshot").json()
     revoked = post(
         client, f"/runs/{run['run_id']}/delivery-waivers",
-        waiver_payload(current, action="revoke"), headers, "waiver-revoke",
+        waiver_payload(current, action="revoke", binding=binding), headers, "waiver-revoke",
     )
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["delivery_decision"]["state"] == "waiver_required"
@@ -136,7 +154,7 @@ def test_waiver_route_is_explicit_persistent_and_export_body_stays_stable(client
     current = client.get(f"/api/v2/tasks/{created['task_id']}/snapshot").json()
     accepted_again = post(
         client, f"/runs/{run['run_id']}/delivery-waivers",
-        waiver_payload(current, soft_item_ids=["C3.correctness"]),
+        waiver_payload(current, soft_item_ids=["C3.correctness"], binding=binding),
         headers, "waiver-accept-2",
     )
     assert accepted_again.status_code == 200, accepted_again.text
@@ -169,3 +187,63 @@ def test_hard_check_cannot_enter_waiver_route(client):
     )
     assert response.status_code == 422
     assert response.json()["code"] == "DELIVERY_WAIVER_HARD_BLOCKED"
+
+
+def test_legacy_waiver_payload_without_binding_still_works(client):
+    _, run, snap, _ = prepared_run(client)
+    response = post(
+        client, f"/runs/{run['run_id']}/delivery-waivers",
+        waiver_payload(snap, action="decline"), owner(client), "waiver-legacy-decline",
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["action"] == "decline"
+
+
+def test_waiver_optional_binding_fields_are_validated(client):
+    _, run, snap, _ = prepared_run(client)
+    binding = version_binding(client, snap)
+    headers = owner(client)
+    bad_values = {
+        "artifact_id": "other-artifact",
+        "content_hash": "0" * 64,
+        "quality_hash": "1" * 64,
+        "current_version_id": "other-version",
+        "is_current": not binding["is_current"],
+    }
+    for field, bad_value in bad_values.items():
+        payload = waiver_payload(snap, soft_item_ids=["C3.correctness"], binding=binding)
+        payload[field] = bad_value
+        response = post(
+            client, f"/runs/{run['run_id']}/delivery-waivers",
+            payload, headers, f"waiver-binding-{field}",
+        )
+        assert response.status_code == 409, (field, response.text)
+        assert response.json()["code"] == "VERSION_MISMATCH"
+        assert response.json()["details"]["field"] == field
+
+
+def test_historical_version_waiver_remains_rejected(client):
+    from app.models import Tutorial, TutorialVersion
+    from app.v2.runtime import write
+
+    _, run, snap, version_id = prepared_run(client)
+    binding = version_binding(client, snap)
+    with write() as db:
+        old = db.get(TutorialVersion, version_id)
+        artifact = db.get(Tutorial, snap["artifact_id"])
+        new = TutorialVersion(
+            id=str(uuid4()), tutorial_id=artifact.id, version=old.version + 1,
+            content_json=old.content_json, quality_report=old.quality_report,
+            run_id=old.run_id, content_hash=old.content_hash,
+            quality_hash=old.quality_hash, schema_version=old.schema_version,
+        )
+        db.add(new)
+        db.flush()
+        artifact.current_version_id = new.id
+    response = post(
+        client, f"/runs/{run['run_id']}/delivery-waivers",
+        waiver_payload(snap, soft_item_ids=["C3.correctness"], binding=binding),
+        owner(client), "waiver-historical-version",
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "VERSION_MISMATCH"

@@ -82,7 +82,7 @@ export function sectionAt(headings: Heading[], source: string, activeHeadingId: 
   return {
     id: heading.id,
     title: heading.text,
-    body: source.slice(start, end).trimEnd(),
+    body: source.slice(start, end),
     start_line: heading.line,
     end_line: next ? next.line : source.split("\n").length,
   };

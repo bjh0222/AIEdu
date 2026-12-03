@@ -11,7 +11,6 @@ from test_v2_optimization import heading_task
 @pytest.mark.parametrize("label", [None, "", "unknown", "demo", "1", "123", "N/A"])
 def test_unverified_family_metadata_never_claims_cross_family_independence(label, monkeypatch):
     from app.v2 import checker, model_roles
-    from app.v2.contracts import DomainError
     generation = SimpleNamespace(llm_model_family="deepseek")
     review = SimpleNamespace(llm_model_family=label, llm_configured=True)
     assert not checker.family_independent(generation, review)
@@ -22,8 +21,6 @@ def test_unverified_family_metadata_never_claims_cross_family_independence(label
     monkeypatch.setattr(model_roles, "role_config", lambda: ({"selected": {}}, {"review": "selected"}))
     monkeypatch.setattr(model_roles, "profile_settings", lambda p: review)
     assert model_roles.for_role("review") is review  # user's actual choice still runs
-    with pytest.raises(DomainError, match="MODEL_FAMILY_NOT_INDEPENDENT"):
-        model_roles.for_role("review", independent_of=["deepseek"])
 
 
 @pytest.mark.parametrize("family", ["deepseek", "glm"])
@@ -51,7 +48,7 @@ def test_review_runs_and_keeps_exact_observations_separate(client, monkeypatch, 
 
     def role(name, **kwargs):
         result = profile("deepseek" if name == "generation" else family)
-        assert result.llm_model_family not in kwargs.get("independent_of", ())
+        assert "independent_of" not in kwargs
         return result
 
     def fake(*args, **kw):
@@ -90,6 +87,51 @@ def test_review_runs_and_keeps_exact_observations_separate(client, monkeypatch, 
         assert result["independent_review"]["reason"] == "MODEL_FAMILY_NOT_INDEPENDENT"
         assert not result["item_quality"]["independent_item_reviews"]
         assert all(d["authority"].startswith("same_family") for o in observations for d in o["dimensions"].values())
+
+
+@pytest.mark.parametrize("review_family", ["deepseek", None])
+def test_l4_secondary_review_executes_for_same_or_unknown_family(monkeypatch, review_family):
+    from app.v2 import checker
+    selected_roles, calls = [], []
+
+    def role(name):
+        selected_roles.append(name)
+        return SimpleNamespace(llm_model_family=review_family, llm_model="fixture",
+            llm_base_url="https://fixture.invalid")
+
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        return {"result": "supported"}, {"call_id": "same-family-review-call"}
+
+    monkeypatch.setattr(checker, "for_role", role)
+    monkeypatch.setattr(checker, "invoke", invoke)
+    finding = {"finding_id": "finding-1", "status": "unsupported", "context_conflict": False,
+        "model_family": "deepseek", "claim": "candidate", "normalized_claim_hash": "claim-hash",
+        "location": {"unit_id": "unit-1", "start_byte": 0, "end_byte": 9}, "review_evidence": []}
+    state = {"context": {"raw_input": "fixture task"}, "execution_policy": {"check_concurrency": 1}}
+    result = checker.l4_review("run", "worker", 0, state, [{"unit_id": "unit-1", "body": "fixture body"}],
+        [finding], "version")
+
+    assert selected_roles == ["secondary_review"]
+    assert calls[0]["stage"] == "selective_review"
+    assert result["status"] == "completed"
+    assert finding["review_evidence"][0]["status"] == "supported"
+
+
+def test_benchmark_owns_cross_family_requirement(monkeypatch):
+    from app.v2 import benchmark
+
+    def role(name):
+        family = "deepseek" if name in {"generation", "review"} else "third-family"
+        return SimpleNamespace(llm_model_family=family, llm_model=name, llm_base_url="fixture")
+
+    monkeypatch.setattr("app.v2.model_roles.for_role", role)
+    result = benchmark.compile_semantic("run", "worker", 0, {}, [],
+        lambda _: pytest.fail("benchmark family validation must fail before a paid call"))
+
+    assert result["benchmark_build_status"] == "unsupported"
+    assert result["reason"] == "MODEL_FAMILY_NOT_INDEPENDENT"
+    assert result["paid_calls"] == 0
 
 
 def test_completed_recheck_is_explicit_and_preserves_content(client, monkeypatch):

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { api, isRun } from "@/lib/v2/api";
+import { api, isRun, type VersionBinding } from "@/lib/v2/api";
 import type { RunSnapshot, CallSnapshot } from "@/lib/v2/contracts.generated";
 import { ApiError, UnknownOutcomeError, clearPending, explain, getReceipt, newKey, pendingActions } from "@/lib/v2/client";
 import { useSnapshot } from "@/lib/v2/use-snapshot";
@@ -25,6 +25,8 @@ export default function Workbench({ taskId }: { taskId: string }) {
   const [pauseKey, setPauseKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportBinding, setExportBinding] = useState<VersionBinding | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [quarantineBusy, setQuarantineBusy] = useState("");
   const [quarantineKey, setQuarantineKey] = useState<string | null>(null);
@@ -267,6 +269,24 @@ export default function Workbench({ taskId }: { taskId: string }) {
   const pausing = pauseUi === "requesting" && run.state !== "paused";
   const missing = missingRoles(run);
   const inflight = run.calls.filter((c) => c.status === "sent" || c.status === "authorized").length;
+  const artifactId = run.artifact_id;
+  const versionId = run.version_id;
+
+  async function openExport() {
+    if (!artifactId || !versionId || exportBusy) return;
+    setExportBusy(true);
+    setActionError("");
+    try {
+      const read = await api.version(artifactId, versionId);
+      if (!read.export_binding) throw new Error("服务端未返回固定版本导出绑定，暂不能下载。");
+      setExportBinding(read.export_binding);
+      setExportOpen(true);
+    } catch (e) {
+      setActionError(explain(e));
+    } finally {
+      setExportBusy(false);
+    }
+  }
 
   return (
     <>
@@ -285,7 +305,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
           {canResume && <button className="btn btn-primary" onClick={() => void resume()} disabled={resumeBusy || Boolean(quarantineBusy) || visibleUnresolvedCalls.length > 0} aria-busy={resumeBusy || Boolean(quarantineBusy)}>{pendingRetryCalls.length ? `继续生成（含 ${pendingRetryCalls.length} 项重做）` : "继续生成"}</button>}
           {hasDraft && <Link className="btn" href={`/tasks/${taskId}/read?version=${run.version_id}`}>阅读草稿</Link>}
 
-          {hasDraft && <button className="btn" onClick={() => setExportOpen(true)}>下载</button>}
+          {hasDraft && <button className="btn" aria-busy={exportBusy} disabled={exportBusy} onClick={() => void openExport()}>{exportBusy ? "读取固定版本…" : "下载"}</button>}
         </div>
       </div>
 
@@ -402,8 +422,8 @@ export default function Workbench({ taskId }: { taskId: string }) {
       </section>
       <RunEvidence taskId={taskId} runId={run.run_id} />
 
-      {hasDraft && (
-        <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} artifactId={run.artifact_id} versionId={run.version_id!} versionLabel="当前版本" revision={run.state_revision} taskId={taskId} runId={run.run_id} checkpointHash={run.checkpoint_hash} deliveryDecision={run.delivery_decision} refresh={refresh} />
+      {exportOpen && exportBinding && (
+        <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} binding={exportBinding} versionLabel="当前版本" deliveryDecision={run.delivery_decision} refresh={refresh} />
       )}
     </>
   );

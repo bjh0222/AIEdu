@@ -28,6 +28,21 @@ export class UnknownOutcomeError extends Error {
   }
 }
 
+function explicitlyNotExecuted(status: number, details: Record<string, unknown>): boolean {
+  if (details.executed === false || details.not_executed === true || details.action_executed === false) return true;
+  // Authentication, validation, conflicts and not-found responses reject the
+  // request before the action body runs. Timeout/rate-limit style 4xx responses
+  // remain ambiguous and keep their pending key.
+  return status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+}
+
+export function isUnknownActionOutcome(error: unknown): error is UnknownOutcomeError | ApiError {
+  if (error instanceof UnknownOutcomeError) return true;
+  if (!(error instanceof ApiError)) return false;
+  if (error.details.executed === false || error.details.not_executed === true || error.details.action_executed === false) return false;
+  return error.status >= 500 || [408, 425, 429].includes(error.status);
+}
+
 let csrf: string | null = null;
 let pairing: Promise<void> | null = null;
 
@@ -190,11 +205,29 @@ export async function act<T>(method: "POST" | "PUT" | "PATCH", path: string, bod
     throw new UnknownOutcomeError(key);
   }
   if (!res.ok) {
-    clearPending(key); // 服务端明确拒绝 = 未执行，可以用新 key 重新决策
-    throw await toApiError(res);
+    const error = await toApiError(res);
+    if (explicitlyNotExecuted(res.status, error.details)) {
+      clearPending(key);
+      throw error;
+    }
+    // A gateway/server failure, timeout or rate limit does not prove that the
+    // action body did not run. Preserve the exact key and use the existing
+    // unknown-outcome path so every caller can offer a receipt lookup.
+    if (res.status >= 500 || [408, 425, 429].includes(res.status)) {
+      throw new UnknownOutcomeError(key);
+    }
+    throw error;
+  }
+  let value: T;
+  try {
+    value = (await res.json()) as T;
+  } catch {
+    // Headers arrived but the action result did not. The action may have
+    // succeeded, so keep the original pending key until a receipt resolves it.
+    throw new UnknownOutcomeError(key);
   }
   clearPending(key);
-  return (await res.json()) as T;
+  return value;
 }
 
 export type Receipt = { status: "completed" | "running" | "unknown" | "failed" | "not_found"; [k: string]: unknown };

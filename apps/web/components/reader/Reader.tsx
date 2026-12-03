@@ -136,6 +136,10 @@ export default function Reader({ taskId }: { taskId: string }) {
       api.version(artifactId, versionId)
         .then((v) => {
           if (!alive) return;
+          if (v.artifact_id !== artifactId) {
+            setReadError("版本读取结果与当前产物不匹配，请重新加载。");
+            return;
+          }
           setRead(v);
           rememberVersion(artifactId, { version_id: v.version_id, version: v.version, at: Date.now() });
         })
@@ -427,7 +431,7 @@ export default function Reader({ taskId }: { taskId: string }) {
     el?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, []);
 
-  const isCurrent = !run?.version_id || read?.version_id === run.version_id;
+  const isCurrent = read?.export_binding?.is_current ?? (!run?.version_id || read?.version_id === run.version_id);
 
   if (!run && !snapError) return <div className="skeleton" style={{ height: 480 }} aria-busy="true" aria-label="正在加载" />;
   if (!run) return <div className="empty"><p>{snapError || "无法读取任务。"}</p><Link className="btn" href={`/tasks/${taskId}`}>回到工作台</Link></div>;
@@ -489,7 +493,7 @@ export default function Reader({ taskId }: { taskId: string }) {
           <button className="btn btn-sm" onClick={() => setPrefs({ ...prefs, size: Math.max(14, prefs.size - 1) })} aria-label="减小字号">A−</button>
           <button className="btn btn-sm" onClick={() => setPrefs({ ...prefs, size: Math.min(22, prefs.size + 1) })} aria-label="增大字号">A+</button>
           <button className="btn btn-sm" aria-pressed={focus} onClick={() => setFocus(!focus)}>{focus ? "退出专注" : "专注"}</button>
-          <button className="btn btn-primary btn-sm" onClick={() => { setDrawer(null); setExportOpen(true); }} disabled={!read}>下载 {versionLabel}</button>
+          <button className="btn btn-primary btn-sm" title={read && !read.export_binding ? "当前版本缺少固定导出绑定，暂不能下载" : undefined} onClick={() => { setDrawer(null); setExportOpen(true); }} disabled={!read?.export_binding}>下载 {versionLabel}</button>
         </div>
       )}
       <p className="hint" style={{ marginTop: 16 }}>已读到 {progress}%</p>
@@ -528,7 +532,7 @@ export default function Reader({ taskId }: { taskId: string }) {
               <button className="btn btn-sm" onClick={() => setPrefs({ ...prefs, size: Math.min(22, prefs.size + 1) })} aria-label="增大字号">A+</button>
               <button className="btn btn-sm" aria-pressed={focus} onClick={() => setFocus(!focus)}>{focus ? "退出专注" : "专注"}</button>
               <button className="btn btn-sm chat-toggle-btn" aria-keyshortcuts="Shift+F6" onClick={() => setChatOpen(!chatOpen)} title={chatOpen ? "折叠聊天（Shift + F6）" : "展开聊天（Shift + F6）"}>{chatOpen ? "折叠聊天" : "展开聊天"}</button>
-              <button className="btn btn-primary btn-sm" onClick={() => setExportOpen(true)} disabled={!read}>下载 {versionLabel}</button>
+              <button className="btn btn-primary btn-sm" title={read && !read.export_binding ? "当前版本缺少固定导出绑定，暂不能下载" : undefined} onClick={() => setExportOpen(true)} disabled={!read?.export_binding}>下载 {versionLabel}</button>
             </div>
           </>
         )}
@@ -537,7 +541,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       {readError && <div className="banner banner-danger" role="alert" style={{ marginBottom: 12 }}><div>{readError}</div></div>}
       {!isCurrent && read && (
         <div className="banner banner-warn banner-historic" role="status">
-          <div><b>只读 · 历史版本。</b> 你正在看 v{read.version}，当前版本更新。这里不提供修复或生成。 <Link href={`/tasks/${taskId}/read`}>回到当前版本</Link></div>
+          <div><b>只读 · 历史版本。</b> 你正在看 v{read.version}，当前版本更新。历史版本只能下载草稿，最终交付请切换到当前版本。 <Link href={`/tasks/${taskId}/read`}>回到当前版本</Link></div>
         </div>
       )}
       {run.stop_reason === "external_import_no_model_calls" ? <p style={{ marginBottom: 12 }}><span className="demo-tag">外部导入</span> <span className="muted">原文已按固定版本保存；本次仅做规则解析，未调用模型。</span></p> : run.demo && <p style={{ marginBottom: 12 }}><span className="demo-tag">演示</span> <span className="muted">内容由演示模式生成，不是真实模型输出。</span></p>}
@@ -644,8 +648,8 @@ export default function Reader({ taskId }: { taskId: string }) {
         )}
       </Drawer>
 
-      {read && artifactId && (
-        <ExportDialog key={read.version_id} open={exportOpen} onClose={() => setExportOpen(false)} artifactId={artifactId} versionId={read.version_id} versionLabel={versionLabel} revision={run?.state_revision ?? read.export_binding?.state_revision ?? 0} taskId={taskId} runId={run?.run_id ?? read.export_binding?.run_id ?? ""} checkpointHash={run?.checkpoint_hash ?? ""} deliveryDecision={run?.delivery_decision ?? {}} refresh={refresh} />
+      {read?.export_binding && (
+        <ExportDialog key={`${read.artifact_id}:${read.version_id}`} open={exportOpen} onClose={() => setExportOpen(false)} binding={read.export_binding} versionLabel={versionLabel} deliveryDecision={run.delivery_decision} refresh={refresh} />
       )}
     </div>
   );

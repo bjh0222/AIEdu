@@ -12,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Re
 from ..config import settings
 from ..db import SessionLocal
 from ..model_settings import configured_concurrency
-from ..models import GenerationJob, GoalMaterial, LearningGoal, TutorialVersion
+from ..models import GenerationJob, GoalMaterial, LearningGoal, Tutorial, TutorialVersion
 from ..schemas import ChatRequest
 from ..v2 import exports, tasks
 from ..v2.external_imports import ImportedFile, asset_response, import_document, import_markdown
@@ -270,24 +270,51 @@ def delivery_waiver(run_id: str, payload: DeliveryWaiverRequest, key=Depends(act
 def read_version(artifact_id: str, version_id: str):
     with SessionLocal() as db:
         version = db.get(TutorialVersion, version_id)
-        if version is None or version.tutorial_id != artifact_id:
+        artifact = db.get(Tutorial, artifact_id)
+        if version is None or artifact is None or version.tutorial_id != artifact.id:
             raise DomainError("VERSION_NOT_FOUND", 404)
         from ..v2.import_profiles import binding_status
+        # The version owner is version.run_id, never the latest execution run.
         version_run = job(db, version.run_id)
         source_state = load(version_run.state_json)
+        if artifact.goal_id != version_run.goal_id:
+            raise DomainError(
+                "VERSION_BINDING_INVALID", 409,
+                reason="TASK_ARTIFACT_MISMATCH",
+                version_id=version.id, run_id=version.run_id,
+            )
+        owner_plan = source_state.get("plan")
+        content = materialize(version)
+        if (not isinstance(owner_plan, dict) or not owner_plan.get("plan_hash")
+                or content.get("plan_hash") != owner_plan.get("plan_hash")):
+            raise DomainError(
+                "VERSION_BINDING_INVALID", 409,
+                reason="PLAN_HASH_MISMATCH",
+                version_id=version.id, run_id=version.run_id,
+            )
         profile_binding = binding_status(db, source_state["context"])
         stored_quality = load(version.quality_report)
         quality = stored_quality
         if profile_binding["status"] == "stale":
             quality = {**stored_quality, "tqi_verdict": "blocked", "quality_status": "needs_review",
                 "blocking_reasons": [*stored_quality.get("blocking_reasons", []), {"code": "IMPORT_ASSET_STALE"}]}
-        content = materialize(version)
         from ..v2.adaptive_format import document_end_answers
         answers = document_end_answers(content.get("units", []))
-        return {"version_id": version.id, "version": version.version, "content_hash": version.content_hash,
-                "export_binding": {"run_id": version.run_id, "task_id": version_run.goal_id,
-                    "state_revision": version_run.state_revision, "version_id": version.id,
-                    "content_hash": version.content_hash},
+        current_version_id = artifact.current_version_id
+        export_binding = {
+            "task_id": version_run.goal_id,
+            "artifact_id": artifact.id,
+            "version_id": version.id,
+            "run_id": version.run_id,
+            "state_revision": version_run.state_revision,
+            "checkpoint_hash": digest(owner_plan),
+            "content_hash": version.content_hash,
+            "quality_hash": version.quality_hash,
+            "current_version_id": current_version_id,
+            "is_current": current_version_id == version.id,
+        }
+        return {"artifact_id": artifact.id, "version_id": version.id, "version": version.version,
+                "content_hash": version.content_hash, "export_binding": export_binding,
                 "quality_hash": version.quality_hash, "content": content, "quality": quality,
                 "document_end_answers": answers,
                 "answer_projection": {"method_version": "task-adaptive.v1", "sha256": sha(answers), "source_version_id": version.id},
@@ -328,7 +355,13 @@ def action_receipt(key=Depends(action_key)):
         return {"status": "completed", "response": {"applied": True, "applied_revision": configured["applied_revision"]}}
     with SessionLocal() as db:
         from ..models import PropositionConfig
-        for prefix in ("insight-action:", "action:", "knowledge-import:", "principle-action:", "prompt-polish:"):
+        from ..v2.storage import ExportSet
+        exported = db.query(ExportSet).filter_by(action_key=key).first()
+        if exported:
+            return {"status": "completed", "action_kind": "export_set",
+                    "request_hash": exported.request_hash,
+                    "response": load(exported.manifest_json)}
+        for prefix in ("reader-chat:", "insight-action:", "action:", "knowledge-import:", "principle-action:", "prompt-polish:"):
             saved = db.get(PropositionConfig, prefix + digest(key))
             if saved:
                 return {"status": "completed", **load(saved.settings_json)}
@@ -399,7 +432,7 @@ def reader_chat(payload: ChatRequest, key=Depends(action_key)):
     from ..llm.service import AIService
     from ..services import chat as chat_service
     with SessionLocal() as db:
-        return chat_service.chat(db, payload, AIService(db))
+        return chat_service.chat(db, payload, AIService(db), key)
 
 
 router.include_router(secured)

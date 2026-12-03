@@ -851,3 +851,45 @@ Consequences:
 - Gateway metadata still does not independently certify upstream identity or input
   capacity; that residual provenance is explicit rather than rewritten as provider
   certification.
+
+## ADR-2026-12-03-04: Server-authored version bindings for reader chat and export
+
+Status: implemented in code; isolated backend and fixture-backed browser tests pass. Live production integration is not run.
+
+Context:
+
+Reader chat used `version_id` as `artifact_id`, accepted reader-supplied text without
+binding it to a frozen version, and had no server receipt for a repeated action key.
+Export built, waived, declined and revoked actions mixed the current run's fields with
+the immutable version. That made a historical version look eligible for final delivery
+by coincidence and could duplicate an export after an unknown response.
+
+Decision:
+
+- The version read response is the sole authority for `VersionBinding`: task, artifact,
+  version, owner run, owner-run CAS, checkpoint hash, content hash, quality hash,
+  current-version id and `is_current` all come from stored server records. The owner
+  plan hash must agree with the version content plan hash.
+- New reader-chat clients send artifact, version, content, unit/body and quote hashes.
+  Any binding intent triggers complete strict validation; only a request with no new
+  binding fields may be recorded as `legacy_unverified`.
+- Chat messages persist nullable artifact/version/content identity and binding status.
+  The chat action key and canonical request hash reuse a durable completed response
+  without a second model call or message write; `actions/receipt` can return it.
+- Export and waiver actions re-read the version before every request. Stable binding
+  fields must match, while `state_revision` is refreshed as the CAS value. Unknown
+  outcomes retain their original key and offer receipt lookup; only a definite 4xx
+  permits a new decision key.
+- Historical versions are draft-only. The backend `current_version_id` waiver gate is
+  unchanged, and no historical final-delivery rule is introduced by this ADR.
+
+Consequences:
+
+- A partial or stale client binding fails closed instead of silently falling back to an
+  unverified model context.
+- The version owner's revision and checkpoint cannot be replaced by the currently
+  executing run's revision.
+- Existing chat rows remain readable with null identity. Startup adds nullable columns;
+  no historical row is rewritten.
+- Existing user SQLite migration, live 3001/8010 integration and multi-process same-key
+  contention remain explicit verification gaps.

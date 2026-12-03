@@ -12,6 +12,16 @@ DEFECT_FAMILIES = ("wrong_definition", "wrong_formula", "missing_step", "missing
                   "cross_chapter_inconsistency", "instruction_injection")
 
 
+def require_distinct_family(profile, excluded_profiles, role):
+    """Benchmark-only separation rule; it never becomes an ordinary role gate."""
+    from .model_roles import qualified_family
+    family = qualified_family(getattr(profile, "llm_model_family", None))
+    excluded = {qualified_family(getattr(item, "llm_model_family", None)) for item in excluded_profiles}
+    if family is None or None in excluded or family in excluded:
+        raise DomainError("MODEL_FAMILY_NOT_INDEPENDENT", 422, role=role)
+    return profile
+
+
 def controlled_pair(body, search, replacement, family, *, method, source_ref, severity="blocker"):
     if not search or body.count(search) != 1 or search == replacement or family not in DEFECT_FAMILIES:
         raise DomainError("BENCHMARK_INJECTION_INVALID", 422)
@@ -240,12 +250,15 @@ def compile_semantic(run_id,worker,epoch,state,source_units,provider_factory=Non
     profiles = {}
     try:
         profiles["generator"] = for_role("generation")
-        profiles["checker"] = for_role("review",independent_of=[profiles["generator"].llm_model_family])
+        profiles["checker"] = require_distinct_family(
+            for_role("review"), [profiles["generator"]], "review")
         profiles["refiner"] = for_role("benchmark_refiner")
         if (profiles["refiner"].llm_base_url,profiles["refiner"].llm_model) in {
             (p.llm_base_url,p.llm_model) for k,p in profiles.items() if k != "refiner"}:
             raise DomainError("BENCHMARK_ROLE_MODEL_OVERLAP",422)
-        profiles["panel"] = for_role("benchmark_panel",independent_of=[p.llm_model_family for p in profiles.values()])
+        panel = require_distinct_family(
+            for_role("benchmark_panel"), list(profiles.values()), "benchmark_panel")
+        profiles["panel"] = panel
     except DomainError as exc:
         return {"benchmark_build_status":"unsupported","reason":exc.code,"calibration_status":"not_calibrated",
                 "human_labels":0,"paid_calls":0}

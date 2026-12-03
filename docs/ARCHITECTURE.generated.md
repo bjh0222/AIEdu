@@ -313,7 +313,7 @@
 | `quality_records` | id, domain_key, goal_id, tutorial_id, version, source, code, paper_title, question_number, motif, detail, severity, question_text, created_at, source_key, motif_key, motif_full |
 | `sources` | id, title, url, source_type, publisher, reliability_note, accessed_at |
 | `training_records` | id, source_type, feature, goal_id, tutorial_id, section_id, system_prompt, user_prompt, output_text, model_provider, model_name, prompt_tokens, completion_tokens, total_tokens, usage_source, rating, tags, comment, context_json, created_at |
-| `chat_messages` | id, goal_id, tutorial_id, section_id, task_id, role, content, created_at |
+| `chat_messages` | id, goal_id, tutorial_id, section_id, task_id, artifact_id, version_id, content_hash, binding_status, role, content, created_at |
 | `concept_relations` | id, from_concept_id, to_concept_id, relation_type, status, rationale, source_refs, evidence_refs, confidence, origin, history, created_at, updated_at |
 | `design_principle_links` | id, source_id, target_id, relation, rationale, status, created_at |
 | `design_principle_revisions` | id, principle_id, version, snapshot, action, actor, rationale, created_at |

@@ -41,7 +41,7 @@ const WORKFLOW_ROLE_TEXT: Record<WorkflowRoleKey, string> = {
 const WORKFLOW_ROLE_HELP: Record<WorkflowRoleKey, string> = {
   understanding_planning: "理解完整需求，决定章节、题量、难度依据与跨章整合。",
   generation_repair: "生成正文和题答，并根据质检意见完成整体优化与修复。",
-  quality: "执行独立复核、盲解、逐题检查、量规检查和整改验收。",
+  quality: "执行复核、盲解、逐题检查、量规检查和整改验收。",
   chat: "用于阅读页围绕当前版本的提问与追问。",
 };
 
@@ -263,7 +263,7 @@ export default function Settings() {
                   <input id="mname" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="留空则使用模型 ID" />
                 </div>
                 <div className="field">
-                  <label htmlFor="mfamily">模型族（用于独立性检查）</label>
+                  <label htmlFor="mfamily">模型族（可选，仅用于审计）</label>
                   <input id="mfamily" value={form.model_family} onChange={(e) => setForm({ ...form, model_family: e.target.value })} />
                 </div>
                 <div className="field">
@@ -285,7 +285,7 @@ export default function Settings() {
               <div style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
                 <h3 className="sub" style={{ marginBottom: 6 }}>接入 AI Edu 任务</h3>
                 <p className="hint" style={{ marginTop: 6 }}>
-                  同一分工下的所有步骤始终使用同一个模型配置。质检与生成若属于同一模型族，系统会保留独立性缺口，不会自动替换你的选择。
+                  同一分工下的所有步骤始终使用同一个模型配置。生成和质检可以使用同一配置。
                 </p>
                 <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
                   {WORKFLOW_ROLE_KEYS.map((key) => {
@@ -333,7 +333,7 @@ export default function Settings() {
                     <label htmlFor="max-concurrency">最多并发数（1–5）</label>
                     <input id="max-concurrency" type="number" min={1} max={5} step={1} value={maxConcurrency} onChange={(e) => setMaxConcurrency(Number(e.target.value))} />
                   </div>
-                  <p className="hint">同时用于章节生成和可并行的独立质检。数值越高越快，但会同时占用更多模型接口额度；默认 5。</p>
+                  <p className="hint">同时用于章节生成和可并行的质检任务。数值越高越快，但会同时占用更多模型接口额度；默认 5。</p>
                   <div><button className="btn btn-sm" disabled={busy || Boolean(pending)}>保存并发设置</button></div>
                 </form>
               </div>

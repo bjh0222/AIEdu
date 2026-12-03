@@ -282,7 +282,7 @@ def run_analysis(run_id,worker,epoch,provider_factory=None):
     if state["mode"] == "demo":
         raise DomainError("KNOWLEDGE_ANALYSIS_MODEL_REQUIRED",422)
     generator = for_role("generation")
-    solver = for_role("blind_solver",independent_of=[generator.llm_model_family])
+    solver = for_role("blind_solver")
     records = []
     for q in questions:
         with SessionLocal() as db:

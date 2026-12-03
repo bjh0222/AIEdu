@@ -1,4 +1,4 @@
-"""Private, explicit role assignment. A differently named same-family model is not independent."""
+"""Private, explicit role assignment. Model family labels are audit metadata, not execution gates."""
 from __future__ import annotations
 
 import json
@@ -55,8 +55,9 @@ def role_config():
             raise DomainError("SCOPED_ROLE_PROFILE_NOT_FOUND", 422)
         roles = {role: scoped_profile for role in ("generation", "understanding", "planning", "repair", "knowledge",
             "review", "blind_solver", "secondary_review", "benchmark_panel", "benchmark_refiner")}
-    # Independence is enforced by for_role, never by silently substituting
-    # a different model for the user's saved selection.
+    # Family labels remain audit metadata. A benchmark experiment may apply
+    # its own explicit separation rule, but ordinary role resolution never
+    # substitutes or rejects the user's saved profile based on family.
     return profiles, roles
 
 
@@ -93,7 +94,7 @@ def _resolve_saved_profile(role, profiles, roles):
     return None, "unconfigured", group, profiles
 
 
-def for_role(role, independent_of=()):
+def for_role(role):
     profiles, roles = role_config()
     profile_id, source, group, _ = _resolve_saved_profile(role, profiles, roles)
     if profile_id in profiles:
@@ -106,10 +107,6 @@ def for_role(role, independent_of=()):
         profile = None
     if profile is None or not profile.llm_configured:
         raise DomainError("MODEL_ROLE_UNCONFIGURED", 422, role=role, workflow_role=group)
-    family = qualified_family(getattr(profile, "llm_model_family", None))
-    excluded = {qualified_family(x) for x in independent_of}
-    if independent_of and (family is None or None in excluded or family in excluded):
-        raise DomainError("MODEL_FAMILY_NOT_INDEPENDENT", 422, role=role)
     # Snapshot these on the immutable settings object so the request manifest
     # records the route used for that exact call, even if settings change later.
     profile.llm_internal_role = role

@@ -786,7 +786,8 @@ def resume(run_id, payload, key):
 
 def delivery_waiver(run_id, payload, key):
     """Record an explicit final-delivery decision without changing quality facts."""
-    body = digest(payload.model_dump(mode="json"))
+    # exclude_none preserves the canonical hash of pre-extension payloads.
+    body = digest(payload.model_dump(mode="json", exclude_none=True))
     with write() as db:
         obj = job(db, run_id)
         state = load(obj.state_json)
@@ -805,6 +806,20 @@ def delivery_waiver(run_id, payload, key):
         if (version is None or artifact is None or version.tutorial_id != artifact.id
                 or artifact.current_version_id != version.id):
             raise DomainError("VERSION_MISMATCH")
+        optional_binding = {
+            "artifact_id": artifact.id,
+            "content_hash": version.content_hash,
+            "quality_hash": version.quality_hash,
+            "current_version_id": artifact.current_version_id,
+            "is_current": artifact.current_version_id == version.id,
+        }
+        for field, actual in optional_binding.items():
+            supplied = getattr(payload, field)
+            if supplied is not None and supplied != actual:
+                raise DomainError(
+                    "VERSION_MISMATCH",
+                    field=field, expected=actual, supplied=supplied,
+                )
         units = materialize(version).get("units", [])
         quality = json.loads(version.quality_report)
         from .import_profiles import binding_status

@@ -371,6 +371,12 @@ class ChatMessage(Base):
     tutorial_id = Column(String(36), nullable=True)
     section_id = Column(String(36), nullable=True)
     task_id = Column(String(36), nullable=True)
+    # Nullable additive columns preserve historical rows. New legacy writes
+    # explicitly use legacy_unverified; strict reader chats use verified.
+    artifact_id = Column(String(100), nullable=True, index=True)
+    version_id = Column(String(100), nullable=True, index=True)
+    content_hash = Column(String(64), nullable=True)
+    binding_status = Column(String(32), nullable=True)
     role = Column(String(20), default="user")  # user / assistant
     content = Column(Text, default="")
     created_at = Column(String(40), default=lambda: _now().isoformat())

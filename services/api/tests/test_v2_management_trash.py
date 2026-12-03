@@ -1,4 +1,5 @@
 """Agent1 lifecycle acceptance. All bytes/configs belong to conftest fixtures."""
+import json
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -322,6 +323,63 @@ def test_profile_private_lifecycle_and_references(client, caplog, binding):
         assert change(client, headers, "model-profiles", "fixture", "purge")[0].status_code == 200
         assert store.read_config()["profiles"] == []
     assert secret not in str(impact)+response.text+str(body)+caplog.text
+
+
+@pytest.mark.parametrize("action", ["trash", "purge"])
+def test_workflow_role_profile_cannot_be_trashed_or_purged(client, action):
+    from app import model_settings as store
+    headers = owner(client)
+    store.write_config({
+        "active_id": None,
+        "profiles": [{"id": "fixture", "name": "测试模型", "model": "offline",
+                      "api_key": "fixture-secret", "base_url": "https://example.invalid/v1"}],
+        "model_roles": {},
+        "workflow_roles": {"quality": "fixture"},
+    })
+    response = change(client, headers, "model-profiles", "fixture", action)[0]
+    assert response.status_code == 409
+    assert response.json()["code"] == "MODEL_PROFILE_IN_USE"
+    assert any(ref["kind"] == "workflow_role" for ref in response.json()["details"]["references"])
+
+
+def test_profile_impact_merges_legacy_and_workflow_roles(client, tmp_path, monkeypatch):
+    from app import model_settings as store
+    public = tmp_path / "impact-model-settings.json"
+    private = tmp_path / "impact-private-roles.json"
+    private.write_text(json.dumps({"profiles": [], "roles": {"secondary_review": "fixture"}}),
+                       encoding="utf-8")
+    monkeypatch.setenv("MODEL_SETTINGS_FILE", str(public))
+    monkeypatch.setenv("AIEDU_ROLE_SETTINGS_FILE", str(private))
+    owner(client)
+    store.write_config({
+        "active_id": None,
+        "profiles": [{"id": "fixture", "name": "测试模型", "model": "offline",
+                      "api_key": "fixture-secret", "base_url": "https://example.invalid/v1"}],
+        "model_roles": {"review": "fixture"},
+        "workflow_roles": {"quality": "fixture", "chat": "fixture"},
+    })
+    impact, _ = preflight(client, "model-profiles", "fixture")
+    assert {ref["kind"] for ref in impact["references"]} == {"model_role", "workflow_role"}
+    assert {ref["label"] for ref in impact["references"]} >= {
+        "模型角色：review", "模型角色：secondary_review",
+        "工作流角色：质检", "工作流角色：答疑",
+    }
+    assert impact["purge_allowed"] is False
+
+
+def test_workflow_role_to_missing_profile_does_not_block_existing_profile(client):
+    from app import model_settings as store
+    owner(client)
+    store.write_config({
+        "active_id": None,
+        "profiles": [{"id": "fixture", "name": "测试模型", "model": "offline",
+                      "api_key": "fixture-secret", "base_url": "https://example.invalid/v1"}],
+        "model_roles": {},
+        "workflow_roles": {"quality": "missing-profile"},
+    })
+    impact, _ = preflight(client, "model-profiles", "fixture")
+    assert impact["references"] == []
+    assert impact["purge_allowed"] is True
 
 
 def test_auth_csrf_idempotency_and_duplicate_aliases(client):

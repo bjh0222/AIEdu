@@ -301,7 +301,7 @@ def preflight_checklists(run_id, state, units, review):
 
 def evaluate_batch(run_id, worker, epoch, state, units, version_id, provider_factory,
                    baseline, generation, review, do_l4):
-    from .checker import applies, wrap_candidate, normalized_observations, l4_review, family_independent, scope_review
+    from .checker import applies, wrap_candidate, normalized_observations, l4_review, scope_review
     from .math_item_review import bind_item_reviews
     from ..learning.disciplines import canonical_domain_key
     preflight_checklists(run_id, state, units, review)
@@ -323,7 +323,7 @@ def evaluate_batch(run_id, worker, epoch, state, units, version_id, provider_fac
         bundle, review_prompt, changed = checklist_inputs(state, unit, eligible)
         item_audits = {}
         if unit.get("items") and canonical_domain_key(state["context"].get("domain_key")) == "math_logic":
-            blind_profile = for_role("blind_solver", independent_of=[generation.llm_model_family] if family_independent(generation, review) else ())
+            blind_profile = for_role("blind_solver")
             blind_items = [{"item_id": i["item_id"], "stem_markdown": i["stem_markdown"]} for i in unit["items"]]
             for group, reserved in scheduled_groups(run_id, state, unit["unit_id"], "blind_solving", BLIND_PROMPT, blind_profile, blind_groups(blind_items)):
                 blind, blind_audit = invoke(run_id, worker, epoch, state, stage="blind_solving", unit_id=unit["unit_id"],
