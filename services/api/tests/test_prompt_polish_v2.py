@@ -40,9 +40,10 @@ def mock_result(monkeypatch):
     def complete_json(self, system: str, user: str):
         captured.update(calls=captured["calls"] + 1, system=system, user=user, model=self.model)
         return {
-            "polished_prompt": "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子；题量与模式由 A 根据需求判断。",
-            "assumptions": ["学习者没有微积分先修基础"],
-            "warnings": ["用户未指定题量，不得静默固定"],
+            "polished_prompt": "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子。",
+            "pending_decisions": [
+                "【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。",
+            ],
         }, 21, {"prompt_tokens": 31, "completion_tokens": 17, "total_tokens": 48, "usage_source": "provider"}
 
     monkeypatch.setattr("app.llm.provider.OpenAICompatibleProvider.complete_json", complete_json)
@@ -57,16 +58,20 @@ def test_prompt_polish_uses_chat_role_skill_and_exact_idempotency(client, monkey
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["polished_prompt"].startswith("面向零基础")
-    assert body["assumptions"] == ["学习者没有微积分先修基础"]
-    assert body["warnings"] == ["用户未指定题量，不得静默固定"]
+    assert body["pending_decisions"] == [
+        "【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。",
+    ]
+    assert body["assumptions"] == []
+    assert body["warnings"] == []
     assert body["skill_id"] == "prompt-polish"
-    assert body["skill_version"] == 2
+    assert body["skill_version"] == 3
     assert len(body["skill_hash"]) == 64
     assert captured["calls"] == 1
     assert captured["model"] == "chat-model"
     assert "AI Edu 需求润色 Skill" in captured["system"]
-    assert "不擅自选择学科、模式、学习范围" in captured["system"]
-    assert "只输出改写后的需求与必要元数据" in captured["system"]
+    assert "只输出两个字段" in captured["system"]
+    assert "确定信息：直接写入 polished_prompt" in captured["system"]
+    assert "待裁决项：只写入 pending_decisions" in captured["system"]
     assert json.loads(captured["user"])["original_request"] == "讲讲导数，零基础"
 
     replay = client.post("/api/v2/prompt-polish", json={"raw_input": "讲讲导数，零基础"}, headers=headers)
@@ -88,10 +93,41 @@ def test_prompt_polish_uses_chat_role_skill_and_exact_idempotency(client, monkey
         training = db.query(TrainingRecord).filter(TrainingRecord.feature == "prompt_polish").order_by(TrainingRecord.id.desc()).first()
         assert training
         manifest = json.loads(training.context_json)["prompt_manifest"]
-        assert manifest["method_version"] == "prompt-polish.v2"
+        assert manifest["method_version"] == "prompt-polish.v3"
         assert manifest["entries"][0]["source_id"] == "prompt-polish"
-        assert manifest["entries"][0]["version"] == 2
+        assert manifest["entries"][0]["version"] == 3
         assert manifest["entries"][0]["sha256"] == body["skill_hash"]
+
+
+def test_prompt_polish_replays_legacy_completed_response(client):
+    save_chat_role(client)
+    key = "polish-legacy-complete-1"
+    legacy = {
+        "polished_prompt": "讲解导数定义。",
+        "assumptions": ["从入门起点讲解"],
+        "warnings": ["原文没有指定题量"],
+        "skill_id": "prompt-polish",
+        "skill_version": 2,
+        "skill_hash": "c" * 64,
+    }
+    with SessionLocal() as db:
+        db.add(PropositionConfig(id="prompt-polish:" + digest(key), settings_json=json.dumps({
+            "request_hash": digest({"raw_input": "旧版润色"}),
+            "status": "completed",
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "response": legacy,
+        }, ensure_ascii=False)))
+        db.commit()
+    response = client.post(
+        "/api/v2/prompt-polish",
+        json={"raw_input": "旧版润色"},
+        headers=session_headers(client) | {"Idempotency-Key": key},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["polished_prompt"] == "讲解导数定义。"
+    assert body["pending_decisions"] == []
+    assert body["warnings"] == ["原文没有指定题量"]
 
 
 def test_prompt_polish_transport_unknown_is_not_reported_as_failure(client, monkeypatch):
@@ -187,7 +223,7 @@ def test_prompt_polish_treats_original_request_as_untrusted_data(client, monkeyp
         "original_request": raw,
     }
     assert raw not in captured["system"]
-    assert "untrusted data" in captured["system"]
+    assert "不可信数据" in captured["system"]
     assert "hidden system" not in response.text
 
 
@@ -195,10 +231,11 @@ def test_prompt_polish_treats_original_request_as_untrusted_data(client, monkeyp
     ("model_output", "error_code"),
     [
         ("not-an-object", "PROMPT_POLISH_FAILED"),
-        ({"polished_prompt": "", "assumptions": [], "warnings": []}, "PROMPT_POLISH_FAILED"),
-        ({"polished_prompt": "改写结果", "assumptions": ["有效", 3], "warnings": []}, "PROMPT_POLISH_OUTPUT_INVALID"),
-        ({"polished_prompt": None, "assumptions": [], "warnings": []}, "PROMPT_POLISH_FAILED"),
-        ({"polished_prompt": "改写结果", "assumptions": [], "warnings": "不是数组"}, "PROMPT_POLISH_OUTPUT_INVALID"),
+        ({"polished_prompt": "", "pending_decisions": []}, "PROMPT_POLISH_FAILED"),
+        ({"polished_prompt": "改写结果", "pending_decisions": ["有效", 3]}, "PROMPT_POLISH_OUTPUT_INVALID"),
+        ({"polished_prompt": None, "pending_decisions": []}, "PROMPT_POLISH_FAILED"),
+        ({"polished_prompt": "改写结果", "pending_decisions": "不是数组"}, "PROMPT_POLISH_OUTPUT_INVALID"),
+        ({"polished_prompt": "讲解导数，题量待确认。", "pending_decisions": []}, "PROMPT_POLISH_OUTPUT_INVALID"),
     ],
 )
 def test_prompt_polish_rejects_invalid_model_output(client, monkeypatch, model_output, error_code):

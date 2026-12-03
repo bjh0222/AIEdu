@@ -2781,6 +2781,13 @@
             "title": "Assumptions",
             "type": "array"
           },
+          "pending_decisions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Decisions",
+            "type": "array"
+          },
           "polished_prompt": {
             "title": "Polished Prompt",
             "type": "string"
@@ -2807,8 +2814,6 @@
         },
         "required": [
           "polished_prompt",
-          "assumptions",
-          "warnings",
           "skill_id",
           "skill_version",
           "skill_hash"

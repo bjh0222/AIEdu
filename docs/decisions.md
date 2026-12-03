@@ -1,5 +1,49 @@
 # Architecture Decisions
 
+## ADR-2026-12-03-02: Prompt polish separates deterministic requirements from pending decisions
+
+Status: accepted.
+
+Context: the prompt-polish Skill mixed low-risk inferences, unresolved choices
+and conflict warnings under `assumptions` and `warnings`. The first rewritten
+paragraph could therefore contain weak wording such as "可能", "待确认" or
+"由规划器判断", even though it was presented as an immediately submittable
+requirement.
+
+Decision:
+
+- Prompt polish uses `prompt-polish.v3` semantics: high-confidence,
+  non-factual inferences are written directly into `polished_prompt`; genuinely
+  unresolved or conflicting choices are listed only in `pending_decisions`.
+- New model output is exactly `{polished_prompt, pending_decisions}`. The backend
+  rejects a `polished_prompt` that contains configured ambiguity terms or a
+  pending placeholder, and normalizes every pending item to the
+  `【待裁决｜事项】...` placeholder form.
+- The New Task page renders `pending_decisions` in a gray placeholder block and
+  appends that block to the submitted `raw_input` as `【待裁决项】` plus a bullet
+  list. Users can generate without first deleting the placeholders.
+- `PromptPolishResponse.assumptions` and `warnings` remain optional legacy fields
+  so historical completed receipts remain readable; new responses set them to
+  empty arrays. The current UI falls back to legacy `warnings` only when
+  `pending_decisions` is absent.
+
+Consequences:
+
+- The first visible paragraph is deterministic and does not shift decisions back
+  to the planner through vague wording.
+- Unresolved matters remain visible, auditable and present in the actual planner
+  request instead of being hidden in side notes.
+- Historical receipts keep their original content and version metadata.
+
+Verification:
+
+- `tests/test_prompt_polish_v2.py`: 13 passed, including deterministic-output
+  rejection, pending-placeholder normalization and legacy-receipt replay.
+- Generated v2 contracts: 108 schemas / 76 routes, `--check` passed.
+- Frontend `tsc --noEmit` and targeted ESLint passed.
+- Playwright prompt-polish tests across w1440/w768/w390: 9 passed, including the
+  combined submitted `raw_input` assertion.
+
 ## ADR-2026-12-02-01: Separate A assets, Blueprint and Research scopes
 
 Status: accepted.

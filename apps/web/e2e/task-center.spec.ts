@@ -148,7 +148,8 @@ test.describe("新建任务", () => {
 
   test("润色成功只覆盖需求框，不自动开始生成", async ({ page }) => {
     let startCalls = 0;
-    const polished = "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子；题量与模式由规划器根据需求判断。";
+    const polished = "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子。";
+    const pending = ["【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。"];
     await page.route("**/api/v2/capabilities", (route) => route.fulfill({ json: {
       scenes: ["default_tutorial", "exercise", "exam_paper", "knowledge_tutorial", "practical_tutorial", "reading_guide"],
       paid_calls_enabled: true, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run",
@@ -160,9 +161,9 @@ test.describe("新建任务", () => {
       expect(route.request().postDataJSON()).toEqual({ raw_input: "讲讲导数，零基础" });
       await route.fulfill({ json: {
         polished_prompt: polished,
-        assumptions: ["学习者没有微积分先修基础"],
-        warnings: ["原文未指定题量和模式，应由规划器判断"],
-        skill_id: "prompt-polish", skill_version: 2, skill_hash: "a".repeat(64),
+        pending_decisions: pending,
+        assumptions: [], warnings: [],
+        skill_id: "prompt-polish", skill_version: 3, skill_hash: "a".repeat(64),
       } });
     });
     await page.route("**/api/v2/task-starts", (route) => {
@@ -176,8 +177,10 @@ test.describe("新建任务", () => {
     await page.getByRole("button", { name: "润色需求" }).click();
 
     await expect(raw).toHaveValue(polished);
-    await expect(page.getByText("润色时采用的理解：")).toBeVisible();
-    await expect(page.getByText("仍需 A 判断或由你确认：")).toBeVisible();
+    const pendingBlock = page.getByRole("note", { name: "待裁决项" });
+    await expect(pendingBlock).toBeVisible();
+    await expect(pendingBlock).toContainText("【待裁决｜题量与模式】");
+    await expect(pendingBlock).toContainText("无需删除这些占位文字");
     await expect(page.getByRole("button", { name: "开始生成" })).toBeEnabled();
     expect(startCalls).toBe(0);
     expect(new URL(page.url()).pathname).toBe("/new");
@@ -187,7 +190,7 @@ test.describe("新建任务", () => {
     let polishCalls = 0;
     let receiptCalls = 0;
     const keyHolder: { value: string | null } = { value: null };
-    const polished = "讲解导数概念，并使用两个例子说明变化率；未指定题量与模式，交由规划器判断。";
+    const polished = "讲解导数概念，并使用两个例子说明变化率。";
     await page.route("**/api/v2/capabilities", (route) => route.fulfill({ json: {
       scenes: ["default_tutorial"], paid_calls_enabled: true, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run",
       verifiers: {}, taxonomy: [], repair_policy: {}, role_configuration: {}, generation: { available: true, requires_paid_permit: false },
@@ -202,8 +205,10 @@ test.describe("新建任务", () => {
       receiptCalls += 1;
       expect(route.request().headers()["idempotency-key"]).toBe(keyHolder.value);
       return route.fulfill({ json: { status: "completed", response: {
-        polished_prompt: polished, assumptions: [], warnings: ["未指定题量和模式"],
-        skill_id: "prompt-polish", skill_version: 2, skill_hash: "b".repeat(64),
+        polished_prompt: polished,
+        pending_decisions: ["【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。"],
+        assumptions: [], warnings: [],
+        skill_id: "prompt-polish", skill_version: 3, skill_hash: "b".repeat(64),
       } } });
     });
 
@@ -216,6 +221,7 @@ test.describe("新建任务", () => {
     await page.getByRole("button", { name: "查询回执" }).click();
 
     await expect(raw).toHaveValue(polished);
+    await expect(page.getByRole("note", { name: "待裁决项" })).toContainText("【待裁决｜题量与模式】");
     await expect(page.getByRole("button", { name: "润色需求" })).toBeEnabled();
     expect(polishCalls).toBe(1);
     expect(receiptCalls).toBe(1);

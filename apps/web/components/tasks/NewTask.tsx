@@ -7,6 +7,23 @@ import { api, type Capabilities } from "@/lib/v2/api";
 import { ApiError, UnknownOutcomeError, explain, getReceipt, newKey, act } from "@/lib/v2/client";
 
 type Conflict = { code?: string; artifact_role?: string; scene?: string; [k: string]: unknown };
+type PolishResponse = {
+  polished_prompt: string;
+  pending_decisions?: string[];
+  warnings?: string[];
+};
+
+const PENDING_SECTION_HEADER = "【待裁决项】";
+
+function pendingPlaceholder(item: string): string {
+  return item.startsWith("【待裁决｜") ? item : `【待裁决｜待确认】${item}`;
+}
+
+function requirementText(base: string, pending: string[]): string {
+  if (pending.length === 0) return base;
+  const separator = base.endsWith("\n") ? "\n" : "\n\n";
+  return `${base}${separator}${PENDING_SECTION_HEADER}\n${pending.map((item) => `- ${item}`).join("\n")}`;
+}
 
 const SCENE_TEXT: Record<string, string> = {
   default_tutorial: "通用教程", knowledge_tutorial: "知识讲解", practical_tutorial: "实践操作", reading_guide: "阅读指引",
@@ -34,7 +51,7 @@ export default function NewTask() {
   const [error, setError] = useState("");
   const [polishing, setPolishing] = useState(false);
   const [polishError, setPolishError] = useState("");
-  const [polishNotes, setPolishNotes] = useState<{ assumptions: string[]; warnings: string[] } | null>(null);
+  const [pendingDecisions, setPendingDecisions] = useState<string[]>([]);
   const [polishUnknownKey, setPolishUnknownKey] = useState<string | null>(null);
   const [unknownKey, setUnknownKey] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<{ taskId: string; list: Conflict[] } | null>(null);
@@ -59,7 +76,7 @@ export default function NewTask() {
   const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
 
   function bodyOf() {
-    const body: Record<string, unknown> = { raw_input: text, mode: "configured" };
+    const body: Record<string, unknown> = { raw_input: requirementText(text, pendingDecisions), mode: "configured" };
     if (title.trim()) body.title = title.trim();
     if (domain) body.domain_key = domain;
     if (scope) body.generation_scope = scope;
@@ -157,14 +174,13 @@ export default function NewTask() {
     const key = newKey();
     setPolishing(true);
     setPolishError("");
-    setPolishNotes(null);
     try {
-      const result = await act<{ polished_prompt: string; assumptions: string[]; warnings: string[] }>(
+      const result = await act<PolishResponse>(
         "POST", "/prompt-polish", { raw_input: rawInput },
         { kind: "prompt_polish", taskId: null, expectedRevision: null, key },
       );
       setText(result.polished_prompt);
-      setPolishNotes({ assumptions: result.assumptions, warnings: result.warnings });
+      setPendingDecisions((result.pending_decisions ?? result.warnings ?? []).map(pendingPlaceholder));
     } catch (e) {
       if (e instanceof UnknownOutcomeError || (e instanceof ApiError && e.code === "PROMPT_POLISH_OUTCOME_UNKNOWN")) {
         setPolishUnknownKey(key);
@@ -182,13 +198,15 @@ export default function NewTask() {
     try {
       const receipt = await getReceipt(polishUnknownKey);
       if (receipt.status === "completed" && receipt.response && typeof receipt.response === "object") {
-        const result = receipt.response as { polished_prompt?: unknown; assumptions?: unknown; warnings?: unknown };
+        const result = receipt.response as { polished_prompt?: unknown; pending_decisions?: unknown; warnings?: unknown };
         if (typeof result.polished_prompt === "string") {
+          const pending = Array.isArray(result.pending_decisions)
+            ? result.pending_decisions.filter((x): x is string => typeof x === "string")
+            : Array.isArray(result.warnings)
+              ? result.warnings.filter((x): x is string => typeof x === "string")
+              : [];
           setText(result.polished_prompt);
-          setPolishNotes({
-            assumptions: Array.isArray(result.assumptions) ? result.assumptions.filter((x): x is string => typeof x === "string") : [],
-            warnings: Array.isArray(result.warnings) ? result.warnings.filter((x): x is string => typeof x === "string") : [],
-          });
+          setPendingDecisions(pending.map(pendingPlaceholder));
           setPolishError("");
           setPolishUnknownKey(null);
           return;
@@ -234,7 +252,16 @@ export default function NewTask() {
       <form className="compose" onSubmit={(e) => { e.preventDefault(); if (canStart) void start(); }} style={{ display: "grid", gap: 20 }}>
         <div className="field">
           <label htmlFor="raw">需求</label>
-          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPolishNotes(null); }} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
+          <textarea id="raw" value={text} onChange={(e) => setText(e.target.value)} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
+          {pendingDecisions.length > 0 && (
+            <div className="requirement-pending" role="note" aria-label="待裁决项">
+              <div className="requirement-pending-title">待裁决项（灰色占位，会随需求一并提交）</div>
+              <ul>
+                {pendingDecisions.map((item, index) => <li key={index}>{item}</li>)}
+              </ul>
+              <p>可直接生成，无需删除这些占位文字；如需修改，请在重新润色前补充原需求。</p>
+            </div>
+          )}
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 10 }}>
             <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || !!polishUnknownKey || busy} aria-busy={polishing}>
               {polishing ? "正在润色…" : "润色需求"}
@@ -245,12 +272,6 @@ export default function NewTask() {
             <div className="banner banner-danger" role="alert" style={{ marginTop: 10 }}>
               <div>{polishError}</div>
               {polishUnknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkPolishReceipt()}>查询回执</button>}
-            </div>
-          )}
-          {polishNotes && (polishNotes.assumptions.length > 0 || polishNotes.warnings.length > 0) && (
-            <div className="banner banner-warn" role="status" style={{ marginTop: 10 }}>
-              {polishNotes.assumptions.length > 0 && <div><b>润色时采用的理解：</b><ul style={{ marginTop: 6 }}>{polishNotes.assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
-              {polishNotes.warnings.length > 0 && <div><b>仍需 A 判断或由你确认：</b><ul style={{ marginTop: 6 }}>{polishNotes.warnings.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
             </div>
           )}
         </div>

@@ -201,8 +201,10 @@ class PromptPolishRequest(Contract):
 
 class PromptPolishResponse(Contract):
     polished_prompt: str
-    assumptions: list[str]
-    warnings: list[str]
+    pending_decisions: list[str] = Field(default_factory=list)
+    # Legacy receipt fields, kept so historical completed results remain readable.
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     skill_id: str
     skill_version: int
     skill_hash: str
