@@ -426,6 +426,9 @@
           "context_scope": {
             "default": "current_unit",
             "enum": [
+              "current_quote",
+              "current_section",
+              "current_chapter",
               "current_unit",
               "whole_document",
               "selected_units"

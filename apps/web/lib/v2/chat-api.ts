@@ -4,7 +4,7 @@
 // The backend—not the browser—owns model selection, provider calls and ModelCallLog accounting.
 import { act, explain, newKey, UnknownOutcomeError } from "./client";
 
-export type ChatScope = "current_unit" | "whole_document" | "selected_units";
+export type ChatScope = "current_quote" | "current_section" | "current_chapter";
 
 export type ChatContextUnit = {
   unit_id: string;

@@ -67,15 +67,18 @@ def chat(db: Session, payload, ai: AIService) -> dict:
 
     # Reader chat sends the immutable version content that the user is viewing.
     # The model provider is called only through AIService, whose accounting is reused.
+    # Current quote is a deliberately quote-only scope. Even if a stale client
+    # sends chapter units, they are not injected as background.
+    reader_units = [] if payload.context_scope == "current_quote" else [
+        {"unit_id": u.unit_id, "title": u.title, "body": u.body}
+        for u in payload.context_units
+    ]
     context["reader_chat"] = {
         "task_id": payload.task_id,
         "artifact_id": payload.artifact_id,
         "scope": payload.context_scope,
-        "units": [
-            {"unit_id": u.unit_id, "title": u.title, "body": u.body}
-            for u in payload.context_units
-        ],
-        "selected_quote": payload.selected_quote,
+        "units": reader_units,
+        "selected_quote": payload.selected_quote if payload.context_scope == "current_quote" else None,
     }
     chat_goal = goal or SimpleNamespace(
         title="学习答疑", motivation="", application_context="", current_level="", time_budget=""

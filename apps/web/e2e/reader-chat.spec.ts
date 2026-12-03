@@ -2,9 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { IDS, mockBackend, unit, versionRead } from "./fixtures/build";
 
 const BODIES = [
-  "# 定积分入门\n\n这是第一章的完整内容，包含核心概念与例子。",
-  "# 第二章\n\n这是第二章的完整内容。",
-  "# 第三章\n\n这是第三章的完整内容。",
+  "# 定积分入门\n\n这是第一章导语。\n\n## 1.1 当前节甲\n\n这是第一章第一节的完整内容，包含核心概念与例子。\n\n### 小节细节\n\n只属于当前节的补充说明。\n\n## 1.2 后续节\n\n这是第一章第二节，不应进入当前节注入。",
+  "# 第二章\n\n这是第二章的完整内容。\n\n## 2.1 第二章节\n\n第二章第一节正文。",
+  "# 第三章\n\n这是第三章的完整内容。\n\n## 3.1 第三章节\n\n第三章第一节正文。",
 ];
 
 function threeUnitRead() {
@@ -36,7 +36,11 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   });
 
   // 2026-11-27 既有缺陷修复：轮3 起导航默认折叠，测试显式持久化为展开，保证 F7 切换断言确定性。
-  await page.addInitScript(() => localStorage.setItem("aiedu.nav.open.v1", "1"));
+  await page.addInitScript(() => {
+    localStorage.setItem("aiedu.nav.open.v1", "1");
+    // 开屏覆盖层不影响内容断言，但必须在拖拽面板前确定性地跳过，否则指针会落在开屏上。
+    sessionStorage.setItem("aiedu.splash.played.v1", "1");
+  });
   await page.goto(`/tasks/${IDS.task}/read`);
   // 2026-11-27 手机档：问答入口为顶栏 sheet；桌面/平板仍为右侧 rail。
   const isPhone = (page.viewportSize()?.width ?? 1440) < 768;
@@ -98,24 +102,33 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
   }
 
-  await page.getByLabel("聊天输入").fill("当前章节的重点是什么？");
+  await expect(page.getByRole("button", { name: "当前引用" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "当前节" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "当前章" })).toBeEnabled();
+  await page.getByLabel("聊天输入").fill("当前节的重点是什么？");
   await page.getByRole("button", { name: "发送" }).click();
   const answers = page.locator('[aria-label="模型回答"]');
   await expect(answers).toHaveCount(1);
   await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
   await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
-  expect(chatRequests[0]).toMatchObject({ context_scope: "current_unit" });
-  expect((chatRequests[0].context_units as { unit_id: string; body: string }[]).map((u) => u.unit_id)).toEqual(["unit-1"]);
-  expect((chatRequests[0].context_units as { unit_id: string; body: string }[] | undefined)?.[0]?.body).toContain("第一章的完整内容");
+  expect(chatRequests[0]).toMatchObject({ context_scope: "current_section" });
+  const sectionUnits = chatRequests[0].context_units as { unit_id: string; title: string; body: string }[];
+  expect(sectionUnits.map((u) => u.unit_id)).toEqual(["unit-1"]);
+  expect(sectionUnits[0].title).toContain("1.1 当前节甲");
+  expect(sectionUnits[0].body).toContain("第一章第一节的完整内容");
+  expect(sectionUnits[0].body).not.toContain("第一章第二节");
 
-  await page.getByRole("button", { name: "整篇" }).click();
-  await page.getByLabel("聊天输入").fill("整篇的核心主线是什么？");
+  await page.getByRole("button", { name: "当前章" }).click();
+  await page.getByLabel("聊天输入").fill("当前章的核心主线是什么？");
   await page.getByRole("button", { name: "发送" }).click();
   await expect(answers).toHaveCount(2);
   await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
   await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
-  expect(chatRequests[1]).toMatchObject({ context_scope: "whole_document" });
-  expect((chatRequests[1].context_units as unknown[]).length).toBe(3);
+  expect(chatRequests[1]).toMatchObject({ context_scope: "current_chapter" });
+  const chapterUnits = chatRequests[1].context_units as { body: string }[];
+  expect(chapterUnits).toHaveLength(1);
+  expect(chapterUnits[0].body).toContain("1.1 当前节甲");
+  expect(chapterUnits[0].body).toContain("1.2 后续节");
 
   await page.evaluate(() => {
     const node = document.querySelector(".chat-prose .prose p");
@@ -147,19 +160,18 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   if (isPhone) {
     await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible({ timeout: 3_000 });
   }
-  await expect(page.getByText("已捕获引用")).toBeVisible();
-  await page.getByRole("button", { name: "指定章节" }).click();
-  await page.getByRole("button", { name: "章节 2", exact: true }).click();
+  await expect(page.getByText("当前引用", { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "当前引用" })).toHaveAttribute("aria-pressed", "true");
   await page.getByLabel("聊天输入").fill("结合引用说明");
   await page.getByRole("button", { name: "发送" }).click();
   await expect(answers).toHaveCount(3);
   await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
   await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
   expect(chatRequests[2]).toMatchObject({
-    context_scope: "selected_units",
-    selected_quote: expect.stringContaining("第一章的完整内容"),
+    context_scope: "current_quote",
+    selected_quote: expect.stringContaining("第一章导语"),
   });
-  expect((chatRequests[2].context_units as { unit_id: string }[]).map((u) => u.unit_id)).toEqual(["unit-2"]);
+  expect(chatRequests[2].context_units).toEqual([]);
 });
 
 

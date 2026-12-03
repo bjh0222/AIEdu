@@ -41,6 +41,53 @@ export function extractHeadings(source: string): Heading[] {
   return out;
 }
 
+export type SectionSlice = {
+  id: string;
+  title: string;
+  body: string;
+  start_line: number;
+  end_line: number;
+};
+
+function lineStartOffset(source: string, line: number): number {
+  if (line <= 0) return 0;
+  let offset = 0;
+  for (let index = 0; index < line; index += 1) {
+    const newline = source.indexOf("\n", offset);
+    if (newline < 0) return source.length;
+    offset = newline + 1;
+  }
+  return offset;
+}
+
+/**
+ * Resolve the directory "section" containing the current reading position.
+ * Sections are level-2 headings; the chapter itself is the enclosing unit.
+ * The returned body is an exact source slice from that heading to the next
+ * level-2-or-higher heading, so chat never receives the whole chapter by accident.
+ */
+export function sectionAt(headings: Heading[], source: string, activeHeadingId: string): SectionSlice | null {
+  const firstSection = headings.findIndex((heading) => heading.level === 2);
+  if (firstSection < 0) return null;
+
+  const activeIndex = headings.findIndex((heading) => heading.id === activeHeadingId);
+  let headingIndex = activeIndex >= 0 ? activeIndex : firstSection;
+  while (headingIndex >= 0 && headings[headingIndex].level !== 2) headingIndex -= 1;
+  if (headingIndex < 0) headingIndex = firstSection;
+
+  const heading = headings[headingIndex];
+  const next = headings.find((candidate) => candidate.line > heading.line && candidate.level <= 2);
+  const start = lineStartOffset(source, heading.line);
+  const end = next ? lineStartOffset(source, next.line) : source.length;
+  return {
+    id: heading.id,
+    title: heading.text,
+    body: source.slice(start, end).trimEnd(),
+    start_line: heading.line,
+    end_line: next ? next.line : source.split("\n").length,
+  };
+}
+
 /** 在“# 参考答案”处把正文切成题面/答案两段（与后端 render_items 的约定一致）。无此标题则不切分。 */
 export function splitAnswers(source: string): { body: string; answers: string | null } {
   let fence: string | null = null;

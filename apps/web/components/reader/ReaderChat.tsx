@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VersionRead } from "@/lib/v2/api";
 import Prose from "@/components/reader/Prose";
 import { sendReaderChat, type ChatContextUnit, type ChatMessageView, type ChatScope } from "@/lib/v2/chat-api";
+import type { SectionSlice } from "@/lib/v2/reader-core";
 
 type ChatSession = {
   id: string;
@@ -12,19 +13,15 @@ type ChatSession = {
 };
 
 const SCOPE_LABEL: Record<ChatScope, string> = {
-  current_unit: "当前章节",
-  whole_document: "整篇",
-  selected_units: "指定章节",
+  current_quote: "当前引用",
+  current_section: "当前节",
+  current_chapter: "当前章",
 };
 
-function unitLabel(unitId: string, read: VersionRead | null): string {
-  const unit = read?.content.units.find((u) => u.unit_id === unitId);
-  return unit?.title || unitId;
-}
-
-export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenChange, width = 400, sessionsCollapsed = false }: {
+export default function ReaderChat({ taskId, read, currentUnitId, currentSection, open, onOpenChange, width = 400, sessionsCollapsed = false }: {
   taskId: string;
   currentUnitId: string | null;
+  currentSection: SectionSlice | null;
   read: VersionRead | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -38,8 +35,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
     messages: [],
   }]);
   const [activeId, setActiveId] = useState("chat-1");
-  const [scope, setScope] = useState<ChatScope>("current_unit");
-  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const [scope, setScope] = useState<ChatScope>("current_section");
   const [question, setQuestion] = useState("");
   const [quote, setQuote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,7 +50,16 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
   const units = useMemo(() => read?.content.units ?? [], [read]);
   const currentUnit = units.find((u) => u.unit_id === currentUnitId) ?? units[0];
   const active = sessions.find((s) => s.id === activeId) ?? sessions[0];
+  const fallbackScope: ChatScope = currentSection ? "current_section" : "current_chapter";
+  const previousUnitIdRef = useRef(currentUnitId);
 
+  useEffect(() => {
+    if (previousUnitIdRef.current === currentUnitId) return;
+    previousUnitIdRef.current = currentUnitId;
+    setQuote("");
+    setScope(fallbackScope);
+    setError("");
+  }, [currentUnitId, fallbackScope]);
 
   useEffect(() => {
     const capture = () => {
@@ -66,8 +71,11 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
       const prose = element?.closest(".prose");
       // 聊天回答和知识卡同样使用 Prose；只有教程正文中的选字应成为答疑引用。
       if (!prose?.closest(".sheet-wrap") || prose.closest(".chat-messages")) return;
-      const text = selection.toString().replace(/\s+/g, " ").trim();
-      if (text) setQuote(text.slice(0, 4000));
+      const text = selection.toString().replace(/\r\n/g, "\n").trim();
+      if (text) {
+        setQuote(text.slice(0, 4000));
+        setScope("current_quote");
+      }
     };
     document.addEventListener("selectionchange", capture);
     return () => document.removeEventListener("selectionchange", capture);
@@ -135,32 +143,55 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
     });
   }
 
-  function toggleUnit(unitId: string) {
-    setSelectedUnitIds((ids) => ids.includes(unitId) ? ids.filter((id) => id !== unitId) : [...ids, unitId]);
+  function clearQuote() {
+    setQuote("");
+    setScope(fallbackScope);
+  }
+
+  function chooseScope(next: ChatScope) {
+    setError("");
+    setScope(next);
+    if (next !== "current_quote") {
+      setQuote("");
+      window.getSelection()?.removeAllRanges();
+    }
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     const prompt = question.trim();
     if (!prompt || busy || !active) return;
-    const target = scope === "selected_units" ? units.filter((u) => selectedUnitIds.includes(u.unit_id)) : [];
-    if (scope === "selected_units" && target.length === 0) {
-      setError("请至少选择一个章节。");
+    const sentQuote = scope === "current_quote" ? quote.trim() : "";
+    if (scope === "current_quote" && !sentQuote) {
+      setError("请先在正文中选择要提问的文字。");
       return;
     }
-    const contextUnits: ChatContextUnit[] = scope === "current_unit"
-      ? (currentUnit ? [{ unit_id: currentUnit.unit_id, title: currentUnit.title ?? "", body: currentUnit.body }] : [])
-      : scope === "whole_document"
-        ? units.map((u) => ({ unit_id: u.unit_id, title: u.title ?? "", body: u.body }))
-        : target.map((u) => ({ unit_id: u.unit_id, title: u.title ?? "", body: u.body }));
+    if (scope === "current_section" && !currentSection) {
+      setError("当前内容没有可识别的节，请切换到当前章。");
+      return;
+    }
+    if (scope === "current_quote" && !currentUnit) {
+      setError("当前版本没有可读取的章节。");
+      return;
+    }
+    const contextUnits: ChatContextUnit[] = scope === "current_quote"
+      ? []
+      : scope === "current_section" && currentSection && currentUnit
+        ? [{
+            unit_id: currentUnit.unit_id,
+            title: [currentUnit.title, currentSection.title].filter(Boolean).join(" / "),
+            body: currentSection.body,
+          }]
+        : currentUnit
+          ? [{ unit_id: currentUnit.unit_id, title: currentUnit.title ?? "", body: currentUnit.body }]
+          : [];
 
     const sessionId = active.id;
-    const sentQuote = quote;
     followLatestRef.current = true;
     // 手机发送后收起软键盘，给回答留出可视高度；桌面端保留输入焦点，便于连续追问。
     if (sessionsCollapsed) textareaRef.current?.blur();
     addMessage(sessionId, { id: crypto.randomUUID(), role: "user", content: prompt, quote: sentQuote || undefined });
-    setQuestion(""); setQuote(""); setBusy(true); setError("");
+    setQuestion(""); setQuote(""); setScope(fallbackScope); setBusy(true); setError("");
     try {
       const result = await sendReaderChat({
         task_id: taskId,
@@ -186,6 +217,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
     setError("");
     setQuote("");
     setQuestion("");
+    setScope(fallbackScope);
   }
 
   return (
@@ -201,24 +233,23 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
 
       <div className="panel chat-scope" style={{ flex: "0 0 auto", padding: 8 }} aria-label="上下文范围">
         <div className="seg" role="group" aria-label="上下文范围">
-          {(Object.entries(SCOPE_LABEL) as [ChatScope, string][]).map(([value, label]) => (
-            <button key={value} aria-pressed={scope === value} onClick={() => setScope(value)}>{label}</button>
-          ))}
+          {(Object.entries(SCOPE_LABEL) as [ChatScope, string][]).map(([value, label]) => {
+            const disabled = value === "current_quote" ? !quote : value === "current_section" ? !currentSection : false;
+            const title = value === "current_quote" && !quote
+              ? "先在教程正文中选择一段文字"
+              : value === "current_section" && !currentSection
+                ? "当前章没有可识别的节"
+                : undefined;
+            return (
+              <button key={value} aria-pressed={scope === value} disabled={disabled} title={title}
+                onClick={() => chooseScope(value)}>{label}</button>
+            );
+          })}
         </div>
-        {scope === "selected_units" && (
-          <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {units.map((u) => (
-              <button key={u.unit_id} className="btn btn-sm" aria-pressed={selectedUnitIds.includes(u.unit_id)}
-                onClick={() => toggleUnit(u.unit_id)}>
-                {selectedUnitIds.includes(u.unit_id) ? "✓ " : ""}{unitLabel(u.unit_id, read)}
-              </button>
-            ))}
-          </div>
-        )}
         {quote && (
-          <div className="chat-quote-flag" aria-label="已捕获引用">
-            <span className="chat-quote-text">已捕获引用：{quote.slice(0, 80)}{quote.length > 80 ? "…" : ""}</span>
-            <button className="btn btn-quiet btn-sm" aria-label="删除引用" onClick={() => setQuote("")}>✕</button>
+          <div className="chat-quote-flag" aria-label="当前引用">
+            <span className="chat-quote-text">当前引用：{quote.slice(0, 100)}{quote.length > 100 ? "…" : ""}</span>
+            <button className="btn btn-quiet btn-sm" aria-label="删除引用" onClick={clearQuote}>✕</button>
           </div>
         )}
       </div>
@@ -275,7 +306,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
             <article key={m.id} className="panel panel-pad"
               style={{ borderColor: m.role === "user" ? "var(--primary)" : "var(--line)", padding: 7, fontSize: 12 }} aria-label={m.role === "user" ? "用户消息" : "模型回答"}>
               <b className="muted" style={{ fontSize: 12 }}>{m.role === "user" ? "我" : "助手"}</b>
-              {m.quote && <p className="hint" style={{ marginTop: 4 }}>已捕获引用</p>}
+              {m.quote && <p className="hint" style={{ marginTop: 4 }}>当前引用</p>}
               {m.role === "assistant"
                 ? <div className="chat-prose" style={{ marginTop: 4 }}><Prose source={m.content} /></div>
                 : <div className="chat-user-text" style={{ whiteSpace: "pre-wrap", marginTop: 4 }}>{m.content}</div>}
@@ -310,7 +341,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, open, onOpenCh
           }}
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <small className="muted chat-compose-meta">范围：{SCOPE_LABEL[scope]}{quote ? " · 有引用" : ""}</small>
+          <small className="muted chat-compose-meta">范围：{SCOPE_LABEL[scope]}{scope === "current_quote" ? " · 仅引用文本" : ""}</small>
           <button className="btn btn-primary btn-sm" type="submit" disabled={busy || !question.trim()}>发送</button>
         </div>
       </form>

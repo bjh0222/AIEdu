@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isRun, type VersionRead, type VersionUnit } from "@/lib/v2/api";
 import { explain } from "@/lib/v2/client";
 import { useSnapshot } from "@/lib/v2/use-snapshot";
-import { extractHeadings, locateFinding, splitAnswers, PIN_REASON, type Location } from "@/lib/v2/reader-core";
+import { extractHeadings, locateFinding, sectionAt, splitAnswers, PIN_REASON, type Location } from "@/lib/v2/reader-core";
 import { rememberVersion } from "@/lib/v2/seen-versions";
 import { readPrefs, savePrefs, type Prefs, defaultPrefs } from "@/lib/prefs";
 import { Drawer } from "@/components/ui/Drawer";
@@ -73,6 +73,36 @@ export default function Reader({ taskId }: { taskId: string }) {
   const chatDragRef = useRef<{ pointerId: number; startY: number; moved: boolean } | null>(null);
   const suppressChatHandleClickRef = useRef(false);
   const chatCloseTimerRef = useRef<number | null>(null);
+  const chatHistoryMarkerRef = useRef<string | null>(null);
+
+  const closeChatSheet = useCallback(() => {
+    const marker = chatHistoryMarkerRef.current;
+    chatHistoryMarkerRef.current = null;
+    setChatSheetOpen(false);
+    // 手机边缘返回会消费问答 sheet 的历史哨兵；主动关闭时一并移除，避免留下空历史。
+    if (marker && window.history.state?.__aieduReaderChat === marker) window.history.back();
+  }, []);
+
+  const openChatSheet = useCallback(() => {
+    if (tier === "phone" && !chatHistoryMarkerRef.current) {
+      const marker = crypto.randomUUID();
+      window.history.pushState({ ...(window.history.state ?? {}), __aieduReaderChat: marker }, "", window.location.href);
+      chatHistoryMarkerRef.current = marker;
+    }
+    setChatSheetOpen(true);
+  }, [tier]);
+
+  // 手机系统返回/侧滑手势优先消费问答 sheet 的哨兵，而不是离开阅读页。
+  useEffect(() => {
+    if (tier !== "phone") return;
+    const onPopState = () => {
+      if (!chatHistoryMarkerRef.current) return;
+      chatHistoryMarkerRef.current = null;
+      setChatSheetOpen(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [tier]);
 
   // 目录侧栏开合：未设置时按视口默认（桌面展开、平板折叠），设置后按持久化值。
   useEffect(() => {
@@ -126,6 +156,7 @@ export default function Reader({ taskId }: { taskId: string }) {
   const showDocumentAnswers = documentAnswers !== null && isLastUnit;
   const bodyText = split.body;
   const headings = useMemo(() => extractHeadings(bodyText), [bodyText]);
+  const currentSection = useMemo(() => sectionAt(headings, bodyText, active), [headings, bodyText, active]);
   const assetMap = useMemo(() => new Map(
     ((unit as { assets?: { original_ref?: string; blob_hash?: string | null }[] } | undefined)?.assets ?? [])
       .filter((asset): asset is { original_ref: string; blob_hash: string } =>
@@ -239,14 +270,14 @@ export default function Reader({ taskId }: { taskId: string }) {
       // 只把教程正文中的选字当作引用；聊天回答也使用 Prose，不能反过来触发教程引用或拉起问答。
       if (!prose?.closest(".sheet-wrap") || prose.closest(".chat-messages")) return;
       if (sel.toString().trim().length < 2) return;
-      timer = window.setTimeout(() => setChatSheetOpen(true), 500);
+      timer = window.setTimeout(() => openChatSheet(), 500);
     };
     document.addEventListener("selectionchange", capture);
     return () => {
       document.removeEventListener("selectionchange", capture);
       window.clearTimeout(timer);
     };
-  }, [tier]);
+  }, [tier, openChatSheet]);
 
   // 2026-11-27 手机问答 sheet：焦点留在 dialog 内、不自动拉起软键盘，关闭后归还触发点。
   useEffect(() => {
@@ -261,7 +292,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setChatSheetOpen(false);
+        closeChatSheet();
         return;
       }
       if (e.key !== "Tab") return;
@@ -297,7 +328,7 @@ export default function Reader({ taskId }: { taskId: string }) {
         if (target?.isConnected) target.focus({ preventScroll: true });
       });
     };
-  }, [tier, chatSheetOpen]);
+  }, [tier, chatSheetOpen, closeChatSheet]);
 
   // Shift+F7 已改由 Shell 折叠最左侧应用导航；Shift+F6 仍折叠 AI 聊天。
   useEffect(() => {
@@ -374,7 +405,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       setChatPanelDragOffset(panelHeight + 32);
       chatCloseTimerRef.current = window.setTimeout(() => {
         chatCloseTimerRef.current = null;
-        setChatSheetOpen(false);
+        closeChatSheet();
       }, 170);
       return;
     }
@@ -386,7 +417,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       suppressChatHandleClickRef.current = false;
       return;
     }
-    setChatSheetOpen(false);
+    closeChatSheet();
   };
 
   const gotoPin = useCallback((n: number) => {
@@ -478,7 +509,7 @@ export default function Reader({ taskId }: { taskId: string }) {
               <button className="btn btn-sm" aria-pressed={drawer === "toc"} onClick={() => setDrawer(drawer === "toc" ? null : "toc")}>目录</button>
               <button className="btn btn-sm" aria-pressed={chatSheetOpen} onClick={(event) => {
                 chatReturnFocusRef.current = event.currentTarget;
-                setChatSheetOpen(!chatSheetOpen);
+                if (chatSheetOpen) closeChatSheet(); else openChatSheet();
               }}>问答</button>
             </div>
           </>
@@ -560,7 +591,7 @@ export default function Reader({ taskId }: { taskId: string }) {
 
         {tier !== "phone" && chatOpen && !focus && (
           <div className="chat-cell" style={{ width: chatWidthEffective }}>
-            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} open={chatOpen} onOpenChange={setChatOpen} width={chatWidth} />
+            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} currentSection={currentSection} open={chatOpen} onOpenChange={setChatOpen} width={chatWidth} />
             <ResizeHandle side="left" label="拖拽调整 AI 聊天面板宽度" onPointerDown={startChatResize} />
           </div>
         )}
@@ -583,7 +614,7 @@ export default function Reader({ taskId }: { taskId: string }) {
             bottom: "auto",
           } : undefined}
         >
-          <div className="scrim" onClick={() => setChatSheetOpen(false)} aria-hidden="true" />
+          <div className="scrim" onClick={closeChatSheet} aria-hidden="true" />
           <div ref={chatPanelRef} className={`chat-sheet-panel${chatCompact ? " chat-sheet-compact" : ""}`} role="dialog" aria-modal="true" aria-label="AI 聊天" tabIndex={-1}>
             <div className="drawer-grab" role="button" tabIndex={0} aria-label="收起问答面板，向下拖动可关闭"
               onPointerDown={onChatHandlePointerDown}
@@ -594,10 +625,10 @@ export default function Reader({ taskId }: { taskId: string }) {
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  setChatSheetOpen(false);
+                  closeChatSheet();
                 }
               }}><span aria-hidden="true" /></div>
-            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} open={chatSheetOpen} onOpenChange={(v) => { if (!v) setChatSheetOpen(false); }} width={400} sessionsCollapsed={true} />
+            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} currentSection={currentSection} open={chatSheetOpen} onOpenChange={(v) => { if (!v) closeChatSheet(); }} width={400} sessionsCollapsed={true} />
           </div>
         </div>
       )}

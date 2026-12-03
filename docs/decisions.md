@@ -670,3 +670,51 @@ Consequences:
 - The settings page can explain storage pressure and prepare a command without pretending the live web process performed a destructive maintenance operation.
 - Storage usage splits are conservative estimates for database content and exact for filesystem directories. A full offline scan remains the authority for deletion planning.
 - `production_restore=not_run` remains explicit until a real restore drill is performed.
+
+## ADR-2026-12-03-01: Quote-only, section and chapter reader-chat context
+
+Status: implemented in code; reader E2E and focused backend tests pass.
+
+Context:
+
+The reader chat exposed `current_unit`, whole-document and arbitrary selected-unit
+scopes. A selected quote was sent together with the entire current unit, and the
+screen only said that a quote had been captured. In a real tutorial a short
+question such as "what does this mean?" could therefore be answered from a
+different nearby topic even though the user had selected a specific sentence.
+On mobile, the system back gesture consumed browser history and left the reader
+instead of dismissing the open Q&A sheet.
+
+Decision:
+
+- The UI exposes exactly three scopes: `current_quote`, `current_section` and
+  `current_chapter`. Whole-document and arbitrary multi-unit selection are no
+  longer UI choices. The backend keeps the legacy enum values only for older
+  saved clients.
+- `current_quote` sends `context_units: []` and only `selected_quote`. The API
+  rejects a quote scope that carries background units, and the service also
+  clears units defensively. Quote text preserves selected whitespace and is
+  bound to the reading context where it was captured.
+- `current_section` is the level-2 directory section containing the current
+  reading heading, sliced from that heading to the next level-2-or-higher
+  heading. `current_chapter` is exactly the current version unit. Neither scope
+  sends other chapters.
+- Opening the phone Q&A sheet pushes a same-document history sentinel. A system
+  back/edge gesture first consumes that sentinel and closes the sheet; only a
+  later back gesture can navigate away from the reader.
+- The reader-chat system prompt states that `current_quote` uses only
+  `selected_quote` as material evidence and must say when that quote is
+  insufficient.
+
+Consequences:
+
+- A short question about a selected sentence cannot accidentally receive the
+  whole chapter as competing evidence. Switching scope is explicit, and the
+  removed quote is not silently reused by section/chapter questions.
+- Section extraction is a presentation-level source slice over frozen unit
+  bytes; it does not create a new version, citation or quality claim.
+- Legacy API callers remain accepted, but current web clients cannot request
+  whole-document or arbitrary selected-unit context.
+- Browser back handling applies to normal web history/edge gestures. A native
+  wrapper that intercepts the gesture before the webview history is outside
+  this implementation and remains unverified.
