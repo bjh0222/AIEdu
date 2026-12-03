@@ -46,10 +46,10 @@ test("上传入口保留原话、范围、研究和有界优化策略，不另�
   expect(input).not.toHaveProperty("mode");
 });
 
-test("润色后的待裁决占位随需求一并提交", async ({ page }) => {
+test("润色后的待裁决提示不随需求提交", async ({ page }) => {
   let submitted: Record<string, unknown> | undefined;
   const polished = "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子。";
-  const pending = "【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。";
+  const pending = "【待裁决｜目标冲突】“十分钟速成”与“系统掌握”不能同时完整满足，请确定优先目标。";
   await mockBackend(page, { onWrite: async (route, path) => {
     if (path !== "/task-starts") return false;
     submitted = route.request().postDataJSON() as Record<string, unknown>;
@@ -64,15 +64,17 @@ test("润色后的待裁决占位随需求一并提交", async ({ page }) => {
     polished_prompt: polished,
     pending_decisions: [pending],
     assumptions: [], warnings: [],
-    skill_id: "prompt-polish", skill_version: 3, skill_hash: "d".repeat(64),
+    skill_id: "prompt-polish", skill_version: 4, skill_hash: "d".repeat(64),
   } }));
   await page.goto("/new");
   await page.getByLabel("需求").fill("讲讲导数，零基础");
   await page.getByRole("button", { name: "润色需求" }).click();
   await expect(page.getByRole("note", { name: "待裁决项" })).toContainText(pending);
+  await expect(page.getByText("会随需求一并提交")).toHaveCount(0);
   await page.getByRole("button", { name: "开始生成" }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/${IDS.task}$`));
-  expect(submitted?.raw_input).toBe(`${polished}\n\n【待裁决项】\n- ${pending}`);
+  expect(submitted?.raw_input).toBe(polished);
+  expect(String(submitted?.raw_input)).not.toContain(pending);
 });
 
 test("已选资料可在提交前移除并重新选择同一文件", async ({ page }) => {

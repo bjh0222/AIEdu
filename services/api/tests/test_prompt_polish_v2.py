@@ -41,9 +41,7 @@ def mock_result(monkeypatch):
         captured.update(calls=captured["calls"] + 1, system=system, user=user, model=self.model)
         return {
             "polished_prompt": "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子。",
-            "pending_decisions": [
-                "【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。",
-            ],
+            "pending_decisions": [],
         }, 21, {"prompt_tokens": 31, "completion_tokens": 17, "total_tokens": 48, "usage_source": "provider"}
 
     monkeypatch.setattr("app.llm.provider.OpenAICompatibleProvider.complete_json", complete_json)
@@ -58,20 +56,20 @@ def test_prompt_polish_uses_chat_role_skill_and_exact_idempotency(client, monkey
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["polished_prompt"].startswith("面向零基础")
-    assert body["pending_decisions"] == [
-        "【待裁决｜题量与模式】原文没有指定；如无补充，按需求、材料和既有规范进行任务适配。",
-    ]
+    assert body["pending_decisions"] == []
     assert body["assumptions"] == []
     assert body["warnings"] == []
     assert body["skill_id"] == "prompt-polish"
-    assert body["skill_version"] == 3
+    assert body["skill_version"] == 4
     assert len(body["skill_hash"]) == 64
     assert captured["calls"] == 1
     assert captured["model"] == "chat-model"
     assert "AI Edu 需求润色 Skill" in captured["system"]
-    assert "只输出两个字段" in captured["system"]
-    assert "确定信息：直接写入 polished_prompt" in captured["system"]
-    assert "待裁决项：只写入 pending_decisions" in captured["system"]
+    assert "完整生产链" in captured["system"]
+    assert "A 根据需求制定实施规划" in captured["system"]
+    assert "B 根据 A 的规划撰写正文" in captured["system"]
+    assert "只处理用户需求层" in captured["system"]
+    assert "章节、证明体系、题目蓝图" in captured["system"]
     assert json.loads(captured["user"])["original_request"] == "讲讲导数，零基础"
 
     replay = client.post("/api/v2/prompt-polish", json={"raw_input": "讲讲导数，零基础"}, headers=headers)
@@ -93,10 +91,31 @@ def test_prompt_polish_uses_chat_role_skill_and_exact_idempotency(client, monkey
         training = db.query(TrainingRecord).filter(TrainingRecord.feature == "prompt_polish").order_by(TrainingRecord.id.desc()).first()
         assert training
         manifest = json.loads(training.context_json)["prompt_manifest"]
-        assert manifest["method_version"] == "prompt-polish.v3"
+        assert manifest["method_version"] == "prompt-polish.v4"
         assert manifest["entries"][0]["source_id"] == "prompt-polish"
-        assert manifest["entries"][0]["version"] == 3
+        assert manifest["entries"][0]["version"] == 4
         assert manifest["entries"][0]["sha256"] == body["skill_hash"]
+
+
+def test_prompt_polish_keeps_only_user_owned_pending_decisions(client, monkeypatch):
+    save_chat_role(client)
+
+    def complete_json(self, system: str, user: str):
+        return {
+            "polished_prompt": "系统复习线性代数并重视证明推导。",
+            "pending_decisions": ["【待裁决｜目标冲突】“十分钟速成”与“系统掌握”不能同时完整满足，请确定优先目标。"],
+        }, 7, {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "usage_source": "provider"}
+
+    monkeypatch.setattr("app.llm.provider.OpenAICompatibleProvider.complete_json", complete_json)
+    response = client.post(
+        "/api/v2/prompt-polish",
+        json={"raw_input": "线性代数既要十分钟速成又要系统掌握"},
+        headers=session_headers(client) | {"Idempotency-Key": "polish-user-owned-pending"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["pending_decisions"] == [
+        "【待裁决｜目标冲突】“十分钟速成”与“系统掌握”不能同时完整满足，请确定优先目标。",
+    ]
 
 
 def test_prompt_polish_replays_legacy_completed_response(client):
@@ -236,6 +255,9 @@ def test_prompt_polish_treats_original_request_as_untrusted_data(client, monkeyp
         ({"polished_prompt": None, "pending_decisions": []}, "PROMPT_POLISH_FAILED"),
         ({"polished_prompt": "改写结果", "pending_decisions": "不是数组"}, "PROMPT_POLISH_OUTPUT_INVALID"),
         ({"polished_prompt": "讲解导数，题量待确认。", "pending_decisions": []}, "PROMPT_POLISH_OUTPUT_INVALID"),
+        ({"polished_prompt": "系统复习线性代数并重视证明。", "pending_decisions": [
+            "【待裁决｜章节划分】未指定证明方法分类标准。",
+        ]}, "PROMPT_POLISH_OUTPUT_INVALID"),
     ],
 )
 def test_prompt_polish_rejects_invalid_model_output(client, monkeypatch, model_output, error_code):

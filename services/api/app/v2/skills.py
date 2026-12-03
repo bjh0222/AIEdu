@@ -22,7 +22,7 @@ def review_skill() -> dict:
 
 
 def prompt_polish_skill() -> dict:
-    return _load("prompt_polish_skill.md", "prompt-polish", 3)
+    return _load("prompt_polish_skill.md", "prompt-polish", 4)
 
 
 def entry(skill: dict, consumer: str = "C") -> dict:

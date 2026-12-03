@@ -13,16 +13,8 @@ type PolishResponse = {
   warnings?: string[];
 };
 
-const PENDING_SECTION_HEADER = "【待裁决项】";
-
 function pendingPlaceholder(item: string): string {
-  return item.startsWith("【待裁决｜") ? item : `【待裁决｜待确认】${item}`;
-}
-
-function requirementText(base: string, pending: string[]): string {
-  if (pending.length === 0) return base;
-  const separator = base.endsWith("\n") ? "\n" : "\n\n";
-  return `${base}${separator}${PENDING_SECTION_HEADER}\n${pending.map((item) => `- ${item}`).join("\n")}`;
+  return item.startsWith("【待裁决｜") ? item : `【待裁决｜大方向事项】${item}`;
 }
 
 const SCENE_TEXT: Record<string, string> = {
@@ -76,7 +68,7 @@ export default function NewTask() {
   const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
 
   function bodyOf() {
-    const body: Record<string, unknown> = { raw_input: requirementText(text, pendingDecisions), mode: "configured" };
+    const body: Record<string, unknown> = { raw_input: text, mode: "configured" };
     if (title.trim()) body.title = title.trim();
     if (domain) body.domain_key = domain;
     if (scope) body.generation_scope = scope;
@@ -174,6 +166,7 @@ export default function NewTask() {
     const key = newKey();
     setPolishing(true);
     setPolishError("");
+    setPendingDecisions([]);
     try {
       const result = await act<PolishResponse>(
         "POST", "/prompt-polish", { raw_input: rawInput },
@@ -252,21 +245,18 @@ export default function NewTask() {
       <form className="compose" onSubmit={(e) => { e.preventDefault(); if (canStart) void start(); }} style={{ display: "grid", gap: 20 }}>
         <div className="field">
           <label htmlFor="raw">需求</label>
-          <textarea id="raw" value={text} onChange={(e) => setText(e.target.value)} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
+          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPendingDecisions([]); }} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
           {pendingDecisions.length > 0 && (
             <div className="requirement-pending" role="note" aria-label="待裁决项">
-              <div className="requirement-pending-title">待裁决项（灰色占位，会随需求一并提交）</div>
               <ul>
                 {pendingDecisions.map((item, index) => <li key={index}>{item}</li>)}
               </ul>
-              <p>可直接生成，无需删除这些占位文字；如需修改，请在重新润色前补充原需求。</p>
             </div>
           )}
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 10 }}>
+          <div style={{ marginTop: 10 }}>
             <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || !!polishUnknownKey || busy} aria-busy={polishing}>
               {polishing ? "正在润色…" : "润色需求"}
             </button>
-            <span className="hint">使用阅读页答疑所用模型，仅改写上方需求；不会自动开始生成。</span>
           </div>
           {polishError && (
             <div className="banner banner-danger" role="alert" style={{ marginTop: 10 }}>

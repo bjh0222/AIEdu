@@ -1,8 +1,55 @@
 # Architecture Decisions
 
-## ADR-2026-12-03-02: Prompt polish separates deterministic requirements from pending decisions
+## ADR-2026-12-03-03: Requirement polish preserves the user-A-B responsibility boundary
 
 Status: accepted.
+
+Context: the previous prompt-polish design treated missing planning details as
+user decisions. A pending item such as proof-method taxonomy or chapter division
+therefore asked the user to solve A's planning work. The UI also appended those
+pending items to the submitted requirement, even though the latest product
+decision is that they are advisory only. Several interface annotations repeated
+implementation and workflow explanations around the polish control.
+
+Decision:
+
+- Requirement polish operates only on the user-owned requirement layer: goals,
+  materials and broad scope, explicit preferences, exclusions, forbidden content,
+  and high-level acceptance boundaries. These are expressed in ordinary natural
+  language suitable for a user-authored request.
+- A owns detailed planning under that demand: chapter organization, knowledge
+  sequence, proof and example systems, item blueprint, quantity allocation,
+  quality rules, evidence use, and implementation details. B writes the actual
+  contents under A's frozen plan.
+- Deterministic high-level intent and safe non-factual inferences are written
+  directly into `polished_prompt`. `pending_decisions` is normally empty and may
+  contain only user-owned, high-level choices that materially change the task;
+  A-owned planning details are rejected by the backend.
+- `pending_decisions` is UI-only gray text. It is neither inserted into the
+  requirement textarea nor included in the submitted `raw_input`.
+- The new-task page does not show workflow annotations, model-role explanations,
+  or repeated placeholder instructions. Necessary errors, safety information,
+  quality scope, legal text and accessibility labels remain.
+
+Consequences:
+
+- Users state the direction; A plans the implementation; B generates the content.
+- Missing A-level implementation details cannot create false blockers for users.
+- Pending hints remain visible without contaminating the submitted requirement.
+- Historical prompt-polish receipts remain readable with the legacy fields.
+
+Verification:
+
+- `tests/test_prompt_polish_v2.py`: 15 passed, including high-level pending
+  normalization, rejection of A-owned pending items, deterministic-output
+  rejection and legacy-receipt replay.
+- Playwright prompt-polish tests across w1440/w768/w390: 9 passed, including the
+  assertion that `raw_input` equals `polished_prompt` and excludes pending hints.
+- Frontend TypeScript and targeted ESLint checks pass.
+
+## ADR-2026-12-03-02: Prompt polish separates deterministic requirements from pending decisions
+
+Status: accepted; pending scope, upload behavior and user-facing copy superseded by ADR-2026-12-03-03.
 
 Context: the prompt-polish Skill mixed low-risk inferences, unresolved choices
 and conflict warnings under `assumptions` and `warnings`. The first rewritten
@@ -19,9 +66,8 @@ Decision:
   rejects a `polished_prompt` that contains configured ambiguity terms or a
   pending placeholder, and normalizes every pending item to the
   `【待裁决｜事项】...` placeholder form.
-- The New Task page renders `pending_decisions` in a gray placeholder block and
-  appends that block to the submitted `raw_input` as `【待裁决项】` plus a bullet
-  list. Users can generate without first deleting the placeholders.
+- Superseded by ADR-2026-12-03-03: pending decisions are now gray UI hints only
+  and are never appended to the submitted requirement.
 - `PromptPolishResponse.assumptions` and `warnings` remain optional legacy fields
   so historical completed receipts remain readable; new responses set them to
   empty arrays. The current UI falls back to legacy `warnings` only when
@@ -31,8 +77,8 @@ Consequences:
 
 - The first visible paragraph is deterministic and does not shift decisions back
   to the planner through vague wording.
-- Unresolved matters remain visible, auditable and present in the actual planner
-  request instead of being hidden in side notes.
+- Superseded by ADR-2026-12-03-03: pending hints remain visible to the user but
+  stay outside the actual planner request.
 - Historical receipts keep their original content and version metadata.
 
 Verification:
@@ -41,8 +87,7 @@ Verification:
   rejection, pending-placeholder normalization and legacy-receipt replay.
 - Generated v2 contracts: 108 schemas / 76 routes, `--check` passed.
 - Frontend `tsc --noEmit` and targeted ESLint passed.
-- Playwright prompt-polish tests across w1440/w768/w390: 9 passed, including the
-  combined submitted `raw_input` assertion.
+- Superseded verification is retained in ADR-2026-12-03-03.
 
 ## ADR-2026-12-02-01: Separate A assets, Blueprint and Research scopes
 
