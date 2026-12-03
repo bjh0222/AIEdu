@@ -164,8 +164,14 @@ def test_saved_model_routes_have_explicit_capacities():
         expected_context = 1048576 if model in {"DeepSeek-V4.1-Flash-HS", "deepseek-flash"} else 1000000
         assert capacity["context_tokens"] == expected_context
         assert capacity["max_output_tokens"] == output_tokens
-        if model != "glm-5.3-flash":
-            assert "not an upstream capacity certification" in capacity["source_uri_or_config"]
+        if model in {"DeepSeek-V4.1-Flash-HS", "deepseek-flash"}:
+            assert "accepted max_tokens=393216" in capacity["source_uri_or_config"]
+            assert "rejected max_tokens=393217" in capacity["source_uri_or_config"]
+            assert "physical context limit" in capacity["source_uri_or_config"]
+        elif model == "qwen3.7-flash":
+            assert "accepted max_tokens=131072" in capacity["source_uri_or_config"]
+            assert "rejected max_tokens=131073" in capacity["source_uri_or_config"]
+            assert "physical context limit" in capacity["source_uri_or_config"]
         planned = planned_output_tokens(
             type("Profile", (), {"llm_base_url": gateway, "llm_model": model,
                                  "llm_output_limit_tokens": None})(),

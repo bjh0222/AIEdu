@@ -762,3 +762,47 @@ Consequences:
 - Browser back handling applies to normal web history/edge gestures. A native
   wrapper that intercepts the gesture before the webview history is outside
   this implementation and remains unverified.
+
+## ADR-2026-12-03-03: Workflow model separation, `medium` effort and physical capacity ceilings
+
+Status: implemented in code and private model configuration; live authenticated gateway probes passed.
+
+Context:
+
+The user assigned different models and reasoning efforts to the four visible workflow
+roles. The gateway accepted `medium` for `qwen3.7-flash`, but the local profile schema
+and settings UI exposed only `low/high/max`. The user also required the connected
+model capacity registry to use physical input/output ceilings rather than generic
+application caps.
+
+Decision:
+
+- Keep each workflow role on an explicit private profile. The four role choices are
+  understanding/planning on `deepseek-flash` with `max`, generation/repair on
+  `deepseek-flash` with `high`, quality on `DeepSeek-V4.1-Flash-HS` with `high`, and
+  chat on `qwen3.7-flash` with `medium`.
+- Derive model-family labels from the upstream model identity plus `-wk`, not from the
+  workflow function. `deepseek-flash` and `DeepSeek-V4.1-Flash-HS` share
+  `deepseek-v4.1-flash-wk`; qwen3.7-flash uses `qwen3.7-flash-wk`. Encoding the role
+  in the family would hide same-family coupling and weaken independence checks.
+- Accept `medium` as a provider reasoning-effort value in the backend profile schema
+  and settings UI. This records what the configured gateway actually accepts; it does
+  not claim every model supports every effort value.
+- Register the connected aliases at their physical ceilings:
+  `deepseek-flash` and `DeepSeek-V4.1-Flash-HS` use 1,048,576 context and 393,216
+  output; `qwen3.7-flash` uses 1,000,000 context and 131,072 output. Authenticated
+  boundary probes accepted each registered output maximum and rejected one token
+  above it. The input ceilings are operator-authorized upstream physical limits for
+  these gateway routes.
+- Keep `output_limit_tokens` as an optional user reduction; null continues to use the
+  registered physical ceiling. Unknown capacity still refuses dispatch.
+
+Consequences:
+
+- The settings surface can save and transmit the requested `medium` value without a
+  false validation failure.
+- Capacity tests fail if a connected alias is changed to a smaller application cap or
+  loses its physical-boundary evidence.
+- Gateway metadata still does not independently certify upstream identity or input
+  capacity; that residual provenance is explicit rather than rewritten as provider
+  certification.

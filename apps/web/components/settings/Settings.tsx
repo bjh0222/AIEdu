@@ -272,7 +272,7 @@ export default function Settings() {
                 </div>
                 <div className="field">
                   <label htmlFor="meffort">推理强度</label>
-                  <select id="meffort" value={form.reasoning_effort} onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value })}><option value="">模型默认</option><option value="low">低（low）</option><option value="high">高（high）</option><option value="max">最大（max）</option></select>
+                  <select id="meffort" value={form.reasoning_effort} onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value })}><option value="">模型默认</option><option value="low">低（low）</option><option value="medium">中（medium）</option><option value="high">高（high）</option><option value="max">最大（max）</option></select>
                 </div>
                 <div className="field">
                   <label htmlFor="moutput">额外输出上限（tokens）</label>
