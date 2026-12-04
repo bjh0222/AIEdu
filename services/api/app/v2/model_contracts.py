@@ -265,6 +265,28 @@ def _build_b(context: ContractBuildContext) -> BuiltSchema:
 
 
 def _build_correctness(context: ContractBuildContext) -> BuiltSchema:
+    """Preserve a request-bound correctness schema when one was supplied.
+
+    The strict identity path expands the allowed item IDs into a dynamic object
+    schema. The registry must not replace that request-bound shape with its own
+    generic array schema, or the provider contract and the identity consumer
+    would validate different wire formats.
+    """
+    legacy = context.legacy_schema or {}
+    properties = legacy.get("properties") if isinstance(legacy, dict) else None
+    request_bound = (
+        isinstance(properties, dict)
+        and isinstance(properties.get("results"), dict)
+        and isinstance(properties["results"].get("properties"), dict)
+    )
+    if request_bound:
+        return BuiltSchema(
+            input_schema=CorrectnessContractInput.model_json_schema(),
+            output_schema=normalize_json_schema(context.legacy_schema),
+            input_model=CorrectnessContractInput,
+            output_model=None,
+            variant="request_bound",
+        )
     return BuiltSchema(
         input_schema=CorrectnessContractInput.model_json_schema(),
         output_schema=CorrectnessOutput.model_json_schema(),

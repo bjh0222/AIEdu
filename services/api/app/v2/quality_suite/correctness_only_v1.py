@@ -4,6 +4,8 @@ from copy import deepcopy
 import os
 
 from ..contracts import DomainError, digest, sha
+from ..contract_runtime import ContractValidationError, validate_json_schema
+from ..stage_state import ArtifactRef, StageResult
 from ..identity_contract import (
     OUTPUT_IDENTITY_EMPTY,
     OUTPUT_IDENTITY_INVALID,
@@ -382,8 +384,47 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 output_tokens=16384,
             )
             group_hash = digest(data)
+            trace_stage = None
             if strict_identity:
-                indexed = _strict_output_rows(output, group_ids, unit_item_ids)
+                artifact = ArtifactRef(
+                    artifact_id=unit["unit_id"],
+                    content_hash=unit.get("content_hash") or digest(item_rows),
+                    contract_version="strict-id-keyed.v1",
+                )
+                stage = StageResult.planned("item_correctness", artifact).dispatch(artifact).observe(artifact)
+                try:
+                    validate_json_schema(output, contract_schema)
+                except ContractValidationError as exc:
+                    # Preserve the more actionable identity taxonomy when the
+                    # wrong wrapper/array also loses or duplicates item IDs.
+                    try:
+                        _strict_output_rows(output, group_ids, unit_item_ids)
+                    except DomainError as identity_exc:
+                        stage = stage.reject_schema("OUTPUT_SCHEMA_MISMATCH")
+                        raise DomainError(
+                            identity_exc.code,
+                            identity_exc.status,
+                            **{**identity_exc.details, "stage_result": stage.as_dict()},
+                        ) from None
+                    stage = stage.reject_schema("OUTPUT_SCHEMA_MISMATCH")
+                    raise DomainError(
+                        "OUTPUT_SCHEMA_MISMATCH",
+                        422,
+                        schema_path=exc.path,
+                        schema_code=exc.details.get("schema_code", exc.code),
+                        stage_result=stage.as_dict(),
+                    ) from None
+                stage = stage.mark_schema_valid()
+                try:
+                    indexed = _strict_output_rows(output, group_ids, unit_item_ids)
+                except DomainError as exc:
+                    stage = stage.reject_identity(exc.code)
+                    raise DomainError(
+                        exc.code,
+                        exc.status,
+                        **{**exc.details, "stage_result": stage.as_dict()},
+                    ) from None
+                stage = stage.mark_identity_valid().mark_coverage_valid()
                 invalid_ids = [
                     item["item_id"] for item in group
                     if _valuated_row(indexed[item["item_id"]], item) is None
@@ -393,7 +434,10 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                         "ITEM_CORRECTNESS_RESULT_INVALID",
                         422,
                         item_ids=invalid_ids,
+                        stage_result=stage.as_dict(),
                     )
+                stage = stage.mark_semantically_valid().accept()
+                trace_stage = stage.as_dict()
             else:
                 def validated_rows(candidate, *, previous=None):
                     if previous is not None:
@@ -515,6 +559,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 "request_hash": audit.get("request_hash"),
                 "group_hash": group_hash,
                 **({"identity_mode": "strict_id_keyed"} if strict_identity else {}),
+                **({"stage_result": trace_stage} if trace_stage is not None else {}),
                 **({"contract_correction": audit["correctness_contract_correction"]}
                    if audit.get("correctness_contract_correction") else {}),
             })

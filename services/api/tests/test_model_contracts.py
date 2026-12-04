@@ -118,6 +118,38 @@ def test_a1_and_correctness_contracts_schema_validate_outputs():
     assert error.value.code == "OUTPUT_SCHEMA_MISMATCH"
 
 
+def test_correctness_contract_preserves_request_bound_strict_identity_schema():
+    from app.v2.identity_contract import build_id_keyed_schema
+
+    dynamic = build_id_keyed_schema(
+        ["item-a", "item-b"],
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["result", "field", "quote", "claim", "required_change"],
+            "properties": {
+                "result": {"enum": ["correct", "incorrect", "undecidable"]},
+                "field": {"enum": ["", "stem_markdown", "answer.final", "answer.reasoning"]},
+                "quote": {"type": "string"},
+                "claim": {"type": "string"},
+                "required_change": {"type": "string"},
+            },
+        },
+    )
+    contract = compile_contract(
+        "c.item_correctness.v1",
+        provider_mode="json_object",
+        legacy_schema=dynamic,
+    )
+    assert contract.variant == "request_bound"
+    assert set(contract.output_schema["properties"]["results"]["required"]) == {"item-a", "item-b"}
+    contract.validate_output({"results": {
+        "item-a": {"result": "correct", "field": "", "quote": "", "claim": "", "required_change": ""},
+        "item-b": {"result": "undecidable", "field": "", "quote": "", "claim": "", "required_change": ""},
+    }})
+    with pytest.raises(ContractValidationError):
+        contract.validate_output({"items": []})
+
 def test_projection_removes_user_schema_keys_and_system_contains_schema_once():
     contract = compile_contract("c.item_correctness.v1", provider_mode="json_object")
     raw = {

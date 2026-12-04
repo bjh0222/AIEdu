@@ -343,6 +343,7 @@ def test_strict_rejects_reordered_rows_without_ids_and_never_restores_positional
     with pytest.raises(DomainError) as exc:
         module.evaluate("r", "w", 0, state, units, "v1")
     assert exc.value.code == "OUTPUT_IDENTITY_MISSING"
+    assert exc.value.details["stage_result"]["state"] == "schema_rejected"
     assert len(calls) == 1
 
 
@@ -385,7 +386,29 @@ def test_strict_id_keyed_results_bind_by_id_and_use_expanded_schema(monkeypatch)
     assert report["item_correctness"]["identity_mode"] == "strict_id_keyed"
     trace = report["item_correctness"]["traces"][0]
     assert trace["identity_mode"] == "strict_id_keyed"
+    assert trace["stage_result"]["state"] == "accepted"
+    assert trace["stage_result"]["can_consume"] is True
     assert "contract_correction" not in trace
+
+
+def test_strict_schema_mismatch_after_identity_is_typed(monkeypatch):
+    module = patch_contract(monkeypatch)
+    state, units = fixture_state(_strict_items())
+    monkeypatch.setenv(module.STRICT_IDENTITY_ENV, "1")
+
+    def invoke(*args, **kwargs):
+        return {
+            "results": {
+                "a": {"result": "correct"},
+                "b": _result("correct"),
+            }
+        }, {"call_id": "c1", "request_hash": "h1"}
+
+    monkeypatch.setattr(module, "invoke", invoke)
+    with pytest.raises(DomainError) as exc:
+        module.evaluate("r", "w", 0, state, units, "v1")
+    assert exc.value.code == "OUTPUT_SCHEMA_MISMATCH"
+    assert exc.value.details["stage_result"]["state"] == "schema_rejected"
 
 
 def test_strict_duplicate_id_is_typed_and_fails_without_correction(monkeypatch):

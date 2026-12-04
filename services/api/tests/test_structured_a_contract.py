@@ -10,7 +10,9 @@ def test_planning_skill_requires_task_specific_integration_plan():
     from app.v2.planning import skill
 
     value = skill()
-    assert value["version"] == 10
+    assert value["version"] == 11
+    assert "spec-mandated right-aligned" in value["instructions"]
+    assert "never write a checkbox" in value["instructions"]
     assert "Reference-material consumption and self-contained planning" in value["instructions"]
     assert "not supplied to B, C, repair, synthesis or export" in value["instructions"]
     assert "material_analysis" in value["instructions"]
@@ -387,7 +389,8 @@ def review_state(domain="math_logic"):
         "context": ctx,
         "plan": frozen_plan,
         "check_plan": compile_plan(ctx),
-        "execution_policy": {"check_concurrency": 1, "network_tool_rounds": 0},
+        "execution_policy": {"check_concurrency": 1, "network_tool_rounds": 0,
+            "material_injection_policy": "full_text_planning_only.v1"},
     }
     return state, unit, profile_rows
 
