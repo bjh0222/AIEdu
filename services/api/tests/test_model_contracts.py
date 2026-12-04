@@ -150,6 +150,56 @@ def test_correctness_contract_preserves_request_bound_strict_identity_schema():
     with pytest.raises(ContractValidationError):
         contract.validate_output({"items": []})
 
+def test_nested_schema_defs_are_lifted_for_root_refs():
+    nested = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["node"],
+        "properties": {"node": {"$ref": "#/$defs/Node"}},
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["value"],
+                "properties": {"value": {"type": "string", "minLength": 1}},
+            }
+        },
+    }
+    normalized = normalize_json_schema({"payload": nested})
+    assert "$defs" in normalized
+    assert "$defs" not in normalized["properties"]["payload"]
+    validate_json_schema({"payload": {"node": {"value": "ok"}}}, normalized)
+    with pytest.raises(ContractValidationError):
+        validate_json_schema({"payload": {"node": {"value": ""}}}, normalized)
+
+
+def test_nested_defs_are_lifted_from_an_already_recognized_schema():
+    schema = {
+        "type": "object",
+        "additionalProperties": True,
+        "properties": {
+            "payload": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["node"],
+                "properties": {"node": {"$ref": "#/$defs/Node"}},
+                "$defs": {
+                    "Node": {
+                        "type": "object",
+                        "required": ["value"],
+                        "properties": {"value": {"type": "string"}},
+                    }
+                },
+            }
+        },
+        "required": ["payload"],
+    }
+    normalized = normalize_json_schema(schema)
+    assert set(normalized["$defs"]) == {"Node"}
+    assert "$defs" not in normalized["properties"]["payload"]
+    validate_json_schema({"payload": {"node": {"value": "ok"}}}, normalized)
+
+
 def test_projection_removes_user_schema_keys_and_system_contains_schema_once():
     contract = compile_contract("c.item_correctness.v1", provider_mode="json_object")
     raw = {

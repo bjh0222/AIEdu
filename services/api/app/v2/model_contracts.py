@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -117,6 +118,45 @@ def _is_json_schema(value: Any) -> bool:
     }
 
 
+def _collect_defs(value: Any, definitions: dict[str, Any]) -> None:
+    """Lift nested Pydantic $defs so root-level #/$defs refs remain resolvable."""
+    if isinstance(value, dict):
+        local = value.pop("$defs", None)
+        if local is not None:
+            if not isinstance(local, dict):
+                raise ValueError("$defs must be an object")
+            for name, definition in local.items():
+                if not isinstance(name, str) or not name:
+                    raise ValueError("$defs names must be non-empty strings")
+                existing = definitions.get(name)
+                if existing is not None and canonical_json(existing) != canonical_json(definition):
+                    raise ValueError(f"conflicting $defs definition: {name}")
+                definitions[name] = definition
+        for child in value.values():
+            _collect_defs(child, definitions)
+    elif isinstance(value, list):
+        for child in value:
+            _collect_defs(child, definitions)
+
+
+def _lift_nested_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """Copy a recognized schema and lift nested $defs to its root."""
+    result = deepcopy(schema)
+    definitions = dict(result.get("$defs") or {})
+    collected: dict[str, Any] = {}
+    for key, child in result.items():
+        if key == "$defs":
+            continue
+        _collect_defs(child, collected)
+    for name, definition in collected.items():
+        if name in definitions and canonical_json(definitions[name]) != canonical_json(definition):
+            raise ValueError(f"conflicting $defs definition: {name}")
+        definitions[name] = definition
+    if definitions:
+        result["$defs"] = definitions
+    return result
+
+
 def _example_string_schema(value: str) -> dict[str, Any]:
     if value in {"string", "integer", "number", "boolean", "null"}:
         return {"type": value}
@@ -137,15 +177,18 @@ def normalize_json_schema(value: Any) -> dict[str, Any]:
     incomplete.
     """
     if _is_json_schema(value):
-        return value
+        return _lift_nested_defs(value)
     if isinstance(value, dict):
         properties: dict[str, Any] = {}
         required: list[str] = []
+        definitions: dict[str, Any] = {}
         for raw_key, child in value.items():
             key = raw_key[:-1] if isinstance(raw_key, str) and raw_key.endswith("?") else raw_key
             if not isinstance(key, str) or not key:
                 raise ValueError("JSON object keys must be non-empty strings")
-            properties[key] = normalize_json_schema(child)
+            child_schema = normalize_json_schema(child)
+            _collect_defs(child_schema, definitions)
+            properties[key] = child_schema
             if not (isinstance(raw_key, str) and raw_key.endswith("?")):
                 required.append(key)
         schema: dict[str, Any] = {
@@ -155,6 +198,8 @@ def normalize_json_schema(value: Any) -> dict[str, Any]:
         }
         if required:
             schema["required"] = required
+        if definitions:
+            schema["$defs"] = definitions
         return schema
     if isinstance(value, list):
         item_schema = normalize_json_schema(value[0]) if value else {}
