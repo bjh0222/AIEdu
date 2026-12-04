@@ -71,6 +71,31 @@ def _output_rows(output, expected):
     return {item_id: rows[0] for item_id, rows in indexed.items()}
 
 
+def _restore_missing_item_ids(candidate, source, expected_ids):
+    """Restore only omitted row IDs when source rows establish a unique order."""
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("items"), list):
+        return candidate, []
+    rows = candidate["items"]
+    source_rows = source.get("items") if isinstance(source, dict) else None
+    if not isinstance(source_rows, list):
+        return candidate, []
+    if len(rows) != len(expected_ids) or len(source_rows) != len(expected_ids):
+        return candidate, []
+    source_ids = [row.get("item_id") if isinstance(row, dict) else None for row in source_rows]
+    if (any(not isinstance(item_id, str) or not item_id for item_id in source_ids)
+            or len(set(source_ids)) != len(source_ids)
+            or set(source_ids) != set(expected_ids)):
+        return candidate, []
+    restored, value = [], deepcopy(candidate)
+    for index, row in enumerate(value["items"]):
+        if not isinstance(row, dict):
+            return candidate, []
+        if not row.get("item_id"):
+            row["item_id"] = source_ids[index]
+            restored.append(row["item_id"])
+    return (value, restored) if restored else (candidate, [])
+
+
 def _valuated_row(row, item):
     if row.get("result") not in RESULTS:
         return None
@@ -220,7 +245,13 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
             )
             group_hash = digest(data)
 
-            def validated_rows(candidate):
+            def validated_rows(candidate, *, previous=None):
+                if previous is not None:
+                    candidate, restored_ids = _restore_missing_item_ids(
+                        candidate, previous, [item["item_id"] for item in group],
+                    )
+                else:
+                    restored_ids = []
                 indexed_output = _output_rows(candidate, group)
                 if indexed_output is None:
                     raise DomainError("ITEM_CORRECTNESS_CONTRACT_INVALID", 422)
@@ -232,10 +263,10 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     raise DomainError(
                         "ITEM_CORRECTNESS_RESULT_INVALID", 422, item_ids=invalid_ids,
                     )
-                return indexed_output
+                return indexed_output, restored_ids
 
             try:
-                indexed = validated_rows(output)
+                indexed, _ = validated_rows(output)
             except DomainError as initial_error:
                 if initial_error.status != 422:
                     raise
@@ -260,7 +291,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     system=(
                         "Correct ONLY the item-correctness response contract identified by "
                         "validation_error. Return exactly one row for every supplied item_id, "
-                        "with no omitted, duplicate or extra ids. Preserve every valid original "
+                        "with no omitted, duplicate or extra ids. Every row object MUST contain "
+                        "its item_id, including correct and undecidable rows. Preserve every valid original "
                         "judgment. For an incorrect row, field must be one of the supplied fields "
                         "and quote must be a unique exact substring of that field; otherwise use "
                         "undecidable rather than inventing or paraphrasing a quote. Do not create "
@@ -275,7 +307,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     output_tokens=16384,
                 )
                 try:
-                    indexed = validated_rows(corrected)
+                    indexed, restored_ids = validated_rows(corrected, previous=output)
                 except DomainError as corrected_error:
                     raise DomainError(
                         "ITEM_CORRECTNESS_CORRECTION_INVALID", 422,
@@ -299,6 +331,11 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                         },
                         "corrected_call_id": correction_audit.get("call_id"),
                         "new_provider_dispatch": True,
+                        **({"item_id_positional_restoration": {
+                            "count": len(restored_ids),
+                            "item_ids": restored_ids,
+                            "basis": "unique_in_order_previous_output",
+                        }} if restored_ids else {}),
                     }
                 }
             for item in group:

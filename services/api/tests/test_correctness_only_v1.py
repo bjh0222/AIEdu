@@ -194,6 +194,40 @@ def test_repeated_invalid_item_result_fails_closed_after_one_correction(monkeypa
         module.evaluate("r", "w", 0, state, units, "v1")
 
 
+def test_correction_restores_only_omitted_item_ids_from_unique_previous_order(monkeypatch):
+    module = patch_contract(monkeypatch)
+    items = [{
+        "item_id": "i1",
+        "stem_markdown": "2+2=?",
+        "answer": {"final": "5", "reasoning": "2+2=5"},
+    }]
+    state, units = fixture_state(items)
+    calls = []
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {"items": [{
+                "item_id": "i1", "result": "incorrect", "field": "answer.final",
+                "quote": "not a literal substring", "claim": "final answer is wrong",
+                "required_change": "replace 5 with 4",
+            }]}, {"call_id": "c1", "request_hash": "h1"}
+        assert kwargs["stage"] == "item_correctness_contract_correcting"
+        return {"items": [{
+            "result": "incorrect", "field": "answer.final", "quote": "5",
+            "claim": "final answer is wrong", "required_change": "replace 5 with 4",
+        }]}, {"call_id": "c2", "request_hash": "h2"}
+    monkeypatch.setattr(module, "invoke", invoke)
+    report = module.evaluate("r", "w", 0, state, units, "v1")
+    assert len(calls) == 2
+    assert report["tqi_verdict"] == "needs_repair"
+    assert report["checks"][0]["result"] == "violated"
+    assert report["findings"][0]["location"]["field"] == "answer.final"
+    trace = report["item_correctness"]["traces"][0]
+    restoration = trace["contract_correction"]["item_id_positional_restoration"]
+    assert restoration["count"] == 1 and restoration["item_ids"] == ["i1"]
+    assert trace["call_id"] == "c2"
+
+
 def test_structured_answer_error_binds_when_answer_is_not_rendered_in_unit_body(monkeypatch):
     module = patch_contract(monkeypatch)
     items = [{
