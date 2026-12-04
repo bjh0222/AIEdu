@@ -5,6 +5,7 @@ import { act, explain, get, isUnknownActionOutcome, newKey } from "@/lib/v2/clie
 import { useActionReceipts } from "@/lib/v2/use-action-receipt";
 import ActionReceiptNotice from "@/components/ui/ActionReceiptNotice";
 import type { VersionRead } from "@/lib/v2/api";
+import type { ReaderTarget } from "@/lib/v2/reader-core";
 import { api, type Capabilities } from "@/lib/v2/api";
 import Prose from "./Prose";
 
@@ -24,7 +25,7 @@ function CardValue({ value }: { value: unknown }) {
   return <p>{String(value)}</p>;
 }
 
-export default function LearningTools({ taskId, read, onNavigate }: { taskId: string; read: VersionRead; onNavigate: (unit: string) => void }) {
+export default function LearningTools({ taskId, read, onNavigate }: { taskId: string; read: VersionRead; onNavigate: (target: ReaderTarget) => void }) {
   const [cards, setCards] = useState<Cards | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
@@ -112,7 +113,7 @@ export default function LearningTools({ taskId, read, onNavigate }: { taskId: st
           </dl>
         </details>
         <div className="knowledge-map-tools">
-          <button className="btn btn-sm" onClick={() => onNavigate(card.source.unit_id)}>回到来源章节</button>
+          <button className="btn btn-sm" onClick={() => onNavigate({ unitId: card.source.unit_id })}>回到来源章节</button>
           {(["confirmed", "rejected", "retracted", "unknown"] as const).map((status) => <button key={status} className="btn btn-sm" disabled={busy || receipts.isBlocked("learning_card_status") || status === card.status || status === "confirmed" && cards.source_current_in_run === false}
             onClick={() => void write("learning_card_status", `/tasks/${taskId}/versions/${read.version_id}/cards/${card.card_id}`, { expected_revision: card.revision, quote_hash: card.source.quote_hash, status, reason: "用户显式整理" }, "PUT")}>{({ confirmed: "确认整理", rejected: "拒绝", retracted: "撤回", unknown: "标为未知" })[status]}</button>)}
         </div>

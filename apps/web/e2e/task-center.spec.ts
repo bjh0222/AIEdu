@@ -89,10 +89,83 @@ test.describe("任务中心卡片", () => {
       return route.fulfill({ json: { items: filtered, next_cursor: null, read_at: 0 } });
     });
     await page.goto("/");
-    await expect(page.getByText("有个任务待处理：")).toBeVisible();
+    await expect(page.getByText("当前已加载 1 个待处理：")).toBeVisible();
     await page.getByLabel("按标题搜索").fill("Beta");
     await expect(page.getByRole("article", { name: "Beta" })).toBeVisible();
     await expect(page.getByRole("article", { name: " Alpha" })).toHaveCount(0);
+  });
+});
+
+test.describe("任务中心待处理数量范围", () => {
+  test("0/1/3/4 项只陈述当前已加载范围", async ({ page }) => {
+    let items: unknown[] = [];
+    let nextCursor: string | null = null;
+    await page.route("**/api/v2/tasks**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== "/api/v2/tasks") return route.continue();
+      return route.fulfill({ json: { items, next_cursor: nextCursor, read_at: 0 } });
+    });
+
+    for (const count of [0, 1, 3, 4]) {
+      items = Array.from({ length: count }, (_, index) => task(
+        `99999999-9999-4999-8999-${String(index + 1).padStart(12, "0")}`,
+        `待处理 ${count}-${index + 1}`,
+        { needs_action: true },
+      ));
+      nextCursor = null;
+      await page.goto("/");
+      await expect(page.getByLabel("按标题搜索")).toBeVisible();
+      const banner = page.getByLabel("当前加载范围内的待处理任务");
+      if (count === 0) {
+        await expect(page.getByText("还没有任务")).toBeVisible();
+        await expect(banner).toHaveCount(0);
+        await expect(page.getByText(/个待处理/)).toHaveCount(0);
+      } else {
+        await expect(page.getByRole("article", { name: `待处理 ${count}-1` })).toBeVisible();
+        await expect(banner).toContainText(`当前已加载 ${count} 个待处理：`);
+        await expect(banner.getByRole("link")).toHaveCount(Math.min(count, 3));
+        if (count > 3) await expect(banner).toContainText("还有 1 项");
+        else await expect(banner).not.toContainText("还有");
+      }
+    }
+  });
+
+  test("有下一页时提示加载更多，加载后数量按已加载范围更新", async ({ page }) => {
+    const firstPage = [
+      task(ids[0], "分页待处理一", { needs_action: true }),
+      task(ids[1], "分页待处理二", { needs_action: true }),
+      task(ids[2], "分页待处理三", { needs_action: true }),
+    ];
+    const fourth = task("99999999-9999-4999-8999-999999999999", "分页待处理四", { needs_action: true });
+    await page.route("**/api/v2/tasks**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== "/api/v2/tasks") return route.continue();
+      return route.fulfill({
+        json: url.searchParams.get("cursor")
+          ? { items: [fourth], next_cursor: null, read_at: 0 }
+          : { items: firstPage, next_cursor: "page-2", read_at: 0 },
+      });
+    });
+
+    await page.goto("/");
+    const banner = page.getByLabel("当前加载范围内的待处理任务");
+    await expect(banner).toContainText("当前已加载 3 个待处理：");
+    await expect(banner).toContainText("加载更多以查看其余任务");
+    await page.getByRole("button", { name: "加载更多" }).click();
+    await expect(page.getByRole("article", { name: "分页待处理四" })).toBeVisible();
+    await expect(banner).toContainText("当前已加载 4 个待处理：");
+    await expect(banner).toContainText("还有 1 项");
+    await expect(banner).not.toContainText("加载更多以查看其余任务");
+  });
+
+  test("待处理链接可键盘聚焦并回车进入任务", async ({ page }) => {
+    await mockTasks(page, [task(ids[0], "键盘处理", { needs_action: true })]);
+    await page.goto("/");
+    const link = page.getByLabel("当前加载范围内的待处理任务").getByRole("link", { name: "键盘处理" });
+    await link.focus();
+    await expect(link).toBeFocused();
+    await link.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/tasks/${ids[0]}$`));
   });
 });
 

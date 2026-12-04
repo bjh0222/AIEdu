@@ -5,12 +5,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { explain, getConditional } from "@/lib/v2/client";
 import type { KnowledgeGraph as Graph, RunSnapshot } from "@/lib/v2/contracts.generated";
 import { activeRunStage, runBadge, STAGE_LABEL } from "@/lib/v2/status";
+import type { ReaderTarget } from "@/lib/v2/reader-core";
 
 const KIND: Record<string, string> = { chapter: "章节", method: "方法卡", conclusion: "结论卡" };
 const STATUS: Record<string, string> = { planned: "已规划，尚未保存", saved: "已保存", candidate: "模型/摘取候选", confirmed: "用户已整理，非专业认证", unknown: "待补证" };
 
 export default function KnowledgeMap({ taskId, runId, revision, versionId, onNavigate, run, stale, sidebar }: {
-  taskId: string; runId?: string; revision?: number; versionId?: string; onNavigate?: (unitId: string) => void;
+  taskId: string; runId?: string; revision?: number; versionId?: string; onNavigate?: (target: ReaderTarget) => void;
   run?: RunSnapshot; stale?: boolean; sidebar?: ReactNode;
 }) {
   const [graph, setGraph] = useState<Graph | null>(null);
@@ -133,7 +134,7 @@ export default function KnowledgeMap({ taskId, runId, revision, versionId, onNav
           <ul aria-label="节点关系">{graph.edges.filter((e) => e.source === chosen.id || e.target === chosen.id).map((e) => <li key={`${e.source}:${e.target}:${e.kind}`}>
             {graph.nodes.find((n) => n.id === e.source)?.title} {e.kind === "contains" ? "包含" : "是前置于"} {graph.nodes.find((n) => n.id === e.target)?.title}
           </li>)}</ul>
-          {chosen.version_id && chosen.source_hash && (onNavigate ? <button className="btn btn-sm" onClick={() => onNavigate(chosen.unit_id)}>进入对应章节</button> : <Link className="btn btn-sm" href={`/tasks/${taskId}/read?version=${chosen.version_id}&unit=${encodeURIComponent(chosen.unit_id)}`}>进入对应章节</Link>)}</> : <p className="hint">选择节点查看来源和章节入口。候选知识卡不是验证结论。</p>}
+          {chosen.version_id && chosen.source_hash && (onNavigate ? <button className="btn btn-sm" onClick={() => onNavigate({ unitId: chosen.unit_id })}>进入对应章节</button> : <Link className="btn btn-sm" href={`/tasks/${taskId}/read?version=${chosen.version_id}&unit=${encodeURIComponent(chosen.unit_id)}`}>进入对应章节</Link>)}</> : <p className="hint">选择节点查看来源和章节入口。候选知识卡不是验证结论。</p>}
       </div>
       <details className="knowledge-detail"><summary>全部已记录关系（{graph.edges.length}）</summary><ul>{graph.edges.map((e) => <li key={`${e.source}:${e.target}:${e.kind}`}>{graph.nodes.find((n) => n.id === e.source)?.title ?? "来源节点缺失"} {e.kind === "contains" ? "包含" : "前置于"} {graph.nodes.find((n) => n.id === e.target)?.title ?? "目标节点缺失"}</li>)}</ul>{!graph.edges.length && <p className="hint">尚无已记录关系，不推测语义联系。</p>}</details>
     </>}

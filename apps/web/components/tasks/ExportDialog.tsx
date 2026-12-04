@@ -13,6 +13,7 @@ import {
   newKey,
 } from "@/lib/v2/client";
 import { Dialog } from "@/components/ui/Dialog";
+import EvidenceNotice from "@/components/ui/EvidenceNotice";
 import { useToast } from "@/components/ui/Toast";
 import { calibrationText } from "@/lib/v2/status";
 import { synthesis, exportSelection, type SynthesisRead } from "@/lib/v2/synthesis-api";
@@ -402,6 +403,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, deliveryDecis
   }
 
   const locked = busy || Boolean(pendingReceipt);
+  const professionalCertified = Boolean(manifest && (manifest.quality as unknown as Record<string, unknown>).professional_certification);
 
   return (
     <Dialog open={open} onClose={onClose} title={`下载 ${versionLabel}`}>
@@ -421,9 +423,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, deliveryDecis
         </dl>
       </details>
       {!binding.is_current && (
-        <div className="banner banner-warn" role="status">
-          历史版本只能下载草稿，最终交付请切换到当前版本。
-        </div>
+        <EvidenceNotice kind="draft" detail="历史版本只能下载草稿，最终交付请切换到当前版本。" />
       )}
       {!manifest && (
         <>
@@ -438,17 +438,20 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, deliveryDecis
             </div>
           )}
           {waiverRequired && binding.is_current && (
-            <div className="banner banner-warn" role="alert">
-              <div>
+            <EvidenceNotice
+              kind="uncalibrated"
+              role="alert"
+              detail={<>
                 <b>以下专业项尚未完成独立校准：</b>
                 <ul>{waiverRequired.softItemIds.map((item) => <li key={item}>{SOFT_ITEM_LABEL[item] ?? "专业项仍需确认"}</li>)}</ul>
                 放行只记录你的确认，不改变质检结果、校准状态或导出正文。
-              </div>
+              </>}
+            >
               <label style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
                 <input type="checkbox" checked={waiverAck} onChange={(e) => setWaiverAck(e.target.checked)} />
                 我理解上述专业限制，并要求按当前固定版本生成最终交付
               </label>
-            </div>
+            </EvidenceNotice>
           )}
           {pendingReceipt && (
             <div className="banner banner-warn" role="alert">
@@ -460,16 +463,18 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, deliveryDecis
           )}
           {error && <div className="banner banner-danger" role="alert"><div>{error}</div></div>}
           {binding.is_current && deliveryDecision.waiver_status === "active" && (
-            <div className="banner banner-warn">
-              <div>当前版本存在你的交付放行记录。撤销后会再次要求确认，系统不会自动重建。</div>
-              <button className="btn btn-sm" disabled={locked} onClick={() => void revokeWaiver()}>撤销交付放行</button>
-            </div>
+            <EvidenceNotice kind="user_confirmed" detail="当前版本存在你的交付放行记录，只记录你的确认，不等于专业认证。撤销后会再次要求确认。">
+              <div style={{ marginTop: 8 }}><button className="btn btn-sm" disabled={locked} onClick={() => void revokeWaiver()}>撤销交付放行</button></div>
+            </EvidenceNotice>
           )}
           {binding.is_current && integration?.status === "candidate" && integration.source_is_current && (
-            <label>
-              <input type="checkbox" checked={includeIntegration} disabled={locked} onChange={(e) => setIncludeIntegration(e.target.checked)} />
-              将此版本的知识与方法整合并入同一文件（未校准，仅草稿）
-            </label>
+            <>
+              <EvidenceNotice kind="candidate" compact detail="跨章整合仍是候选；并入后只生成草稿，不代表教程质量提升。" />
+              <label>
+                <input type="checkbox" checked={includeIntegration} disabled={locked} onChange={(e) => setIncludeIntegration(e.target.checked)} />
+                将此版本的知识与方法整合并入同一文件（未校准，仅草稿）
+              </label>
+            </>
           )}
           {integrationError && <p className="hint">未能读取整合：{integrationError}。仍可仅导出已保存章节。</p>}
           {!binding.is_current ? (
@@ -499,10 +504,14 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, deliveryDecis
         <>
           {manifest.demo && <p><span className="demo-tag">演示</span> 文件由演示模式生成，不是真实模型输出。</p>}
           {manifest.delivery_status === "draft" && (
-            <div className="banner banner-warn"><div><b>草稿交付。</b> 这不是质量通过的最终版本，请勿当作已完成教程使用。</div></div>
+            <EvidenceNotice kind="draft" detail="这不是质量通过的最终版本，请勿当作已完成教程使用。" />
           )}
+          {manifest.delivery_status === "final" && (
+            <EvidenceNotice kind="final_delivery" />
+          )}
+          {professionalCertified && <EvidenceNotice kind="professional_certified" />}
           {manifest.profile_binding?.status === "stale" && (
-            <div className="banner banner-warn"><div><b>Profile 绑定已过期。</b> 只能作为历史草稿查看，不能当作最终交付。</div></div>
+            <EvidenceNotice kind="draft" detail="Profile 绑定已过期，只能作为历史草稿查看，不能当作最终交付。" />
           )}
           {manifest.missing_required.length > 0 && (
             <div className="banner banner-warn"><div><b>缺项：</b>{manifest.missing_required.map((role) => ROLE[role] ?? role).join("、")}。原请求尚未完整。</div></div>

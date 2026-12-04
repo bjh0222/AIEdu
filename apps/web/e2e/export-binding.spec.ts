@@ -81,7 +81,7 @@ for (const tamper of [null, "artifact_id", "quality_hash"] as const) {
       await expect(page.getByRole("dialog").getByRole("alert")).toContainText("固定版本的导出绑定无效");
       expect(posted).toHaveLength(0);
     } else {
-      await expect(page.getByText("草稿交付。")).toBeVisible();
+      await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
       expect(posted).toEqual([{ expected_revision: 8, version_id: IDS.v2, kind: "complete" }]);
     }
     expect(entry.export_binding.artifact_id).not.toBe(entry.export_binding.version_id);
@@ -107,7 +107,7 @@ test("任务页先读取服务端固定绑定再打开导出", async ({ page }) 
   await dialog.getByText("固定版本绑定").click();
   await expect(dialog.getByText(fixed.export_binding.checkpoint_hash.slice(0, 12), { exact: false })).toBeVisible();
   await dialog.getByRole("button", { name: "生成下载包" }).click();
-  await expect(page.getByText("草稿交付。")).toBeVisible();
+  await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
   expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "complete" }]);
 });
 
@@ -127,12 +127,12 @@ test("历史版本只提供草稿下载，不显示放行或最终交付动作",
   await page.goto(`/tasks/${IDS.task}/read?version=${IDS.v1}`);
   await openExport(page, "v1");
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("历史版本只能下载草稿，最终交付请切换到当前版本。")).toBeVisible();
+  await expect(dialog.locator('[data-evidence-kind="draft"]')).toContainText("历史版本只能下载草稿，最终交付请切换到当前版本。");
   await expect(dialog.getByRole("button", { name: "生成下载包" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "撤销交付放行" })).toHaveCount(0);
   await dialog.getByRole("button", { name: "下载草稿" }).click();
-  await expect(page.getByText("草稿交付。")).toBeVisible();
+  await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
   expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v1, kind: "available_draft" }]);
 });
 
@@ -170,7 +170,7 @@ test("未知导出结果保留原幂等键，查询回执后消费完成结果�
   expect(posts).toBe(1);
 
   await page.getByRole("button", { name: "查询回执" }).click();
-  await expect(page.getByText("草稿交付。")).toBeVisible();
+  await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
   expect(receiptCalls).toBe(2);
   expect(posts).toBe(1);
 });

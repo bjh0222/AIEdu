@@ -8,6 +8,7 @@ import { ApiError, UnknownOutcomeError, clearPending, explain, getReceipt, newKe
 import { useSnapshot } from "@/lib/v2/use-snapshot";
 import { STAGE_LABEL, STAGE_ORDER, activeRunStage, callCostsText, callFailureText, deliveryBadge, limitText, reasonText, runBadge, seconds, stageText } from "@/lib/v2/status";
 import { BadgeView } from "@/components/ui/Badge";
+import EvidenceNotice from "@/components/ui/EvidenceNotice";
 import { useToast } from "@/components/ui/Toast";
 import ExportDialog from "./ExportDialog";
 import KnowledgeMap from "./KnowledgeMap";
@@ -239,7 +240,9 @@ export default function Workbench({ taskId }: { taskId: string }) {
       <>
         <div className="crumbs"><Link href="/">任务</Link><span aria-hidden="true">/</span><span aria-current="page">{t.title ?? "任务"}</span></div>
         <h1 className="title">{t.title ?? "任务"}</h1>
-        <div className="banner banner-warn" style={{ margin: "16px 0" }}><div><b>这个任务还没有开始生成。</b> 它保存为草稿，可能正在等你确认冲突。</div></div>
+        <div style={{ margin: "16px 0" }}>
+          <EvidenceNotice kind="draft" detail="这个任务还没有开始生成；保存为草稿，可能正在等你确认冲突。" />
+        </div>
         <section className="panel panel-pad">
           <h2 className="sub">你的原话</h2>
           <p style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>{t.raw_input}</p>
@@ -308,6 +311,14 @@ export default function Workbench({ taskId }: { taskId: string }) {
           {hasDraft && <button className="btn" aria-busy={exportBusy} disabled={exportBusy} onClick={() => void openExport()}>{exportBusy ? "读取固定版本…" : "下载"}</button>}
         </div>
       </div>
+
+      {run.state === "completed" && (
+        <div style={{ marginBottom: 12 }}>
+          {run.quality.calibration_status === "calibrated"
+            ? <EvidenceNotice kind="completed" />
+            : <EvidenceNotice kind="uncalibrated" detail="运行已结束；完成不等于质量通过。检查器未校准，结论只作工程参考，不等于专业认证。" />}
+        </div>
+      )}
 
       {error && stale && <div className="banner banner-danger" role="alert" style={{ marginBottom: 12 }}><div><b>无法刷新状态。</b> {error} 下面是上次读取的内容，可能已过期。</div><button className="btn btn-sm" onClick={() => void refresh()}>重试</button></div>}
       {run.research_degradation && (
@@ -401,6 +412,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
       </>} />
       <section className="panel panel-pad saved-draft" aria-labelledby="h-draft">
           <h2 className="sub" id="h-draft">草稿</h2>
+          {hasDraft && <div style={{ marginBottom: 12 }}><EvidenceNotice kind="draft" compact detail="已保存内容可阅读和下载，不等于最终交付或质量通过。" /></div>}
           {units.length === 0 ? (
             <div className="empty panel"><p>{run.state === "queued" || run.state === "running" ? "尚无草稿。写好一个单元就可以先读。" : "没有已保存的内容。"}</p></div>
           ) : (

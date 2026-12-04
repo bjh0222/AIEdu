@@ -89,13 +89,13 @@ test("模型角色：可选择已保存的模型并以配置hash保存", async (
   let saved = false;
   await page.route("**/model-settings", async (route) => {
     if (route.request().method() === "PUT") {
-      const body = route.request().postDataJSON(); expect(body.expected_config_hash).toBe("model-hash"); expect(body.action).toBe("roles"); expect(body.value.review).toBe("review-fixture");
+      const body = route.request().postDataJSON(); expect(body.expected_config_hash).toBe("model-hash"); expect(body.action).toBe("workflow_roles"); expect(body.value.quality).toBe("review-fixture");
       saved = true; return route.fulfill({ json: { applied: true, applied_revision: 2 } });
     }
     return route.fulfill({ json: { config: { profiles: [], active_id: null, user_profile: "" }, config_hash: "model-hash", roles: {}, role_assignments: {}, role_profiles: [{ id: "review-fixture", name: "独立配置", model: "fixture", model_family: "glm" }] } });
   });
   await page.goto("/settings");
-  await page.getByLabel("独立检查", { exact: true }).selectOption("review-fixture");
-  await page.getByRole("button", { name: "保存角色分配" }).click();
-  await expect(page.getByText("角色分配已保存", { exact: true })).toBeVisible(); expect(saved).toBe(true);
+  await page.getByLabel("质检", { exact: true }).selectOption("review-fixture");
+  await page.getByRole("button", { name: "保存模型分工" }).click();
+  await expect(page.getByText("模型分工已保存", { exact: true })).toBeVisible(); expect(saved).toBe(true);
 });

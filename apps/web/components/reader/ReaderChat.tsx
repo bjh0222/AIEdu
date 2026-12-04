@@ -435,7 +435,7 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
           }}
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <small className="muted chat-compose-meta">范围：{SCOPE_LABEL[scope]}{scope === "current_quote" ? " · 仅引用文本" : ""}</small>
+          <small className="muted chat-compose-meta">问答仅当前页面有效 · 范围：{SCOPE_LABEL[scope]}{scope === "current_quote" ? " · 仅引用文本" : ""}</small>
           <button className="btn btn-primary btn-sm" type="submit" disabled={busy || Boolean(pendingReceipt) || !chatIdentityReady || !question.trim()}>发送</button>
         </div>
       </form>

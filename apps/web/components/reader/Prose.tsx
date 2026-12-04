@@ -7,7 +7,7 @@ import remarkMath from "remark-math";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { extractHeadings, projectDisplayMath, projectLatexDelimiters, resolveWikiLinks, type Heading } from "@/lib/v2/reader-core";
+import { decodeReaderTargetHref, extractHeadings, projectDisplayMath, projectLatexDelimiters, READER_INVALID_HREF_PREFIX, READER_MISSING_HREF_PREFIX, resolveWikiLinks, safeDecodeURIComponent, type Heading, type ReaderTarget } from "@/lib/v2/reader-core";
 
 export type Pin = { n: number; start: number; end: number; state: "confirmed" | "suspected" };
 
@@ -372,11 +372,12 @@ export type ProseAssetMap = Map<string, string>;
 
 export type ProseProps = {
   source: string;
-  /** 把 [[wikilink]] 目标（unit_id/标题）映射到同一版本内的页内锚点。 */
-  wikiTargets?: Map<string, string>;
+  /** 把 [[wikilink]] 目标映射到显式 ReaderTarget；Prose 不直接查找或操作正文 DOM。 */
+  wikiTargets?: Map<string, ReaderTarget>;
   assets?: ProseAssetMap;
   pins?: Pin[];
   onPinClick?: (n: number) => void;
+  onWikiNavigate?: (target: ReaderTarget) => void;
   headings?: Heading[];
 };
 
@@ -387,9 +388,9 @@ function stripFrontmatter(source: string): string {
   return source.slice(0, m[0].length).replace(/[^\n]/g, " ") + source.slice(m[0].length);
 }
 
-export default function Prose({ source, wikiTargets, assets, pins = [], onPinClick, headings }: ProseProps) {
+export default function Prose({ source, wikiTargets, assets, pins = [], onPinClick, onWikiNavigate, headings }: ProseProps) {
   const transformed = useMemo(() => {
-    const wiki = resolveWikiLinks(stripFrontmatter(source), wikiTargets ?? new Map());
+    const wiki = resolveWikiLinks(stripFrontmatter(source), wikiTargets ?? new Map<string, ReaderTarget>());
     const latex = projectLatexDelimiters(wiki.text);
     const math = projectDisplayMath(latex.text);
     return { text: math.text, map: (offset: number) => math.map(latex.map(wiki.map(offset))) };
@@ -482,15 +483,19 @@ export default function Prose({ source, wikiTargets, assets, pins = [], onPinCli
       },
       a: ({ href, children, node, ...rest }) => {
         void node;
-        if (href?.startsWith("#wiki-missing:")) {
+        if (href?.startsWith(READER_MISSING_HREF_PREFIX)) {
           return <span className="wiki-missing">{children}<small>（目标不存在）</small></span>;
         }
-        if (href?.startsWith("#wiki:")) {
-          const target = decodeURIComponent(href.slice(6));
+        if (href?.startsWith(READER_INVALID_HREF_PREFIX)) {
+          return <span className="wiki-missing">{children}<small>（引用无效）</small></span>;
+        }
+        if (href?.startsWith("#reader-target:")) {
+          const target = decodeReaderTargetHref(href);
+          if (!target || !onWikiNavigate) return <span className="wiki-missing">{children}<small>（引用无效）</small></span>;
           return (
-            <a className="wiki-link" href={`#${target}`} onClick={(e) => {
-              e.preventDefault();
-              document.getElementById(target)?.scrollIntoView({ block: "start" });
+            <a className="wiki-link" href={href} onClick={(event) => {
+              event.preventDefault();
+              onWikiNavigate(target);
             }}>{children}</a>
           );
         }
@@ -500,19 +505,21 @@ export default function Prose({ source, wikiTargets, assets, pins = [], onPinCli
         if (href?.startsWith("#")) return <a {...rest} href={href}>{children}</a>;
         return <span>{children}</span>;
       },
-      // 不加载外部图片（隐私与安全）：显示替代文字。
+      // 不加载外部图片（隐私与安全）：原 key 优先，再安全解码同一来源映射。
       img: ({ alt, src, ...rest }) => {
         void rest;
         const original = typeof src === "string" ? src : "";
-        const mapped = assets?.get(original) ?? assets?.get(decodeURIComponent(original));
+        const decoded = safeDecodeURIComponent(original);
+        const mapped = assets?.get(original) ?? (decoded !== null ? assets?.get(decoded) : undefined);
         // eslint-disable-next-line @next/next/no-img-element -- imported immutable assets are same-origin and already hashed
         if (mapped) return <img src={mapped} alt={alt ?? ""} loading="lazy" />;
+        if (decoded === null) return <span className="img-blocked">（图片引用无效{alt ? `：${alt}` : ""}）</span>;
         return <span className="img-blocked">（图片未加载{alt ? `：${alt}` : ""}）</span>;
       },
       input: ({ checked, type, node }) => (type === "checkbox" ? <ReadingCheckbox key={`${source}:${node?.position?.start.offset ?? 0}`} initialChecked={Boolean(checked)} /> : null),
       mark: ({ children }) => <mark>{children}</mark>,
     };
-  }, [assets, byLine, source]);
+  }, [assets, byLine, onWikiNavigate, source]);
 
   useEffect(() => {
     const el = ref.current;

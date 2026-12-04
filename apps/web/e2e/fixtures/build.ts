@@ -88,7 +88,29 @@ export function runSnapshot(over: Record<string, unknown> = {}) {
 
 export function versionRead(versionId: string, version: number, body: string, findings: unknown[]) {
   const u = unit(body);
-  return { version_id: versionId, version, content_hash: sha(body), quality_hash: sha("q" + version), content: { artifacts: ["tutorial"], units: [u] }, quality: quality(findings) };
+  const contentHash = sha(body);
+  const qualityHash = sha("q" + version);
+  return {
+    artifact_id: IDS.artifact,
+    version_id: versionId,
+    version,
+    content_hash: contentHash,
+    quality_hash: qualityHash,
+    export_binding: {
+      task_id: IDS.task,
+      artifact_id: IDS.artifact,
+      version_id: versionId,
+      run_id: IDS.run,
+      state_revision: 5,
+      checkpoint_hash: sha(`checkpoint:${versionId}`),
+      content_hash: contentHash,
+      quality_hash: qualityHash,
+      current_version_id: IDS.v2,
+      is_current: versionId === IDS.v2,
+    },
+    content: { artifacts: ["tutorial"], units: [u] },
+    quality: quality(findings),
+  };
 }
 
 /** 注入后端基础路由：会话、能力、snapshot（含 ETag）、版本。 */

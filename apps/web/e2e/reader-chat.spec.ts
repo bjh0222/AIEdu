@@ -62,6 +62,7 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   const isPhone = (page.viewportSize()?.width ?? 1440) < 768;
   if (isPhone) await page.getByRole("button", { name: "问答", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  await expect(page.getByText(/问答仅当前页面有效/)).toBeVisible();
   // 手机 sheet 有入场动画；布局顺序必须在动画稳定后读取，避免把过渡帧误判为内容重排。
   if (isPhone) {
     await page.locator(".chat-sheet-panel").evaluate(async (el) => {

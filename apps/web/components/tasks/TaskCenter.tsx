@@ -86,12 +86,14 @@ export default function TaskCenter() {
       )}
 
       {attention.length > 0 && (
-        <div className="banner banner-warn" style={{ marginBottom: 16 }}>
+        <div className="banner banner-warn" style={{ marginBottom: 16 }} aria-label="当前加载范围内的待处理任务">
           <div>
-            有个任务待处理：
+            当前已加载 {attention.length} 个待处理：
             {attention.slice(0, 3).map((t) => (
               <span key={t.task_id}> <Link href={`/tasks/${t.task_id}`}>{t.title}</Link></span>
             ))}
+            {attention.length > 3 && <span> 还有 {attention.length - 3} 项。</span>}
+            {cursor && <span> 加载更多以查看其余任务。</span>}
           </div>
         </div>
       )}

@@ -247,3 +247,46 @@ def test_historical_version_waiver_remains_rejected(client):
     )
     assert response.status_code == 409
     assert response.json()["code"] == "VERSION_MISMATCH"
+
+
+def test_historical_version_complete_export_is_rejected(client):
+    from app.models import Tutorial, TutorialVersion
+    from app.v2.runtime import write
+
+    _, run, snap, version_id = prepared_run(client)
+    binding = version_binding(client, snap)
+    accepted = post(
+        client, f"/runs/{run['run_id']}/delivery-waivers",
+        waiver_payload(snap, soft_item_ids=["C3.correctness"], binding=binding),
+        owner(client), "historical-export-waiver",
+    )
+    assert accepted.status_code == 200, accepted.text
+    fresh = version_binding(client, snap)
+    with write() as db:
+        old = db.get(TutorialVersion, version_id)
+        artifact = db.get(Tutorial, snap["artifact_id"])
+        new = TutorialVersion(
+            id=str(uuid4()), tutorial_id=artifact.id, version=old.version + 1,
+            content_json=old.content_json, quality_report=old.quality_report,
+            run_id=old.run_id, content_hash=old.content_hash,
+            quality_hash=old.quality_hash, schema_version=old.schema_version,
+        )
+        db.add(new)
+        db.flush()
+        artifact.current_version_id = new.id
+    response = post(
+        client, f"/artifacts/{snap['artifact_id']}/export-sets",
+        {"version_id": version_id, "expected_revision": fresh["state_revision"], "kind": "complete"},
+        owner(client), "historical-complete-export",
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "VERSION_MISMATCH"
+    assert response.json()["details"]["reason"] == "HISTORICAL_VERSION_DRAFT_ONLY"
+    draft = post(
+        client, f"/artifacts/{snap['artifact_id']}/export-sets",
+        {"version_id": version_id, "expected_revision": fresh["state_revision"], "kind": "available_draft"},
+        owner(client), "historical-available-draft",
+    )
+    assert draft.status_code == 201, draft.text
+    assert draft.json()["delivery_status"] == "draft"
+    assert draft.json()["version_id"] == version_id

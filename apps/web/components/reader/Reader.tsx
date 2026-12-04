@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isRun, type VersionRead, type VersionUnit } from "@/lib/v2/api";
 import { explain } from "@/lib/v2/client";
 import { useSnapshot } from "@/lib/v2/use-snapshot";
-import { extractHeadings, locateFinding, sectionAt, splitAnswers, PIN_REASON, type Location } from "@/lib/v2/reader-core";
+import { extractHeadings, locateFinding, safeDecodeURIComponent, sectionAt, splitAnswers, PIN_REASON, type Location, type ReaderTarget } from "@/lib/v2/reader-core";
 import { rememberVersion } from "@/lib/v2/seen-versions";
 import { readPrefs, savePrefs, type Prefs, defaultPrefs } from "@/lib/prefs";
 import { Drawer } from "@/components/ui/Drawer";
@@ -66,8 +66,11 @@ export default function Reader({ taskId }: { taskId: string }) {
   const [rulerWidth, startRulerResize] = usePanelWidth("aiedu.reader.rulerWidth.v1", 240, 160, 480, 1);
   const [chatWidth, startChatResize] = usePanelWidth("aiedu.reader.chatWidth.v1", 340, 240, 560, -1);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [navigationNotice, setNavigationNotice] = useState("");
+  const [navigationTick, setNavigationTick] = useState(0);
   const [pins, setPins] = useState<PinState[]>([]);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const pendingReaderTarget = useRef<ReaderTarget | null>(null);
   const chatPanelRef = useRef<HTMLDivElement>(null);
   const chatReturnFocusRef = useRef<HTMLElement | null>(null);
   const chatDragRef = useRef<{ pointerId: number; startY: number; moved: boolean } | null>(null);
@@ -168,12 +171,94 @@ export default function Reader({ taskId }: { taskId: string }) {
       .map((asset) => [asset.original_ref, `/api/v2/external-assets/${asset.blob_hash}`]),
   ), [unit]);
   const wikiTargets = useMemo(() => {
+    const targets = new Map<string, ReaderTarget>();
+    const set = (key: string | undefined, target: ReaderTarget, overwrite = false) => {
+      const normalized = key?.trim();
+      if (normalized && (overwrite || !targets.has(normalized))) targets.set(normalized, target);
+    };
+    for (const candidate of units) {
+      const base = { unitId: candidate.unit_id };
+      set(candidate.unit_id, base);
+      set(candidate.title, base);
+      const targetHeadings = extractHeadings(splitAnswers(candidate.body).body);
+      for (const heading of targetHeadings) {
+        const headingTarget: ReaderTarget = { unitId: candidate.unit_id, headingId: heading.id };
+        for (const prefix of new Set([candidate.unit_id, candidate.title])) {
+          if (!prefix) continue;
+          set(`${prefix}#${heading.text}`, headingTarget);
+          set(`${prefix}#${heading.id}`, headingTarget);
+        }
+        if (candidate.unit_id === unit?.unit_id) {
+          // Bare heading targets resolve only inside the current unit.
+          set(heading.text, headingTarget, true);
+          set(heading.id, headingTarget, true);
+          set(`#${heading.text}`, headingTarget, true);
+          set(`#${heading.id}`, headingTarget, true);
+        }
+      }
+    }
+    return targets;
+  }, [units, unit]);
 
-    const m = new Map<string, string>();
-    for (const h of headings) m.set(h.text, h.id);
-    units.forEach((u) => { if (u.unit_id !== unit?.unit_id) m.set(u.unit_id, `unit-${u.unit_id}`); });
-    return m;
-  }, [headings, units, unit]);
+  const headingFromLocationHash = useCallback((): string | undefined => {
+    const raw = window.location.hash.slice(1);
+    if (!raw) return undefined;
+    return safeDecodeURIComponent(raw) ?? undefined;
+  }, []);
+
+  const writeReaderUnitUrl = useCallback((nextUnitId: string, mode: "push" | "replace", headingId?: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("unit", nextUnitId);
+    url.hash = headingId ? encodeURIComponent(headingId) : "";
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    window.history[mode === "push" ? "pushState" : "replaceState"](
+      { ...(window.history.state ?? {}), __aieduReaderUnit: nextUnitId },
+      "",
+      next,
+    );
+  }, []);
+
+  const revealReaderTarget = useCallback((target: ReaderTarget): boolean => {
+    if (!target.headingId) {
+      window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      return true;
+    }
+    const root = sheetRef.current;
+    const heading = root
+      ? Array.from(root.querySelectorAll<HTMLElement>("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]")).find((node) => node.id === target.headingId)
+      : undefined;
+    if (!heading) return false;
+    heading.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    return true;
+  }, []);
+
+  const navigateToReaderTarget = useCallback((target: ReaderTarget, mode: "push" | "replace" | "none" = "push") => {
+    const destination = units.find((candidate) => candidate.unit_id === target.unitId);
+    if (!destination) {
+      setNavigationNotice(`未找到目标章节“${target.unitId}”，仍停留在当前章节。`);
+      return false;
+    }
+    const resolved: ReaderTarget = target.headingId
+      ? { unitId: destination.unit_id, headingId: target.headingId }
+      : { unitId: destination.unit_id };
+    setNavigationNotice("");
+    setAnswersOpen(false);
+    setDrawer(null);
+    if (destination.unit_id === unit?.unit_id) {
+      requestAnimationFrame(() => {
+        if (!revealReaderTarget(resolved)) {
+          setNavigationNotice(`已定位到“${destination.title || destination.unit_id}”，但未找到目标标题。`);
+        }
+      });
+      if (mode !== "none") writeReaderUnitUrl(destination.unit_id, "replace", resolved.headingId);
+      return true;
+    }
+    pendingReaderTarget.current = resolved;
+    setNavigationTick((value) => value + 1);
+    setUnitId(destination.unit_id);
+    if (mode !== "none") writeReaderUnitUrl(destination.unit_id, mode, resolved.headingId);
+    return true;
+  }, [revealReaderTarget, unit, units, writeReaderUnitUrl]);
 
   // 问题定位：版本 + unit hash + span hash 全部通过才渲染；hash 不符的问题不渲染标记。
   const findings = useMemo<Finding[]>(() => (read?.quality.findings as Finding[] | undefined) ?? [], [read]);
@@ -198,6 +283,82 @@ export default function Reader({ taskId }: { taskId: string }) {
       .map((p) => ({ n: p.n, start: p.start!, end: p.end!, state: p.finding.status === "confirmed" ? "confirmed" as const : "suspected" as const })),
     [pins, bodyText],
   );
+
+  // 首次读取和版本切换后，把实际 unit 写回 URL；无效 unit 明确提示并回退到第一章。
+  useEffect(() => {
+    if (!read || units.length === 0) return;
+    const requested = unitId;
+    const fallback = units[0].unit_id;
+    const currentParam = new URLSearchParams(window.location.search).get("unit");
+    if (requested && units.some((candidate) => candidate.unit_id === requested)) {
+      if (currentParam !== requested) {
+        writeReaderUnitUrl(requested, "replace", headingFromLocationHash());
+      } else {
+        const headingId = headingFromLocationHash();
+        if (headingId) {
+          pendingReaderTarget.current = { unitId: requested, headingId };
+          const frame = requestAnimationFrame(() => setNavigationTick((value) => value + 1));
+          return () => cancelAnimationFrame(frame);
+        }
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUnitId(fallback);
+      writeReaderUnitUrl(fallback, "replace");
+      setNavigationNotice(requested ? `未找到目标章节“${requested}”，已显示第一章。` : "");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [headingFromLocationHash, read, unitId, units, writeReaderUnitUrl]);
+
+  // 跨 unit 导航由 Reader 在目标正文提交并完成布局后再定位；Prose 不接触跨 unit DOM。
+  useEffect(() => {
+    if (!unit) return;
+    const target = pendingReaderTarget.current;
+    if (!target || target.unitId !== unit.unit_id) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        if (pendingReaderTarget.current !== target) return;
+        pendingReaderTarget.current = null;
+        if (!revealReaderTarget(target)) {
+          setNavigationNotice(`已切换到“${unit.title || unit.unit_id}”，但未找到目标标题。`);
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner) cancelAnimationFrame(inner);
+    };
+  }, [navigationTick, revealReaderTarget, unit]);
+
+  // 浏览器前进/后退与 URL 的 unit/hash 保持同一事实源。
+  useEffect(() => {
+    if (!read || units.length === 0) return;
+    const onPopState = () => {
+      const requested = new URLSearchParams(window.location.search).get("unit");
+      const destination = requested ? units.find((candidate) => candidate.unit_id === requested) : units[0];
+      if (!destination) {
+        setNavigationNotice(`未找到目标章节“${requested}”，仍停留在当前章节。`);
+        return;
+      }
+      setNavigationNotice("");
+      setAnswersOpen(false);
+      const headingId = headingFromLocationHash();
+      const sameUnit = destination.unit_id === unit?.unit_id;
+      setUnitId(destination.unit_id);
+      // A chat-sheet history sentinel has the same unit and no heading; it must
+      // close the sheet without forcing the article back to the chapter top.
+      if (!sameUnit || headingId) {
+        setNavigationTick((value) => value + 1);
+        pendingReaderTarget.current = headingId
+          ? { unitId: destination.unit_id, headingId }
+          : { unitId: destination.unit_id };
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [headingFromLocationHash, read, unit, units]);
 
   // 滚动 → 目录高亮与进度
   useEffect(() => {
@@ -548,9 +709,9 @@ export default function Reader({ taskId }: { taskId: string }) {
 
       <details className="reader-knowledge disclosure" style={{ marginBottom: 20 }} onToggle={(e) => setKnowledgeOpen(e.currentTarget.open)} inert={chatModalOpen || undefined}>
         <summary>探索知识体系与方法卡</summary>
-        {knowledgeOpen && <KnowledgeMap taskId={taskId} versionId={versionId} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
-        {knowledgeOpen && read && <LearningTools key={read.version_id} taskId={taskId} read={read} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
-        {knowledgeOpen && read && <SynthesisPanel key={`${read.version_id}:${read.quality_hash}`} taskId={taskId} run={run} read={read} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
+        {knowledgeOpen && <KnowledgeMap taskId={taskId} versionId={versionId} onNavigate={navigateToReaderTarget} />}
+        {knowledgeOpen && read && <LearningTools key={read.version_id} taskId={taskId} read={read} onNavigate={navigateToReaderTarget} />}
+        {knowledgeOpen && read && <SynthesisPanel key={`${read.version_id}:${read.quality_hash}`} taskId={taskId} run={run} read={read} onNavigate={navigateToReaderTarget} />}
       </details>
       <div className={`reader-grid${focus ? " focus" : ""}`} style={{ gridTemplateColumns: gridColumns }} inert={chatModalOpen || undefined}>
         {rulerDocked && (
@@ -569,10 +730,11 @@ export default function Reader({ taskId }: { taskId: string }) {
                 <span>{title}</span>
                 <span>固定版本 {versionLabel}{read && (read.quality.tqi_verdict ? "" : "")}</span>
               </header>
+              {navigationNotice && <div className="banner banner-warn reader-target-notice" role="alert">{navigationNotice}</div>}
               {units.length === 0 && read && <p className="muted">这个版本没有可显示的内容。</p>}
               {unit ? (
                 <>
-                  <Prose key={`${unit.unit_id}-${read?.version_id}`} source={bodyText} headings={headings} wikiTargets={wikiTargets} assets={assetMap} pins={renderPins} onPinClick={gotoPin} />
+                  <Prose key={`${unit.unit_id}-${read?.version_id}`} source={bodyText} headings={headings} wikiTargets={wikiTargets} assets={assetMap} pins={renderPins} onPinClick={gotoPin} onWikiNavigate={navigateToReaderTarget} />
                   {split.answers && (
                     <div className="answer-gate">
                       <button className="answer-toggle" aria-expanded={answersOpen} aria-controls="answers" onClick={() => setAnswersOpen(!answersOpen)}>

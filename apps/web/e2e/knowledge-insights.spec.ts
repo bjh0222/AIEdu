@@ -49,7 +49,7 @@ test("AI整体理解、原文证据、材料身份时间、失效和刷新错误
   await page.screenshot({ path: info.outputPath("understanding-stale.png"), fullPage: true });
   mode = "error"; await region.getByRole("button", { name: "刷新理解" }).click();
   await expect(region.getByRole("alert")).toContainText("可能已过期"); await expect(region).toContainText("等式性质与逆运算");
-  expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  expect(calls.filter((c) => c.method !== "GET" && c.url !== "/session")).toHaveLength(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2)).toBe(true);
   await info.attach("understanding-api-fixture.json", { body: JSON.stringify(fixture, null, 2), contentType: "application/json" });
 });

@@ -174,7 +174,7 @@ test("有资料的新建任务逐步使用稳定派生 key，不伪造顶层完�
   expect(steps.map((step) => step.path)).toEqual(["/tasks", `/tasks/${IDS.task}/materials`, `/tasks/${IDS.task}/input`, `/tasks/${IDS.task}/confirm`, `/tasks/${IDS.task}/runs`]);
   expect(steps.every((step) => step.key.startsWith("nt:"))).toBe(true);
   expect(steps[0].key).toContain(":create");
-  expect(steps[1].key).toContain(":m:0:");
+  expect(steps[1].key).toContain(":material:");
   expect(steps[2].key).toContain(":patch");
   expect(steps[3].key).toContain(":confirm");
   expect(steps[4].key).toContain(":run");

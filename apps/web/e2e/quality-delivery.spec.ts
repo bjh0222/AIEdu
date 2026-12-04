@@ -24,6 +24,26 @@ const draftManifest = {
   quality: { tqi_verdict: "blocked", quality_status: "needs_review", calibration_status: "not_calibrated" },
 };
 
+function boundVersion() {
+  const base = versionRead(IDS.v2, 2, SAMPLE, []);
+  return {
+    ...base,
+    artifact_id: IDS.artifact,
+    export_binding: {
+      task_id: IDS.task,
+      artifact_id: IDS.artifact,
+      version_id: IDS.v2,
+      run_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      state_revision: 7,
+      checkpoint_hash: "d".repeat(64),
+      content_hash: base.content_hash,
+      quality_hash: base.quality_hash,
+      current_version_id: IDS.v2,
+      is_current: true,
+    },
+  };
+}
+
 const finalManifest = {
   ...draftManifest,
   kind: "complete",
@@ -38,7 +58,7 @@ const finalManifest = {
 
 test("未通过质量门时拒绝 final，只提供明确草稿和合并主文档", async ({ page }, testInfo) => {
   const calls = await mockBackend(page, {
-    versions: { [IDS.v2]: versionRead(IDS.v2, 2, SAMPLE, []) },
+    versions: { [IDS.v2]: boundVersion() },
     onWrite: async (route: Route, path: string, method: string) => {
       if (method === "POST" && path.startsWith("/artifacts/") && path.endsWith("/export-sets")) {
         const kind = (route.request().postDataJSON() as { kind?: string }).kind;
@@ -62,8 +82,9 @@ test("未通过质量门时拒绝 final，只提供明确草稿和合并主文�
   await page.getByRole("button", { name: "生成下载包" }).click();
   await expect(page.getByText("不能作为最终交付。", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "下载已有草稿" }).click();
-  await expect(page.getByText("草稿交付。")).toBeVisible();
-  await expect(page.getByText("请勿当作已完成教程使用。")).toBeVisible();
+  const draftDialog = page.getByRole("dialog");
+  await expect(draftDialog.locator('[data-evidence-kind="draft"]')).toContainText("不是质量通过的最终版本");
+  await expect(draftDialog.locator('[data-evidence-kind="draft"]')).toContainText("请勿当作已完成教程使用");
   await expect(page.getByText("全部章节（一份 Markdown）")).toBeVisible();
   await expect(page.getByText("全部文件（zip）")).toBeVisible();
   await expect(page.getByRole("dialog").locator("li", { hasText: "定积分" })).toHaveCount(0);
@@ -92,7 +113,7 @@ test("软阻塞只显示用户可理解的专业项；确认后先写授权再�
   });
   await mockBackend(page, {
     snapshot: () => snapshot,
-    versions: { [IDS.v2]: versionRead(IDS.v2, 2, SAMPLE, []) },
+    versions: { [IDS.v2]: boundVersion() },
     onWrite: async (route: Route, path: string, method: string) => {
       writes.push(path);
       if (path.endsWith("/delivery-waivers")) {
@@ -139,8 +160,12 @@ test("软阻塞只显示用户可理解的专业项；确认后先写授权再�
   await page.getByLabel("我理解上述专业限制，并要求按当前固定版本生成最终交付").check();
   await accept.click();
   await expect.poll(() => writes.filter((p) => p.endsWith("/delivery-waivers")).length).toBe(1);
+  await page.getByRole("button", { name: "生成下载包" }).click();
   await expect(page.getByText("全部章节（一份 Markdown）")).toBeVisible();
-  await expect(page.getByText("草稿交付。")).toHaveCount(0);
+  const finalDialog = page.getByRole("dialog");
+  await expect(finalDialog.locator('[data-evidence-kind="draft"]')).toHaveCount(0);
+  await expect(finalDialog.locator('[data-evidence-kind="final_delivery"]')).toContainText("不等于专业认证");
+  await expect(finalDialog.locator('[data-evidence-kind="professional_certified"]')).toHaveCount(0);
   expect(completeAttempts).toBe(2);
   expect(writes.findIndex((p) => p.endsWith("/delivery-waivers"))).toBeLessThan(
     writes.lastIndexOf(writes.filter((p) => p.endsWith("/export-sets")).at(-1) ?? ""),
@@ -164,7 +189,7 @@ test("答案角色保留为一份参考答案投影，不变成章节文件", as
   };
   await mockBackend(page, {
     snapshot: () => runSnapshot({ resolved_task: { requested_artifacts: ["exercise", "answer"] } }),
-    versions: { [IDS.v2]: versionRead(IDS.v2, 2, SAMPLE, []) },
+    versions: { [IDS.v2]: boundVersion() },
     onWrite: async (route: Route, path: string, method: string) => {
       if (method === "POST" && path.startsWith("/artifacts/") && path.endsWith("/export-sets")) {
         await route.fulfill({ json: manifest });
@@ -184,8 +209,13 @@ test("答案角色保留为一份参考答案投影，不变成章节文件", as
 
 test("统一答案消费根级固定版本投影，不从章节正文或错误content字段重建", async ({ page }) => {
   const body = "## 方法章节\n\n这里只包含题面。";
-  const read = { ...versionRead(IDS.v2, 2, body, []), document_end_answers: "## 统一参考答案\n\n合成固定投影答案", answer_projection: {
-    method_version: "task-adaptive.v1", source_version_id: IDS.v2, sha256: "f".repeat(64) } };
+  const read = {
+    ...versionRead(IDS.v2, 2, body, []),
+    artifact_id: IDS.artifact,
+    export_binding: boundVersion().export_binding,
+    document_end_answers: "## 统一参考答案\n\n合成固定投影答案",
+    answer_projection: { method_version: "task-adaptive.v1", source_version_id: IDS.v2, sha256: "f".repeat(64) },
+  };
   await mockBackend(page, { versions: { [IDS.v2]: read } });
   await page.goto(`/tasks/${IDS.task}/read`);
   const button = page.getByRole("button", { name: "显示统一参考答案", exact: true });
