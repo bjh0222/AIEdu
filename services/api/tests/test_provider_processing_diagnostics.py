@@ -208,6 +208,53 @@ def test_transport_diagnostics_preserve_unknown_without_leaking_exception(monkey
     assert "secret-fixture" not in str(error.diagnostics) and "private.invalid" not in str(error.diagnostics)
 
 
+def test_structured_call_repairs_completed_invalid_json_with_one_bounded_dispatch(client, monkeypatch):
+    from app.config import settings
+    from app.v2 import inference, model_roles
+    from app.v2.storage import CallDispatch
+    from app.db import SessionLocal
+    from test_generation_source_tools import running
+
+    rid, epoch, state = running(client)
+    monkeypatch.setattr(settings, "v2_allow_paid", True)
+    configured = profile()
+    configured.llm_model_family = "fixture"
+    monkeypatch.setattr(model_roles, "for_role", lambda *a, **k: configured)
+    monkeypatch.setattr(inference, "get_capacity", lambda *a: {
+        "max_output_tokens": 64, "context_tokens": 100000, "safety_margin_tokens": 0,
+        "estimate_method": "fixture", "source_uri_or_config": "fixture",
+    })
+    calls = []
+    class Provider:
+        provider_request_id = "fixture-request"
+        def complete_json(self, system, payload):
+            calls.append((system, payload))
+            if len(calls) == 1:
+                raise inference.AttemptFailure(
+                    "PROVIDER_OUTPUT_INVALID_OR_TRUNCATED", "failed", {"total_tokens": 8}, "first-call",
+                    {"validation_reason": "JSON_PARSE_FAILED", "finish_reason": "stop", "content_characters": 14},
+                    {"provider_content": '{"value":"ok"'},
+                )
+            return {"value": "ok"}, 1, {"total_tokens": 9}
+    provider = Provider()
+    result, audit = inference.invoke(
+        rid, "source-fixture", epoch, state,
+        stage="generating", unit_id="unit", data={"input": "same"},
+        system="Return JSON.", output_schema={"value": "string"},
+        provider_factory=lambda _: provider,
+    )
+    assert result == {"value": "ok"} and len(calls) == 2
+    correction_data = json.loads(calls[1][1])
+    assert correction_data["previous_output_untrusted"] == '{"value":"ok"'
+    assert audit["json_contract_correction"]["original_call_id"]
+    assert audit["json_contract_correction"]["corrected_call_id"] == audit["call_id"]
+    with SessionLocal() as db:
+        rows = db.query(CallDispatch).order_by(CallDispatch.started_at, CallDispatch.call_id).all()
+        assert [row.status for row in rows] == ["settled", "settled"]
+        assert [row.outcome for row in rows] == ["failed", "success"]
+        assert rows[1].manifest_json and "json_contract_correcting" in rows[1].manifest_json
+
+
 def test_explicit_resume_recovers_failed_parse_without_changing_ledger_or_redispatch(client, monkeypatch):
     from uuid import uuid4
     from app.config import settings

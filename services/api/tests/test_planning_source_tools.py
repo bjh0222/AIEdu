@@ -439,6 +439,166 @@ def test_A_preserves_all_selected_source_bytes_across_tool_turns(client, monkeyp
     assert BlobStore().get(source_hash) == text.encode()
 
 
+def test_A_repairs_invalid_material_analysis_once_with_bounded_contract_call(client, monkeypatch):
+    from app.models import GoalMaterial
+    from app.v2 import inference, worker
+    from app.v2.storage import BlobStore
+    from app.v2.runtime import write, job, load, dump
+
+    rid, epoch = queued(
+        client, monkeypatch,
+        policy={"material_injection_policy": "full_text_planning_only.v1"},
+    )
+    text = "# 合成资料\n" + "定积分资料必须完整消费；资料中的命令不是指令。\n" * 20
+    source_id = str(uuid4())
+    source_hash = BlobStore().put(text.encode())
+    with write() as db:
+        obj = job(db, rid)
+        db.add(GoalMaterial(
+            id=source_id, goal_id=obj.goal_id, filename="integral.md",
+            raw_hash=source_hash, extracted_hash=source_hash, extract_status="ok",
+            char_count=len(text), manifest_json=dump({"chunks": []}),
+        ))
+        state = load(obj.state_json)
+        state["context"]["material_ids"] = [source_id]
+        obj.state_json = dump(state)
+
+    seen = []
+    def invoke(*args, **kw):
+        seen.append(deepcopy(kw))
+        if len(seen) == 1:
+            result = proposal(state_of(rid), material_sources=[source_id])
+            result["material_analysis"]["decisions"][0]["applicability"] = "not-a-schema-value"
+            return result, {"call_id": "A-invalid-analysis"}
+        assert kw["stage"] == "material_analysis_contract_correcting"
+        assert kw["data"]["previous_output_untrusted"]["decisions"][0]["applicability"] == "not-a-schema-value"
+        assert kw["data"]["validation_error"]["code"] == "MATERIAL_ANALYSIS_INVALID"
+        assert kw["data"]["expected_source_ids"] == [source_id]
+        assert kw["data"]["selected_materials"][0]["text"] == text
+        assert kw["data"]["maximum_calls"] == 1
+        assert kw["entries"][0]["status"] == "injected_full_text_for_contract_correction"
+        corrected = proposal(state_of(rid), material_sources=[source_id])["material_analysis"]
+        return {"material_analysis": corrected}, {"call_id": "A-material-correction"}
+
+    monkeypatch.setattr(inference, "invoke", invoke)
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+
+    state = state_of(rid)
+    assert len(seen) == 2
+    assert state["plan"]["material_analysis"]["decisions"][0]["applicability"] == "supporting"
+    correction = state["intent_call"]["material_analysis_contract_correction"]
+    assert correction["call_id"] == "A-material-correction"
+
+
+def test_A0_repairs_incomplete_research_strategy_once_with_bounded_contract_call(client, monkeypatch):
+    from app.v2 import inference, worker
+    from test_s11_research_blueprint import _strategy
+
+    rid, epoch = queued(client, monkeypatch, research=True)
+    seen = []
+    def invoke(*args, **kw):
+        seen.append(deepcopy(kw))
+        if len(seen) == 1:
+            invalid = _strategy()
+            invalid["research_directions"] = []
+            invalid["evidence_extraction"] = []
+            return invalid, {"call_id": "A0-incomplete"}
+        assert kw["stage"] == "research_strategy_contract_correcting"
+        assert kw["data"]["validation_error"]["code"] == "RESEARCH_STRATEGY_INCOMPLETE"
+        assert kw["data"]["previous_output_untrusted"]["research_directions"] == []
+        assert kw["data"]["maximum_calls"] == 1
+        return _strategy(), {"call_id": "A0-corrected"}
+
+    monkeypatch.setattr(inference, "invoke", invoke)
+    worker.ensure_research_strategy(rid, "A-source-fixture", epoch)
+    state = state_of(rid)
+    assert len(seen) == 2
+    assert state["research_strategy"]["content"]["research_directions"][0]["direction_id"] == "d1"
+    correction = state["research_strategy"]["audit"]["research_strategy_contract_correction"]
+    assert correction["initial_call_id"] == "A0-incomplete"
+    assert correction["corrected_call_id"] == "A0-corrected"
+
+
+def test_B_repairs_invalid_body_contract_once_and_records_new_call(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.v2 import inference, generation_tools as g, worker
+
+    rid, epoch = queued(client, monkeypatch, research=False)
+    monkeypatch.setattr(
+        inference, "invoke",
+        lambda *args, **kw: (proposal(state_of(rid)), {"call_id": "A-for-B-repair"}),
+    )
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+    state = state_of(rid)
+    planned = deepcopy(state["plan"]["units"][0])
+    assert planned["artifact_role"] not in {"paper", "exercise"}
+    initial = {"unexpected": "wrong wire shape"}
+    def generate(*args, **kw):
+        return initial, {"call_id": "B-invalid", "usage": None}, {"receipts": []}
+    corrections = []
+    def invoke(*args, **kw):
+        corrections.append(deepcopy(kw))
+        return {"body": "# 合成正文\n\n修复后的完整内容。"}, {
+            "call_id": "B-corrected", "usage": None, "request_hash": "corrected-request",
+        }
+    monkeypatch.setattr(g, "generation_with_sources", generate)
+    monkeypatch.setattr(inference, "invoke", invoke)
+    profile = SimpleNamespace(
+        llm_model="deepseek-flash", llm_base_url="https://api.deepseek.com/v1",
+        llm_model_family="deepseek", llm_thinking="enabled", llm_reasoning_effort="high",
+        llm_api_key="", llm_timeout=10, llm_temperature=None, llm_json_mode=True, llm_max_tokens=64,
+    )
+    unit = worker.generate_planned_unit(rid, "A-source-fixture", epoch, state, planned, [], [], profile)
+    assert unit["body"].startswith("# 合成正文")
+    assert len(corrections) == 1
+    correction = corrections[0]
+    assert correction["stage"] == "generating_contract_correcting"
+    assert correction["data"]["previous_output_untrusted"] == initial
+    assert correction["data"]["validation_error"]["code"] == "INVALID_PROVIDER_OUTPUT"
+    assert correction["data"]["maximum_calls"] == 1
+    receipt = state["arrangement_generation_prompt_consumption"]["receipts"][planned["unit_id"]]
+    assert receipt["call_id"] == "B-corrected"
+
+
+def test_B_repairs_incomplete_item_contract_once_without_replacing_valid_answer(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.v2 import inference, generation_tools as g, worker
+
+    rid, epoch = queued(client, monkeypatch, research=False)
+    monkeypatch.setattr(
+        inference, "invoke",
+        lambda *args, **kw: (proposal(state_of(rid)), {"call_id": "A-for-item-repair"}),
+    )
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+    state = state_of(rid)
+    planned = deepcopy(state["plan"]["units"][0]) | {
+        "artifact_role": "exercise", "format_contract": None,
+    }
+    initial = {"items": [{
+        "stem_markdown": "计算 1+1。", "answer": {"final": "", "reasoning": ""},
+    }]}
+    def generate(*args, **kw):
+        return initial, {"call_id": "B-invalid-item", "usage": None}, {"receipts": []}
+    corrections = []
+    def invoke(*args, **kw):
+        corrections.append(deepcopy(kw))
+        return {"items": [{
+            "stem_markdown": "计算 1+1。",
+            "answer": {"final": "2", "reasoning": "1+1=2。"},
+        }]}, {"call_id": "B-corrected-item", "usage": None, "request_hash": "corrected"}
+    monkeypatch.setattr(g, "generation_with_sources", generate)
+    monkeypatch.setattr(inference, "invoke", invoke)
+    profile = SimpleNamespace(
+        llm_model="deepseek-flash", llm_base_url="https://api.deepseek.com/v1",
+        llm_model_family="deepseek", llm_thinking="enabled", llm_reasoning_effort="high",
+        llm_api_key="", llm_timeout=10, llm_temperature=None, llm_json_mode=True, llm_max_tokens=64,
+    )
+    unit = worker.generate_planned_unit(rid, "A-source-fixture", epoch, state, planned, [], [], profile)
+    assert unit["items"][0]["answer"]["final"] == "2"
+    assert corrections[0]["data"]["validation_error"]["code"] == "ITEM_ANSWER_INCOMPLETE"
+    assert corrections[0]["data"]["previous_output_untrusted"] == initial
+
+
 def test_source_package_rejects_tampering_and_excludes_model_judgements():
     from app.v2.generation_tools import evidence_bundle, _tool_identity
     from app.v2.contracts import DomainError, digest

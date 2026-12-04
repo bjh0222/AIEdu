@@ -216,6 +216,12 @@ export const REASON_TEXT: Record<string, string> = {
 export function reasonText(code?: string | null): string {
   if (!code) return "";
   if (code === "CHECKLIST_TRANSPORT_SINGLETON_UNRESOLVED") return "单项质检请求仍未收到完整响应，已停止继续拆分或自动重试；需要检查模型配置或执行策略，旧调用结果与费用仍待核实";
+  if (code === "JSON_CONTRACT_CORRECTION_FAILED") return "模型返回的 JSON 无法解析，系统自动修复一次后仍未成功；已停止继续生成";
+  if (code === "ITEM_CORRECTNESS_CORRECTION_INVALID") return "题答质检结果格式不合格，系统自动修复一次后仍不合格，已停止继续生成";
+  if (code === "GENERATION_CONTRACT_CORRECTION_INVALID") return "模型给出的正文或题目格式不合格，系统自动修复一次后仍不合格，已停止继续生成";
+  if (code === "RESEARCH_STRATEGY_CORRECTION_INVALID") return "模型给出的研究策略格式不合格，系统自动修复一次后仍不合格，已停止继续生成";
+  if (code === "MATERIAL_ANALYSIS_INVALID") return "模型给出的资料作用分析格式不合格，系统已停止继续生成";
+  if (code === "MATERIAL_ANALYSIS_CORRECTION_INVALID") return "模型给出的资料作用分析格式不合格，系统自动修复一次后仍不合格，已停止继续生成";
   if (code === "UNKNOWN_CALL") return "模型调用已发出但结果不明，系统不会自动重发，需要先核实或显式隔离";
   if (code === "PROVIDER_CALL_FAILED") return "模型提供方明确拒绝或返回无效结果；具体原因可以在调用记录中查看";
   if (code === "PROVIDER_OUTPUT_INVALID_OR_TRUNCATED") return "模型输出没有形成完整内容，可能是长度上限、格式错误或被内容过滤；具体原因可以在调用记录中查看";

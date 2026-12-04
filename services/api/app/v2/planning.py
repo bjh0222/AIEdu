@@ -522,10 +522,61 @@ def validate_material_analysis(value, source_ids, unit_titles):
     try:
         analysis = MaterialAnalysis.model_validate(value).model_dump()
     except ValidationError as exc:
-        raise DomainError(
-            "MATERIAL_ANALYSIS_INVALID", 422,
-            validation_errors=exc.errors(include_input=False, include_url=False),
-        ) from None
+        # Salvage only wire-shape mistakes that cannot change a source decision:
+        # unknown extra keys, omitted empty audit lists, and a omitted/legacy
+        # method marker. Semantic role facts still go through the bounded model
+        # correction in the worker.
+        candidate = deepcopy(value)
+        salvageable = True
+        if isinstance(candidate, dict):
+            if candidate.get("method_version") in {None, "", "A-material-analysis.v1"}:
+                candidate["method_version"] = "A-material-analysis.v1"
+            for key in ("cross_material_findings", "unresolved"):
+                if key not in candidate:
+                    candidate[key] = []
+            decisions = candidate.get("decisions")
+            if isinstance(decisions, list):
+                for row in decisions:
+                    if not isinstance(row, dict):
+                        continue
+                    for key in ("utilized_value", "applied_to_units", "limitations"):
+                        if key not in row:
+                            row[key] = []
+        for error in exc.errors(include_input=False, include_url=False):
+            path = list(error.get("loc") or [])
+            if error.get("type") == "literal_error" and path == ["method_version"]:
+                candidate["method_version"] = "A-material-analysis.v1"
+                continue
+            if error.get("type") != "extra_forbidden" or not path:
+                if (error.get("type") != "missing" or not path
+                        or path[-1] not in {
+                            "method_version", "cross_material_findings", "unresolved",
+                            "utilized_value", "applied_to_units", "limitations",
+                        }):
+                    salvageable = False
+                continue
+            parent = candidate
+            try:
+                for key in path[:-1]:
+                    parent = parent[key]
+                if isinstance(parent, dict):
+                    parent.pop(path[-1], None)
+                elif isinstance(parent, list) and type(path[-1]) is int:
+                    parent.pop(path[-1])
+                else:
+                    salvageable = False
+            except (KeyError, IndexError, TypeError):
+                salvageable = False
+        if salvageable:
+            try:
+                analysis = MaterialAnalysis.model_validate(candidate).model_dump()
+            except ValidationError:
+                salvageable = False
+        if not salvageable:
+            raise DomainError(
+                "MATERIAL_ANALYSIS_INVALID", 422,
+                validation_errors=exc.errors(include_input=False, include_url=False),
+            ) from None
     decisions = analysis["decisions"]
     decided = [row["source_id"] for row in decisions]
     if len(decided) != len(set(decided)) or set(decided) != set(source_ids):
