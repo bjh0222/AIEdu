@@ -3,4 +3,5 @@ allowBuilds:
 overrides:
   'micromark-extension-math>katex': 0.19.1
   '@typescript-eslint/typescript-estree>minimatch': 11.0.10
+  'mermaid>dompurify': 3.5.1
   cross-spawn: 7.1.2
