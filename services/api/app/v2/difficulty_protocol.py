@@ -4,9 +4,11 @@ Pure contract logic: no provider, storage, threshold change or content repair.
 Never receives a failed transport/length receipt as a successful observation.
 """
 from copy import deepcopy
+import os
 
 from .contracts import DomainError, digest
 from .criterion_review import bound_quote
+from .identity_contract import validate_identity
 from .difficulty_review import (
     AXES, NONROUTINE, OPERATIONS, _entries, _dependency_depth, bind_item,
     normalize_dependency_aliases,
@@ -45,6 +47,36 @@ def _fields(item):
             "answer.reasoning": item["answer"]["reasoning"]}
 
 
+
+
+def _strict_identity_mode():
+    return os.getenv("AIEDU_STRICT_IDENTITY") == "1"
+
+
+def _validate_strict_identity(prepared, ids):
+    if not _strict_identity_mode():
+        return
+    result = validate_identity(
+        prepared,
+        ids,
+        known_ids=ids,
+        mode="array",
+        array_key="items",
+        item_key="item_id",
+    )
+    if not result.valid:
+        details = {
+            "issues": [issue.as_dict() for issue in result.issues],
+            "missing_ids": list(result.missing_ids),
+            "duplicate_ids": list(result.duplicate_ids),
+            "extra_ids": list(result.extra_ids),
+            "unknown_ids": list(result.unknown_ids),
+            "empty_positions": list(result.empty_positions),
+            "missing_id_positions": list(result.missing_id_positions),
+            "empty_object_ids": list(result.empty_object_ids),
+        }
+        raise DomainError(result.primary_code or "OUTPUT_IDENTITY_INVALID", 422, **details) from None
+
 def bind_observations(data, output, items, unit, audit):
     requested = data["items"]
     ids = [r["item_id"] for r in requested]
@@ -52,6 +84,7 @@ def bind_observations(data, output, items, unit, audit):
         raise DomainError("DIFFICULTY_REQUEST_CONTRACT_INVALID", 422)
     selected, rows, errors = [], [], []
     prepared, normalization = prepare_review_output(output, None)
+    _validate_strict_identity(prepared, ids)
     raw = _raw_rows(prepared)
     if not isinstance(prepared, dict) or not isinstance(prepared.get("items"), list):
         errors.append("items_array_required")

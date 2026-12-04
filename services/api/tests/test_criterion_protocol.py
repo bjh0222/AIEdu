@@ -179,6 +179,39 @@ def test_single_position_anchored_request_id_copy_error_is_recovered_and_audited
     assert recovery["request_id"] == "r1"
 
 
+def test_strict_identity_disables_positional_request_id_recovery(monkeypatch):
+    first = req()
+    second = req(item="j")
+    second["request_id"] = "r2"
+    requests = [first, second]
+    value = output(first)
+    second_row = deepcopy(value["assessments"][0])
+    second_row["request_id"] = "r2"
+    value["assessments"].append(second_row)
+    value["assessments"][0]["request_id"] = "r-copy-error"
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    with pytest.raises(DomainError) as exc:
+        bind_observations(value, requests, data()["fields"], {"call_id": "strict"}, "u")
+    assert exc.value.code == "OUTPUT_IDENTITY_MISSING"
+    assert "r" in exc.value.details["missing_ids"]
+
+
+def test_strict_identity_binds_reordered_request_ids_without_position(monkeypatch):
+    first = req()
+    second = req(item="j")
+    second["request_id"] = "r2"
+    requests = [first, second]
+    value = output(first)
+    second_row = deepcopy(value["assessments"][0])
+    second_row["request_id"] = "r2"
+    value["assessments"] = [second_row, value["assessments"][0]]
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    bound = bind_observations(value, requests, data()["fields"], {"call_id": "strict"}, "u")
+    assert [row["request_id"] for row in bound["rows"]] == ["r", "r2"]
+    assert bound["rows"][0]["item_id"] == "i"
+    assert bound["rows"][1]["item_id"] == "j"
+
+
 def test_request_id_recovery_never_accepts_ambiguous_extra_rows():
     first = req("Q1.exercise", "i", {"premises": "题设成立", "solvability": "题目可解"})
     second = deepcopy(first) | {"request_id": "r2", "item_id": "j", "ordinal": 2}
