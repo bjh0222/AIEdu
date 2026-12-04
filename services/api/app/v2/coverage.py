@@ -18,12 +18,19 @@ from typing import Any, Iterable, Mapping, Sequence
 
 COVERAGE_SCHEMA = "aiedu.coverage-ledger.v1"
 ASSEMBLY_SCHEMA = "aiedu.accepted-batch-assembly.v1"
+COVERAGE_LEDGER_FLAG = "AIEDU_COVERAGE_LEDGER_V1"
 
 OUTPUT_TRUNCATED = "OUTPUT_TRUNCATED"
 OUTPUT_COVERAGE_INCOMPLETE = "OUTPUT_COVERAGE_INCOMPLETE"
 OUTPUT_SCHEMA_REJECTED = "OUTPUT_SCHEMA_REJECTED"
 OUTPUT_IDENTITY_REJECTED = "OUTPUT_IDENTITY_REJECTED"
 OUTPUT_LEDGER_INVALID = "OUTPUT_LEDGER_INVALID"
+
+
+def coverage_ledger_enabled(environ=None) -> bool:
+    import os
+    values = os.environ if environ is None else environ
+    return str(values.get(COVERAGE_LEDGER_FLAG, "0")).strip().lower() in {"1", "true", "yes", "on"}
 
 
 class CoverageError(ValueError):

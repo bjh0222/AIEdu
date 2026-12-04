@@ -427,6 +427,116 @@ def generation_user_payload(state, planned, upstream, material_chunks=None, know
     return payload
 
 
+def generated_unit_coverage(planned, items, call_id, *, contract_hash=None):
+    """Validate one generated item unit against a deterministic coverage ledger.
+
+    This is the production-facing bridge for the pure coverage layer. It does
+    not split an oversized request yet; it prevents a schema-valid but
+    incomplete item candidate from being published. The feature is opt-in and
+    leaves historical runs unchanged when disabled.
+    """
+    from .coverage import (
+        BatchObservation,
+        BatchSubmission,
+        CoverageError,
+        ContentSlot,
+        assemble_accepted_batches,
+        build_coverage_ledger,
+    )
+    unit_id = planned.get("unit_id")
+    if not isinstance(unit_id, str) or not unit_id.strip():
+        raise DomainError("COVERAGE_UNIT_ID_INVALID", 422)
+    quantity = (planned.get("teaching_arrangement") or {}).get("quantity")
+    if type(quantity) is not int or quantity < 1:
+        quantity = planned.get("quantity")
+    if type(quantity) is not int or quantity < 1:
+        quantity = len(items)
+    contract = contract_hash or digest({
+        "unit_id": unit_id,
+        "quantity": quantity,
+        "source_sections": planned.get("source_sections") or [],
+        "format_contract": planned.get("format_contract"),
+    })
+    item_slot_id = f"{unit_id}:items"
+    section_slots = []
+    source_sections = planned.get("source_sections") or []
+    if planned.get("format_contract") == "exercise.chapter.v1":
+        section_slots = list(dict.fromkeys(
+            row for row in source_sections if isinstance(row, str) and row.strip()
+        ))
+    section_slot_ids = {
+        section: f"{unit_id}:section:{digest([unit_id, 'section', section])[:16]}"
+        for section in section_slots
+    }
+    requested = [
+        ContentSlot(
+            slot_id=item_slot_id,
+            unit_id=unit_id,
+            required_kind="item",
+            required_count=quantity,
+            contract_hash=contract,
+            sequence=0,
+        )
+    ]
+    for sequence, section in enumerate(section_slots, 1):
+        requested.append(ContentSlot(
+            slot_id=section_slot_ids[section],
+            unit_id=unit_id,
+            required_kind="section",
+            required_count=1,
+            expected_section_ids=(section,),
+            contract_hash=contract,
+            sequence=sequence,
+        ))
+    observations = [BatchObservation(
+        slot_id=item_slot_id,
+        unit_id=unit_id,
+        item_ids=tuple(str(item.get("item_id")) for item in items if item.get("item_id")),
+        payload={"item_count": len(items)},
+    )]
+    for section in section_slots:
+        covered = any(
+            isinstance(item.get("source_sections"), list) and section in item["source_sections"]
+            for item in items
+        )
+        if covered:
+            observations.append(BatchObservation(
+                slot_id=section_slot_ids[section],
+                unit_id=unit_id,
+                section_ids=(section,),
+                payload={"section_covered": True},
+            ))
+    batch = BatchSubmission(
+        batch_id=call_id or f"{unit_id}:coverage",
+        unit_id=unit_id,
+        slot_ids=tuple(slot.slot_id for slot in requested),
+        observations=tuple(observations),
+        schema_validated=True,
+        identity_validated=True,
+        contract_hash=contract,
+        finish_reason="stop",
+        request_signature=str(call_id or f"{unit_id}:coverage"),
+    )
+    try:
+        ledger = build_coverage_ledger(requested, [batch])
+        assembly = assemble_accepted_batches(ledger, [batch])
+    except CoverageError as exc:
+        raise DomainError(exc.code, exc.status, **exc.details) from None
+    if assembly.status != "accepted" or assembly.final:
+        raise DomainError(
+            assembly.failure_code or "OUTPUT_COVERAGE_INCOMPLETE",
+            422,
+            ledger=ledger.to_dict(),
+            assembly=assembly.to_dict(),
+        )
+    return {
+        "schema_version": "aiedu.generated-unit-coverage.v1",
+        "contract_hash": contract,
+        "ledger": ledger.to_dict(),
+        "assembly": assembly.to_dict(),
+    }
+
+
 def generate_planned_unit(run_id, worker, epoch, state, planned, units, materials, profile, provider_factory=None):
     """One immutable candidate; the coordinator alone orders and publishes it."""
     profile = deepcopy(profile)
@@ -446,6 +556,7 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                 "entries": spec_entries(state["context"], "generating", planned["artifact_role"])}
     from .materials import MATERIAL_INJECTION_POLICY, planning_only_material_policy
     planning_only_materials = planning_only_material_policy(state)
+    from .coverage import coverage_ledger_enabled
     # User materials and profile text are data, never system instructions.
     # Historical runs retain chunk injection; new runs never send source text to B.
     material_chunks = None if planning_only_materials else []
@@ -718,6 +829,12 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                     }
                 }
             call_id, usage = generation_audit["call_id"], generation_audit.get("usage")
+            coverage_audit = None
+            if is_items and coverage_ledger_enabled():
+                coverage_audit = generated_unit_coverage(
+                    planned, items, call_id,
+                    contract_hash=generation_audit.get("request_hash"),
+                )
             if is_items and planned.get("format_contract") == ADAPTIVE_LAYOUT and isinstance(output.get("method_overview"), str):
                 # Kept as an audit record of what B proposed, never projected
                 # into the body: A's output_design owns the unit's layout.
@@ -757,6 +874,9 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                       "injected_chunk_ids": [] if planning_only_materials else [c["chunk_id"] for c in material_chunks]}
     if items:
         unit["items"] = items
+    if "coverage_audit" in locals() and coverage_audit is not None:
+        unit["coverage_ledger"] = coverage_audit["ledger"]
+        unit["coverage_assembly"] = coverage_audit["assembly"]
     if blueprint_execution is not None:
         unit["blueprint_execution"] = blueprint_execution
     if network_trace:
