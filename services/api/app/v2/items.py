@@ -6,10 +6,11 @@ import re
 from uuid import uuid4
 
 from .contracts import DomainError, digest
-from .format_runtime import EXERCISE_LAYOUT, QUESTION_TYPES
+from .format_runtime import EXERCISE_LAYOUT, JUDGEMENT_CHECKBOX, QUESTION_TYPES
 
 ITEM_SCHEMA = {"items": [{"stem_markdown": "string", "answer": {"final": "string", "reasoning": "string"},
                           "score": "positive number for paper, absent for exercise"}]}
+
 EXERCISE_SCHEMA = {"items": [{"question_type": "|".join(QUESTION_TYPES), "stem_markdown": "unnumbered Chinese Markdown; no headings",
     "source_sections": ["exact source section title covered by this question"],
     "answer": {"final": "answer only", "reasoning": "full internal checking reasoning",
@@ -133,7 +134,10 @@ def render_unit_items(items, unit, answers_only=False, *, projection_version=3):
                 for item in group:
                     lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}", ""])
                     if kind == "判断题":
-                        lines.extend(["- [ ]" if projection_version == 1 else "- [ ] 待判断", ""])
+                        # v1 保留历史空 GFM 任务项；v2 保留"待判断"文案；v3 起按规范 v27 投影右对齐复选框。
+                        lines.extend(["- [ ]" if projection_version == 1 else
+                                      "- [ ] 待判断" if projection_version == 2 else
+                                      JUDGEMENT_CHECKBOX, ""])
                     elif projection_version == 3:
                         gap = 2 if kind == "选择题" else 3 if kind in {"拔高题", "综合题"} else 1
                         lines.extend([""] * (gap - 1))

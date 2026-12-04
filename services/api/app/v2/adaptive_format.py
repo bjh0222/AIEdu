@@ -464,6 +464,12 @@ def render(items, unit, answers_only=False):
         # therefore emits only the title, the items and (per answer_placement) the
         # answers; it must not prepend any method preamble of its own.
         for item in items:
+            if item.get("question_form") == "judgement":
+                # 判断题作答位由 wrapper 投影，右对齐复选框与练习规范 v27 一致。
+                from .format_runtime import JUDGEMENT_CHECKBOX
+                lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}",
+                              JUDGEMENT_CHECKBOX, ""])
+                continue
             gap = ["", "", ""] if item.get("question_form") == "constructed_response" else [""]
             lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}", *gap])
         if unit["output_design"].get("answer_placement") == "item_inline":

@@ -169,9 +169,12 @@ unresolved conflict, identify the exact mutually exclusive USER requirements.
 Task-appropriate method headings are allowed; a template default is not an
 incompatible user requirement.
 
-The wrapper owns exercise headings, continuous numbering and answer projection.
-Its safe GFM checkboxes replace legacy HTML ONLY when judgement questions are
-actually appropriate. Never inject compulsory judgement/choice questions.
+The wrapper owns exercise headings, continuous numbering, answer projection and
+the answer slot: every judgement item gets the spec-mandated right-aligned
+checkbox projected by the wrapper, in both the frozen exercise layout and the
+task-adaptive layout, so never write a checkbox (GFM or HTML) into a stem. The
+slot appears ONLY when judgement questions are actually appropriate; never inject
+compulsory judgement/choice questions.
 
 output_design must match the supplied schema: mode, grouping_basis, rationale,
 exact request_quotes, question_form, explanation_policy, answer_placement,

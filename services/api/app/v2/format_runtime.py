@@ -8,6 +8,10 @@ from .contracts import DomainError, sha
 EXERCISE_LAYOUT = "exercise.chapter.v1"
 READING_LAYOUT = "reading.chapter.v1"
 QUESTION_TYPES = ("判断题", "选择题", "基础概念题", "变式题", "拔高题", "综合题")
+# 判断题作答位：wrapper 投影的固定只读片段，逐字对齐《练习生成规范》v27。
+# 它是系统常量而非模型输出，因此不构成"模型写 HTML"；前端 sanitize 放行 p[align]
+# 与 input[type=checkbox]，渲染结果即右对齐复选框（规范 v26 起就是这么要求的）。
+JUDGEMENT_CHECKBOX = '<p align="right"><input type="checkbox"> </p>'
 _CHAPTER = re.compile(r"^(#{1,6})[ \t]+(第\s*([零〇一二两三四五六七八九十百\d]+)\s*[章篇]\s*[^\n]*)$", re.M)
 
 
@@ -160,7 +164,9 @@ def presentation_contract(unit, bindings):
         "learner_projection_hash": sha(render_unit_items(unit["items"], unit)),
         "rules": {
             "chapter_heading": "System owns the H2 chapter heading; template body headings begin at H3.",
-            "checkbox": "Safe editable GFM replaces legacy active HTML and right alignment; historical empty markers are displayed as checkboxes.",
+            "checkbox": "Judgement answer slots are projected by the wrapper as the fixed right-aligned checkbox "
+                        "(`<p align=\"right\"><input type=\"checkbox\"> </p>`); learner content may be ticked but never "
+                        "carries model-authored HTML, and the slot is display-only, not an answer field.",
             "answer_label": "Historical duplicate answer/analysis prefixes are normalized in the learner display, including source-highlighted spans.",
             "semantic_scope": "Only wrapper-owned presentation is adapted; task scope, question wording, premises, answers and reasoning remain reviewable.",
         }, "original_spec_and_body_unchanged": True, "professional_certification": False}

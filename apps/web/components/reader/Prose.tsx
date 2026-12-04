@@ -154,6 +154,26 @@ function ReadingCheckbox({ initialChecked }: { initialChecked: boolean }) {
   return <input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} aria-label="本页阅读勾选" title="本页阅读勾选" />;
 }
 
+// 《练习生成规范》v27 的判断题作答位是逐字固定的这一行。Markdown 不解析行内 HTML，
+// rehype-sanitize 之前把它换成等价元素，再由 sanitize 放行 p[align] 与 input[checkbox]；
+// 只认这一个字面串，其它原始 HTML 一律保持 raw（不解析、不执行）。
+const ANSWER_SLOT_HTML = '<p align="right"><input type="checkbox"> </p>';
+
+function rehypeAnswerSlot() {
+  return (tree: MdNode) => {
+    const visit = (node: MdNode) => {
+      if (node.type === "raw" && (node.value ?? "").trim() === ANSWER_SLOT_HTML) {
+        Object.assign(node, {
+          type: "element", tagName: "p", properties: { align: "right" },
+          children: [{ type: "element", tagName: "input", properties: { type: "checkbox" }, children: [] }],
+        });
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+
 // ---- remark 插件：==高亮==（只作用于文本节点，围栏/行内代码内的 == 不受影响）----
 function remarkMark() {
   return (tree: MdNode) => {
@@ -420,7 +440,12 @@ export default function Prose({ source, wikiTargets, assets, pins = [], onPinCli
       };
     return {
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
-      p: ({ children, className, ...rest }) => <p {...rest} className={className}>{children}</p>,
+      // 判断题作答位（规范 v27）：align="right" 是过时属性，显式落成右对齐类。
+      p: ({ children, className, node, ...rest }) => {
+        void node;
+        const align = (rest as { align?: string }).align;
+        return <p {...rest} className={align === "right" ? "answer-slot" : className}>{children}</p>;
+      },
       table: ({ children }) => (
         <div className="table-scroll" tabIndex={0} role="region" aria-label="表格（可横向滚动）">
           <table>{children}</table>
@@ -588,7 +613,7 @@ export default function Prose({ source, wikiTargets, assets, pins = [], onPinCli
 
   return (
     <div className="prose" ref={ref} lang="zh-CN">
-      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={[[rehypeSanitize, schema]]} components={components} skipHtml={false}>
+      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={[rehypeAnswerSlot, [rehypeSanitize, schema]]} components={components} skipHtml={false}>
         {rendered}
       </ReactMarkdown>
     </div>

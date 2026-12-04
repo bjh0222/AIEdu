@@ -337,6 +337,9 @@ dialog.dlg::backdrop { background: rgba(10, 16, 22, 0.45); }
 @supports (text-spacing-trim: space-first) { .prose { text-spacing-trim: space-first; } }
 @supports (text-autospace: normal) { .prose { text-autospace: normal; } }
 .prose > * + * { margin-top: 1em; }
+/* 判断题作答位（规范 v27）：题干后单独一行、只放复选框、右对齐。 */
+.prose > p.answer-slot { text-align: right; margin-top: 0.25em; }
+.prose > p.answer-slot > input[type="checkbox"] { margin: 0; vertical-align: middle; }
 .prose > :is(p.question-block, .question-options) + p.question-start { margin-top: calc(1.85em * 3); margin-top: 3lh; }
 .prose > .math-block + p.question-start { margin-top: calc(1.85em * 3); margin-top: 3lh; }
 .prose > :is(p.question-start, p.question-block:not(.question-start)) + p.question-block:not(.question-start) { margin-top: 0; }
