@@ -208,6 +208,7 @@ def main() -> int:
     parser.add_argument("--idempotency-prefix", default="structural-canary-" + uuid4().hex[:10])
     parser.add_argument("--run-id")
     parser.add_argument("--task-id")
+    parser.add_argument("--direct-bc", action="store_true")
     args = parser.parse_args()
 
     origin = "http://127.0.0.1:3001"
@@ -230,7 +231,7 @@ def main() -> int:
                 ),
                 "domain_key": "math_logic",
                 "generation_scope": "focused",
-                "requested_artifacts": ["exercise", "answer"],
+                "requested_artifacts": ["exercise"],
                 "hard_constraints": [
                     "只生成2道题",
                     "题干、最终答案和推理必须同题配对",
@@ -242,15 +243,23 @@ def main() -> int:
                     "network_tool_rounds": 0,
                     "criterion_assessment": False,
                     "quality_loop": False,
+                    "task_adaptive_format": False,
+                    "structured_arrangement": False,
+                    "quality_profile": "correctness_only.v1",
+                },
+                "mode": "configured",
+            }
+            if not args.direct_bc:
+                payload["requested_artifacts"] = ["exercise", "answer"]
+                payload["execution_policy"].update({
                     "task_adaptive_format": True,
                     "quality_layers": {
                         "correctness": True,
                         "completeness": False,
                         "quality_specific": False,
                     },
-                },
-                "mode": "configured",
-            }
+                })
+                payload["execution_policy"].pop("quality_profile", None)
             response = client.post(
                 "/api/v2/task-starts",
                 headers={**headers, "Idempotency-Key": args.idempotency_prefix + ":start"},
@@ -381,6 +390,7 @@ def main() -> int:
         "automatic_retries": 0,
         "snapshot_transport_errors": snapshot_transport_errors,
         "scope": "synthetic_non_private_short_e2e_only",
+        "direct_bc": args.direct_bc,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
