@@ -288,14 +288,17 @@ def bind_observations(output, requests, fields, audit, unit_id, catalog=None):
     # leaves unknown shapes as explicit failures rather than crashing.
     prepared, normalization = prepare_review_output(output, catalog)
     raw = _rows(prepared)
-    if _strict_identity_mode():
+    strict_identity = _strict_identity_mode()
+    if strict_identity:
+        # Strict mode accepts only the exact frozen ID sets. Do not invoke
+        # either legacy recovery path: position- or single-candidate-based
+        # repair would turn an identity defect into an accepted observation.
         _validate_strict_identity(prepared, requests)
         request_id_recovery = None
+        dimension_clause_recovery = None
     else:
         raw, request_id_recovery = recover_single_miskeyed_request_id(raw, requests)
-    raw, dimension_clause_recovery = recover_single_dimension_clause_id(raw, requests)
-    if _strict_identity_mode() and dimension_clause_recovery is not None:
-        prepared = {**prepared, "assessments": raw}
+        raw, dimension_clause_recovery = recover_single_dimension_clause_id(raw, requests)
     if dimension_clause_recovery is not None:
         prepared = {**prepared, "assessments": raw}
         normalization = {**normalization, "dimension_clause_recovery": dimension_clause_recovery} \
