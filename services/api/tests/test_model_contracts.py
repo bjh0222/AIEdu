@@ -1,0 +1,256 @@
+"""Offline contract registry, validation and projection tests."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from app.v2.contract_runtime import (
+    ContractValidationError,
+    append_schema_once,
+    compile_contract,
+    project_user_data,
+    validate_json_schema,
+)
+from app.v2.model_contracts import (
+    EXPECTED_INVOKE_SITE_COUNT,
+    INVOKE_SITE_CONTRACTS,
+    REGISTRY,
+    build_contract,
+    canonical_json,
+    normalize_json_schema,
+    registry_inventory,
+    schema_hash,
+)
+
+
+def test_registry_stable_hash_and_priority_contracts_are_materialized():
+    inventory = registry_inventory()
+    by_id = {row["contract_id"]: row for row in inventory}
+    for contract_id in (
+        "a1.blueprint_planning.v1",
+        "b.generating.v1",
+        "c.item_correctness.v1",
+        "c.criterion_assessing.v1",
+        "c.difficulty_reviewing.v1",
+    ):
+        assert contract_id in by_id
+        assert by_id[contract_id]["schema_hash"].startswith("sha256:")
+    first, _ = build_contract("c.item_correctness.v1", provider_mode="json_object")
+    second, _ = build_contract("c.item_correctness.v1", provider_mode="json_object")
+    assert first == second
+    assert first.schema_hash == second.schema_hash
+
+
+def test_validate_json_schema_required_enum_const_ranges_and_extra_fields():
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["item_id", "result", "score", "mode", "quote"],
+        "properties": {
+            "item_id": {"type": "string", "minLength": 1, "maxLength": 8},
+            "result": {"enum": ["correct", "incorrect"]},
+            "score": {"type": "number", "minimum": 0, "maximum": 1},
+            "mode": {"const": "strict"},
+            "quote": {"type": "string", "pattern": "^[a-z]+$"},
+        },
+    }
+    validate_json_schema(
+        {"item_id": "a1", "result": "correct", "score": 1, "mode": "strict", "quote": "abc"},
+        schema,
+    )
+    cases = [
+        {"result": "correct", "score": 1, "mode": "strict", "quote": "abc"},
+        {"item_id": "a1", "result": "unknown", "score": 1, "mode": "strict", "quote": "abc"},
+        {"item_id": "a1", "result": "correct", "score": 2, "mode": "strict", "quote": "abc"},
+        {"item_id": "a1", "result": "correct", "score": 1, "mode": "other", "quote": "abc"},
+        {"item_id": "a1", "result": "correct", "score": 1, "mode": "strict", "quote": "ABC"},
+        {"item_id": "a1", "result": "correct", "score": 1, "mode": "strict", "quote": "abc", "extra": True},
+    ]
+    for value in cases:
+        with pytest.raises(ContractValidationError):
+            validate_json_schema(value, schema)
+
+
+def test_legacy_example_schema_is_materialized_not_sent_as_placeholder_map():
+    legacy = {"items": [{"item_id": "string", "result": "correct|incorrect", "optional?": "string"}]}
+    schema = normalize_json_schema(legacy)
+    assert schema["type"] == "object"
+    assert schema["properties"]["items"]["type"] == "array"
+    assert schema["properties"]["items"]["items"]["properties"]["result"] == {
+        "enum": ["correct", "incorrect"]
+    }
+    assert "optional" not in schema["properties"]["items"]["items"].get("required", [])
+    assert canonical_json(normalize_json_schema(legacy)) == canonical_json(schema)
+    assert schema_hash(schema).startswith("sha256:")
+
+
+def test_a1_and_correctness_contracts_schema_validate_outputs():
+    a1 = compile_contract("a1.blueprint_planning.v1", provider_mode="json_object")
+    assert "$defs" in a1.output_schema
+    with pytest.raises(ContractValidationError, match="provider output"):
+        a1.validate_output({"blueprint": {}})
+
+    correctness = compile_contract("c.item_correctness.v1", provider_mode="json_object")
+    correctness.validate_output({"items": []})
+    correctness.validate_output({
+        "items": [{
+            "item_id": "item-1",
+            "result": "incorrect",
+            "field": "answer.final",
+            "quote": "2",
+            "claim": "the answer is 3",
+            "required_change": "correct it to 3",
+        }]
+    })
+    with pytest.raises(ContractValidationError) as error:
+        correctness.validate_output({
+            "items": [{
+                "item_id": "item-1",
+                "result": "maybe",
+                "field": "",
+                "quote": "",
+                "claim": "",
+                "required_change": "",
+            }]
+        })
+    assert error.value.code == "OUTPUT_SCHEMA_MISMATCH"
+
+
+def test_projection_removes_user_schema_keys_and_system_contains_schema_once():
+    contract = compile_contract("c.item_correctness.v1", provider_mode="json_object")
+    raw = {
+        "items": [],
+        "output_schema": {"must": "not reach model"},
+        "nested": {"response_json_schema": {"x": 1}, "value": "kept"},
+        "schema_note": "removed",
+    }
+    projected = project_user_data(raw)
+    assert projected == {"items": [], "nested": {"value": "kept"}}
+    system = append_schema_once("Return JSON only.", contract.output_schema)
+    system = append_schema_once(system, contract.output_schema)
+    assert system.count(canonical_json(contract.output_schema).decode("utf-8")) == 1
+    manifest = contract.projection_manifest(system, projected)
+    assert manifest["system_schema_occurrences"] == 1
+    assert manifest["user_schema_keys"] == []
+    assert manifest["contract_id"] == "c.item_correctness.v1"
+
+
+def test_dynamic_criterion_and_difficulty_schemas_bind_supplied_ids():
+    criterion = compile_contract(
+        "c.criterion_assessing.v1",
+        provider_mode="json_object",
+        data={
+            "requests": [{
+                "request_id": "request-1",
+                "item_id": "item-1",
+                "check_id": "Q1.example",
+                "criterion": {"clauses": {"clause-1": "the evidence must support the conclusion"}},
+            }],
+            "fields": {"unit:body": "body"},
+        },
+    )
+    rendered = canonical_json(criterion.output_schema).decode("utf-8")
+    assert "request-1" in rendered
+    assert "clause-1" in rendered
+
+    difficulty = compile_contract(
+        "c.difficulty_reviewing.v1",
+        provider_mode="json_object",
+        data={"items": [{"item_id": "item-1", "fields": {"stem_markdown": "stem"}}]},
+    )
+    assert "item-1" in canonical_json(difficulty.output_schema).decode("utf-8")
+
+
+def test_b_and_criterion_contracts_admit_only_the_bounded_tool_envelope():
+    generated = compile_contract(
+        "b.generating.v1",
+        provider_mode="json_object",
+        legacy_schema={"body": "string"},
+    )
+    generated.validate_output({"body": "candidate"})
+    generated.validate_output({"tool_requests": [{
+        "name": "search_sources", "query": "fractions", "index": "openalex",
+        "reason": "need a public source",
+    }]})
+    with pytest.raises(ContractValidationError):
+        generated.validate_output({"tool_requests": [{"kind": "search", "query": "fractions"}]})
+
+    criterion = compile_contract(
+        "c.criterion_assessing.v1",
+        provider_mode="json_object",
+        data={
+            "requests": [{
+                "request_id": "request-1",
+                "item_id": "item-1",
+                "check_id": "Q1.example",
+                "criterion": {"clauses": {"clause-1": "must be supported"}},
+            }],
+            "fields": {"unit:body": "body"},
+        },
+    )
+    criterion.validate_output({"tool_requests": [{
+        "name": "read_source", "url": "https://example.test/source",
+        "reason": "need to inspect a public source",
+    }]})
+
+
+def test_input_validation_is_typed_and_path_bearing():
+    contract = compile_contract("c.item_correctness.v1", provider_mode="json_object")
+    with pytest.raises(ContractValidationError) as error:
+        contract.validate_input({})
+    assert error.value.code == "CONTRACT_INPUT_INVALID"
+    assert error.value.path == "$.items"
+
+
+def test_static_inventory_has_all_42_sites_and_no_unknowns():
+    assert EXPECTED_INVOKE_SITE_COUNT == 42
+    assert len(INVOKE_SITE_CONTRACTS) == 42
+    assert set(INVOKE_SITE_CONTRACTS.values()) <= set(REGISTRY)
+    script = Path(__file__).resolve().parents[3] / "scripts" / "check_model_contracts.py"
+    spec = importlib.util.spec_from_file_location("check_model_contracts_test", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    document = module.inventory()
+    summary = document["summary"]
+    assert summary["expected"] == 42
+    assert summary["discovered"] == 42
+    assert summary["structured"] + summary["free_text"] + summary["unknown"] == 42
+    assert summary["unknown"] == 0
+    assert summary["stale_mappings"] == []
+    assert summary["conflicting_mappings"] == []
+    assert summary["missing_contracts"] == []
+    assert summary["classification_bases"]["insufficient_static_evidence"] == 0
+    assert summary["classification_bases"]["missing_contract_for_explicit_schema"] == 0
+    assert summary["classification_bases"]["missing_contract_for_reviewed_json_consumer"] == 0
+    assert summary["classification_bases"]["unregistered_contract"] == 0
+    assert summary["classification_bases"]["conflicting_mappings"] == 0
+    for row in document["sites"]:
+        assert row["classification"] in {"structured", "free_text"}
+        assert row["classification_basis"] in {
+            "explicit_output_schema", "reviewed_json_consumer", "reviewed_text_consumer",
+        }
+        if row["classification"] == "structured":
+            assert row["contract_id"] in REGISTRY
+
+
+def test_static_check_fails_nonzero_for_an_unknown_site(monkeypatch, capsys):
+    script = Path(__file__).resolve().parents[3] / "scripts" / "check_model_contracts.py"
+    spec = importlib.util.spec_from_file_location("check_model_contracts_gate_test", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    document = module.inventory()
+    document["summary"]["unknown"] = 1
+    document["summary"]["unknown_sites"] = ["fixture::invoke#1"]
+    failures = module.validation_failures(document)
+    assert failures
+    assert any("unknown" in failure for failure in failures)
+
+    monkeypatch.setattr(module, "inventory", lambda: document)
+    monkeypatch.setattr("sys.argv", ["check_model_contracts.py", "--check"])
+    assert module.main() == 1
+    captured = capsys.readouterr()
+    assert "unknown call site" in captured.err

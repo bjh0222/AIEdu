@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import httpx
 
@@ -22,6 +24,103 @@ class LLMError(Exception):
     def __init__(self, message: str, *, outcome_unknown: bool = False):
         super().__init__(message)
         self.outcome_unknown = outcome_unknown
+
+
+ProviderMode = Literal["strict_json_schema", "json_object", "text"]
+_TRUE = {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class ProviderCapabilities:
+    supports_json_schema: bool
+    supports_strict_schema: bool
+    supports_json_object: bool
+    supports_id_keyed_map: bool
+    source: str
+
+
+class ProviderCapabilityError(LLMError):
+    def __init__(self, code: str, message: str, **details: Any):
+        super().__init__(message)
+        self.code = code
+        self.details = details
+
+
+def _bool_attr(profile: Any, name: str) -> bool | None:
+    value = getattr(profile, name, None)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE
+    return None
+
+
+def provider_capabilities(profile: Any) -> ProviderCapabilities:
+    """Read explicit profile capability declarations without inferring a model.
+
+    ``llm_json_mode`` remains the legacy json_object declaration. Strict schema
+    support is never inferred from a model name or endpoint. An operator may
+    assert it explicitly with AIEDU_STRUCTURED_STRICT_SCHEMA_CAPABLE=1 while the
+    private profile schema does not yet persist the capability fields.
+    """
+    json_object = _bool_attr(profile, "llm_supports_json_object")
+    if json_object is None:
+        json_object = bool(getattr(profile, "llm_json_mode", False))
+    strict = _bool_attr(profile, "llm_supports_strict_schema")
+    schema = _bool_attr(profile, "llm_supports_json_schema")
+    env_strict = os.getenv("AIEDU_STRUCTURED_STRICT_SCHEMA_CAPABLE", "0").strip().lower() in _TRUE
+    strict = env_strict if strict is None else strict
+    schema = env_strict if schema is None else schema
+    id_map = _bool_attr(profile, "llm_supports_id_keyed_map")
+    return ProviderCapabilities(
+        supports_json_schema=bool(schema),
+        supports_strict_schema=bool(strict),
+        supports_json_object=bool(json_object),
+        supports_id_keyed_map=bool(id_map),
+        source="profile_or_explicit_environment",
+    )
+
+
+def require_provider_mode(mode: ProviderMode, profile: Any) -> ProviderCapabilities:
+    capabilities = provider_capabilities(profile)
+    if mode == "strict_json_schema" and not (capabilities.supports_json_schema and capabilities.supports_strict_schema):
+        raise ProviderCapabilityError(
+            "CONTRACT_PROVIDER_CAPABILITY_UNSUPPORTED",
+            "selected profile does not declare strict JSON Schema support",
+            requested_mode=mode,
+            capabilities=capabilities.__dict__,
+        )
+    if mode == "json_object" and not capabilities.supports_json_object:
+        raise ProviderCapabilityError(
+            "CONTRACT_PROVIDER_CAPABILITY_UNSUPPORTED",
+            "selected profile does not declare JSON object support",
+            requested_mode=mode,
+            capabilities=capabilities.__dict__,
+        )
+    return capabilities
+
+
+def response_format_for_mode(
+    mode: ProviderMode,
+    *,
+    contract_id: str,
+    schema: dict,
+    profile: Any,
+) -> dict | None:
+    require_provider_mode(mode, profile)
+    if mode == "text":
+        return None
+    if mode == "json_object":
+        return {"type": "json_object"}
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", contract_id).strip("_")[:64] or "aiedu_contract"
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": schema,
+        },
+    }
 
 
 def _escape_control_chars_in_strings(text: str) -> str:
@@ -421,7 +520,7 @@ class OpenAICompatibleProvider:
             raise LLMError("模型列表格式不兼容，请手填模型 ID") from exc
 
     def _post(
-        self, messages: list[dict], json_mode: bool
+        self, messages: list[dict], json_mode: bool, response_format: dict | None = None
     ) -> tuple[str, int, dict[str, Any] | None, str]:
         url = f"{self.base_url}/chat/completions"
         payload = {
@@ -436,7 +535,9 @@ class OpenAICompatibleProvider:
             payload["temperature"] = self.temperature
         if self.max_tokens:
             payload["max_tokens"] = self.max_tokens
-        if json_mode and self.json_mode:
+        if response_format is not None:
+            payload["response_format"] = response_format
+        elif json_mode and self.json_mode:
             payload["response_format"] = {"type": "json_object"}
         started = time.monotonic()
         try:
@@ -473,9 +574,10 @@ class OpenAICompatibleProvider:
         usage = parse_usage(data) if isinstance(data, dict) else None
         return content, latency_ms, usage, finish_reason
 
-    def complete_json(self, system: str, user: str) -> tuple[dict, int, dict[str, Any] | None]:
+    def complete_json(self, system: str, user: str, *, response_format: dict | None = None) -> tuple[dict, int, dict[str, Any] | None]:
         content, latency, usage, _finish_reason = self._post(
-            [{"role": "system", "content": system}, {"role": "user", "content": user}], json_mode=True
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            json_mode=True, response_format=response_format,
         )
         if len(self.api_key) >= 6:
             content = content.replace(self.api_key, "[REDACTED]")
