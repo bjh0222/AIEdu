@@ -13,6 +13,7 @@ from threading import Event, Lock
 from .contracts import DomainError, digest, sha
 from .check_criteria import criterion
 from .skills import entry as skill_entry, review_skill
+from .projections import c_projection, context_projection_enabled
 
 VERSION = "criterion-clause-review.v5"
 C_REVIEW_SKILL = review_skill()
@@ -256,6 +257,16 @@ def evaluate_criteria(run_id, worker, epoch, state, units, version_id, provider_
         requests, semantic = requests_for_unit(state, unit)
         if not requests:
             return [], [], 0
+        projection_manifest = None
+        if context_projection_enabled():
+            projected, projection_manifest = c_projection({"version_id": version_id}, unit, requests)
+            unit = projected["unit"]
+            requests = projected["criteria"]
+            fields = {"unit:body": unit.get("body", "")}
+            for item in unit.get("items", []):
+                for key, value in {"stem_markdown": item["stem_markdown"], **{
+                        "answer." + k: item["answer"][k] for k in ("final", "reasoning")}}.items():
+                    fields["item:" + item["item_id"] + ":" + key] = value
         from .review_contract import build_evidence_catalog
         if not semantic:
             # Requests may still carry frozen A rows; blind_bundle only needs a
@@ -331,6 +342,8 @@ def evaluate_criteria(run_id, worker, epoch, state, units, version_id, provider_
             # New quote IDs/schema are introduced ONLY in a separately billed,
             # bounded correction, never retroactively attached to old output.
             correction_audits = []
+            if projection_manifest is not None:
+                audit = audit | {"context_projection": projection_manifest}
 
             def invoke_correction(*, data, system: str, output_schema):
                 raise_if_stopped()

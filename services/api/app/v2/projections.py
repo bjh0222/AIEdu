@@ -501,6 +501,13 @@ def validate_projection_allowlist(payload: Mapping, stage: str) -> bool:
     unknown = sorted(set(payload) - allowed)
     if unknown:
         raise DomainError("PROJECTION_UNKNOWN_FIELD", 422, stage=stage, paths=unknown)
+    if str(stage).upper() == "C":
+        unit = payload.get("unit")
+        if isinstance(unit, Mapping):
+            unknown_unit = sorted(set(unit) - set(C_UNIT_FIELDS))
+            if unknown_unit:
+                raise DomainError("PROJECTION_UNKNOWN_FIELD", 422, stage="C",
+                                  paths=[f"unit.{key}" for key in unknown_unit])
     if str(stage).upper() == "B":
         forbidden = _find_forbidden(payload)
         if forbidden:
@@ -715,6 +722,10 @@ C_VERSION_FIELDS = (
     "quality_policy", "quality_layers", "created_at",
 )
 
+C_UNIT_FIELDS = B_UNIT_FIELDS + (
+    "body", "items", "content_hash", "material_chunk_ids",
+)
+
 
 def c_projection(version: Mapping, unit: Mapping, criteria: Any) -> tuple[dict, ProjectionManifest]:
     """Build a C review payload from version, unit and frozen criteria only."""
@@ -728,7 +739,7 @@ def c_projection(version: Mapping, unit: Mapping, criteria: Any) -> tuple[dict, 
         stage="C", entries=entries, excluded=excluded,
     )
     projected_unit = _select_mapping(
-        unit, B_UNIT_FIELDS, path_prefix="unit", source_artifact="frozen_unit",
+        unit, C_UNIT_FIELDS, path_prefix="unit", source_artifact="frozen_unit",
         stage="C", entries=entries, excluded=excluded,
     )
     projected_criteria = _scrub(criteria, "criteria", excluded)

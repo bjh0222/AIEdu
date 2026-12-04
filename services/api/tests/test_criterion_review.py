@@ -73,6 +73,7 @@ def test_malformed_model_arrays_are_unknown_not_parser_crashes():
 
 @pytest.mark.parametrize("negative", [False, True])
 def test_actual_request_executes_all_clauses_and_excludes_generator_context(monkeypatch, negative):
+    monkeypatch.setenv("AIEDU_CONTEXT_PROJECTION_V1", "1")
     from app.v2.criterion_review import evaluate_criteria
     item = {"item_id": "i", "ordinal": 1, "stem_markdown": "唯一题面", "answer": {"final": "唯一答案", "reasoning": "唯一推导"},
             "difficulty_basis": {"secret": "generator_marker"}}
@@ -111,6 +112,7 @@ def test_actual_request_executes_all_clauses_and_excludes_generator_context(monk
     report = evaluate_criteria("r", "w", 0, {"context": {}, "check_plan": {"check_items": [check]}}, [unit], "v")
     assert len(calls) == 2 and report["coverage"]["decided"] == report["coverage"]["expected"] == 2
     assert report["result"] == ("violated" if negative else "satisfied")
+    assert report["audits"][0]["context_projection"]["projection"] == "c_projection"
 
 
 @pytest.mark.parametrize("with_ordinary_check", [False, True])

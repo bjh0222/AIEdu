@@ -75,6 +75,9 @@ def _unit():
         "required_sections": [],
         "summary_heading": None,
         "material_chunk_ids": [CHUNK_SENTINEL],
+        "body": "C unit body",
+        "items": [{"item_id": "i1", "stem_markdown": "C item", "answer": {"final": "2", "reasoning": "1+1=2"}}],
+        "content_hash": "unit-content-hash",
         "material_mapping": [SOURCE_SENTINEL],
     }
 
@@ -385,4 +388,7 @@ def test_c_projection_does_not_carry_a_only_values():
     assert MATERIAL_SENTINEL not in text
     assert payload["version"]["version_id"] == "v1"
     assert payload["unit"]["unit_id"] == "u1"
+    assert payload["unit"]["body"] == "C unit body"
+    assert payload["unit"]["items"][0]["item_id"] == "i1"
+    assert payload["unit"]["content_hash"] == "unit-content-hash"
     assert payload["criteria"]["item_correctness"] == "required"
