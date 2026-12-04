@@ -41,6 +41,19 @@ def test_material_analysis_requires_every_source_and_existing_units():
     broken["decisions"][0]["applied_to_units"] = ["Missing unit"]
     with pytest.raises(DomainError, match="MATERIAL_ANALYSIS_UNIT_UNBOUND"):
         validate_material_analysis(broken, ["source-a"], ["Unit 1"])
+    salvageable = deepcopy(analysis)
+    salvageable["method_version"] = "legacy-material-analysis"
+    salvageable.pop("cross_material_findings")
+    salvageable.pop("unresolved")
+    salvageable["decisions"][0].pop("utilized_value")
+    salvageable["decisions"][0].pop("applied_to_units")
+    salvageable["decisions"][0].pop("limitations")
+    salvageable["decisions"][0]["applicability"] = "insufficient"
+    salvageable["decisions"][0]["unexpected_provider_note"] = "drop only this extra key"
+    normalized = validate_material_analysis(salvageable, ["source-a"], ["Unit 1"])
+    assert normalized["method_version"] == "A-material-analysis.v1"
+    assert normalized["decisions"][0]["utilized_value"] == []
+    assert normalized["decisions"][0]["applied_to_units"] == []
 
 
 def test_self_contained_plan_requires_executable_contract_and_forbids_source_ids():

@@ -1,6 +1,8 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
+import pytest
+
 from app.v2.contracts import DomainError, sha
 from app.v2.quality import compile_plan, normalize_quality_layers
 from app.v2.quality_suite import CORRECTNESS_ONLY_V1, normalize_quality_profile
@@ -147,7 +149,37 @@ def test_concrete_item_error_is_bound_for_directive_repair(monkeypatch):
     assert normalized[0] == directive
 
 
-def test_missing_or_duplicate_item_result_cannot_sign_final(monkeypatch):
+def test_missing_item_result_is_repaired_once_without_signing_final(monkeypatch):
+    module = patch_contract(monkeypatch)
+    items = [{
+        "item_id": "i1",
+        "stem_markdown": "3+3=?",
+        "answer": {"final": "6", "reasoning": "3+3=6"},
+    }]
+    state, units = fixture_state(items)
+    calls = []
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {"items": []}, {"call_id": "c1", "request_hash": "h1"}
+        assert kwargs["stage"] == "item_correctness_contract_correcting"
+        assert kwargs["data"]["validation_error"]["code"] == "ITEM_CORRECTNESS_CONTRACT_INVALID"
+        return {"items": [{
+            "item_id": "i1", "result": "undecidable", "field": "", "quote": "",
+            "claim": "", "required_change": "",
+        }]}, {"call_id": "c2", "request_hash": "h2"}
+    monkeypatch.setattr(module, "invoke", invoke)
+    report = module.evaluate("r", "w", 0, state, units, "v1")
+    assert len(calls) == 2
+    assert report["tqi_verdict"] == "blocked"
+    assert report["quality_status"] == "needs_review"
+    assert report["checks"][0]["result"] == "undecidable"
+    trace = report["item_correctness"]["traces"][0]
+    assert trace["call_id"] == "c2"
+    assert trace["contract_correction"]["initial_call_id"] == "c1"
+
+
+def test_repeated_invalid_item_result_fails_closed_after_one_correction(monkeypatch):
     module = patch_contract(monkeypatch)
     items = [{
         "item_id": "i1",
@@ -157,11 +189,9 @@ def test_missing_or_duplicate_item_result_cannot_sign_final(monkeypatch):
     state, units = fixture_state(items)
     monkeypatch.setattr(module, "invoke", lambda *args, **kwargs: ({
         "items": []
-    }, {"call_id": "c1", "request_hash": "h1"}))
-    report = module.evaluate("r", "w", 0, state, units, "v1")
-    assert report["tqi_verdict"] == "blocked"
-    assert report["quality_status"] == "needs_review"
-    assert report["checks"][0]["result"] == "undecidable"
+    }, {"call_id": kwargs.get("stage"), "request_hash": "h"}))
+    with pytest.raises(DomainError, match="ITEM_CORRECTNESS_CORRECTION_INVALID"):
+        module.evaluate("r", "w", 0, state, units, "v1")
 
 
 def test_structured_answer_error_binds_when_answer_is_not_rendered_in_unit_body(monkeypatch):
