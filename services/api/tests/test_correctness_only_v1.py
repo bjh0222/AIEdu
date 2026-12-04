@@ -284,3 +284,163 @@ def test_profile_without_approved_prompt_fails_closed(monkeypatch):
         assert exc.code == "QUALITY_PROFILE_PROMPT_NOT_APPROVED"
     else:
         raise AssertionError("missing prompt must not produce a quality result")
+
+
+def _strict_items():
+    return [
+        {
+            "item_id": "a",
+            "stem_markdown": "1+1=?",
+            "answer": {"final": "2", "reasoning": "1+1=2"},
+        },
+        {
+            "item_id": "b",
+            "stem_markdown": "2+2=?",
+            "answer": {"final": "5", "reasoning": "2+2=5"},
+        },
+    ]
+
+
+def _result(result, field="", quote="", claim="", required_change=""):
+    return {
+        "result": result,
+        "field": field,
+        "quote": quote,
+        "claim": claim,
+        "required_change": required_change,
+    }
+
+
+def test_strict_rejects_reordered_rows_without_ids_and_never_restores_positionally(monkeypatch):
+    module = patch_contract(monkeypatch)
+    state, units = fixture_state(_strict_items())
+    monkeypatch.setenv(module.STRICT_IDENTITY_ENV, "1")
+    monkeypatch.setattr(
+        module,
+        "_restore_missing_item_ids",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("strict identity must never restore IDs by position")
+        ),
+    )
+    calls = []
+
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        return {
+            "items": [
+                _result(
+                    "incorrect",
+                    "answer.final",
+                    "5",
+                    "wrong final answer",
+                    "replace with 4",
+                ),
+                _result("correct"),
+            ]
+        }, {"call_id": "c1", "request_hash": "h1"}
+
+    monkeypatch.setattr(module, "invoke", invoke)
+    with pytest.raises(DomainError) as exc:
+        module.evaluate("r", "w", 0, state, units, "v1")
+    assert exc.value.code == "OUTPUT_IDENTITY_MISSING"
+    assert len(calls) == 1
+
+
+def test_strict_id_keyed_results_bind_by_id_and_use_expanded_schema(monkeypatch):
+    module = patch_contract(monkeypatch)
+    state, units = fixture_state(_strict_items())
+    monkeypatch.setenv(module.STRICT_IDENTITY_ENV, "1")
+    calls = []
+
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        return {
+            "results": {
+                "b": _result(
+                    "incorrect",
+                    "answer.final",
+                    "5",
+                    "wrong final answer",
+                    "replace with 4",
+                ),
+                "a": _result("correct"),
+            }
+        }, {"call_id": "strict-call", "request_hash": "strict-request"}
+
+    monkeypatch.setattr(module, "invoke", invoke)
+    report = module.evaluate("r", "w", 0, state, units, "v1")
+
+    assert len(calls) == 1
+    schema = calls[0]["output_schema"]
+    results = schema["properties"]["results"]
+    assert results["required"] == ["a", "b"]
+    assert results["minProperties"] == results["maxProperties"] == 2
+    assert set(results["properties"]) == {"a", "b"}
+    assert "STRICT IDENTITY CONTRACT" in calls[0]["system"]
+
+    unit_rows = report["item_correctness"]["unit_results"][0]["items"]
+    assert [entry["item_id"] for entry in unit_rows] == ["a", "b"]
+    assert [entry["result"] for entry in unit_rows] == ["correct", "incorrect"]
+    assert report["findings"][0]["acceptance_assertion"]["item_id"] == "b"
+    assert report["item_correctness"]["identity_mode"] == "strict_id_keyed"
+    trace = report["item_correctness"]["traces"][0]
+    assert trace["identity_mode"] == "strict_id_keyed"
+    assert "contract_correction" not in trace
+
+
+def test_strict_duplicate_id_is_typed_and_fails_without_correction(monkeypatch):
+    module = patch_contract(monkeypatch)
+    state, units = fixture_state(_strict_items())
+    monkeypatch.setenv(module.STRICT_IDENTITY_ENV, "1")
+    calls = []
+
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        return {
+            "items": [
+                {"item_id": "a", **_result("correct")},
+                {"item_id": "a", **_result("correct")},
+                {"item_id": "b", **_result("correct")},
+            ]
+        }, {"call_id": "c1", "request_hash": "h1"}
+
+    monkeypatch.setattr(module, "invoke", invoke)
+    with pytest.raises(DomainError) as exc:
+        module.evaluate("r", "w", 0, state, units, "v1")
+    assert exc.value.code == "OUTPUT_IDENTITY_DUPLICATE"
+    assert len(calls) == 1
+
+
+def test_flag_off_keeps_legacy_correction_and_receipt_semantics(monkeypatch):
+    module = patch_contract(monkeypatch)
+    state, units = fixture_state([_strict_items()[1]])
+    monkeypatch.delenv(module.STRICT_IDENTITY_ENV, raising=False)
+    calls = []
+
+    def invoke(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {"items": [{
+                "item_id": "b",
+                "result": "incorrect",
+                "field": "answer.final",
+                "quote": "not present",
+                "claim": "wrong final answer",
+                "required_change": "replace with 4",
+            }]}, {"call_id": "c1", "request_hash": "h1"}
+        return {"items": [{
+            "result": "incorrect",
+            "field": "answer.final",
+            "quote": "5",
+            "claim": "wrong final answer",
+            "required_change": "replace with 4",
+        }]}, {"call_id": "c2", "request_hash": "h2"}
+
+    monkeypatch.setattr(module, "invoke", invoke)
+    report = module.evaluate("r", "w", 0, state, units, "v1")
+    assert len(calls) == 2
+    trace = report["item_correctness"]["traces"][0]
+    assert trace["call_id"] == "c2"
+    assert trace["contract_correction"]["initial_call_id"] == "c1"
+    assert trace["contract_correction"]["item_id_positional_restoration"]["item_ids"] == ["b"]
+    assert "identity_mode" not in report["item_correctness"]
