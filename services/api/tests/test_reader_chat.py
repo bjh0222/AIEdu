@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from app.db import SessionLocal
+from app.llm.provider import LLMError
 from app.models import ChatMessage, ModelCallLog
 from app.v2.contracts import sha
 from test_v2_optimization import heading_task
@@ -413,6 +414,69 @@ def test_reader_chat_idempotent_replay_and_receipt_do_not_call_model_twice(clien
     assert captured["calls"] == 1
     with SessionLocal() as db:
         assert db.query(ChatMessage).count() == 2
+
+
+def test_reader_chat_retries_one_known_provider_failure_without_new_request_key(client, monkeypatch):
+    snap, version, unit = generated_fixture(client)
+    save_profile(client, "generation", "generation-model")
+    activate(client, "generation")
+    calls = {"count": 0}
+
+    def flaky_complete(self, system: str, user: str):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise LLMError("模型返回空内容（finish_reason=stop）", retryable=True)
+        return {"answer": "第二次调用成功"}, 5, {
+            "prompt_tokens": 18, "completion_tokens": 7, "total_tokens": 25, "usage_source": "provider",
+        }
+
+    monkeypatch.setattr("app.llm.provider.OpenAICompatibleProvider.complete_json", flaky_complete)
+    response = v2_chat(client, strict_payload(version, unit), key="known-retry-chat")
+    assert response.status_code == 200, response.text
+    assert response.json()["assistant"]["content"] == "第二次调用成功"
+    assert calls["count"] == 2
+
+
+def test_reader_chat_known_failure_returns_definite_error_not_unknown_receipt(client, monkeypatch):
+    _, version, unit = generated_fixture(client)
+    save_profile(client, "generation", "generation-model")
+    activate(client, "generation")
+    calls = {"count": 0}
+
+    def empty_complete(self, system: str, user: str):
+        calls["count"] += 1
+        raise LLMError("模型返回空内容（finish_reason=stop）", retryable=True)
+
+    monkeypatch.setattr("app.llm.provider.OpenAICompatibleProvider.complete_json", empty_complete)
+    response = v2_chat(client, strict_payload(version, unit), key="known-failure-chat")
+    assert response.status_code == 502, response.text
+    body = response.json()
+    assert body["code"] == "llm_error"
+    assert body["details"]["executed"] is False
+    assert body["details"]["outcome_unknown"] is False
+    assert body["details"]["retryable"] is True
+    assert calls["count"] == 2
+
+
+def test_reader_chat_transport_unknown_is_not_retried(client, monkeypatch):
+    _, version, unit = generated_fixture(client)
+    save_profile(client, "generation", "generation-model")
+    activate(client, "generation")
+    calls = {"count": 0}
+
+    def timeout_complete(self, system: str, user: str):
+        calls["count"] += 1
+        raise LLMError("模型请求超时（>1800s）", outcome_unknown=True)
+
+    monkeypatch.setattr("app.llm.provider.OpenAICompatibleProvider.complete_json", timeout_complete)
+    response = v2_chat(client, strict_payload(version, unit), key="unknown-failure-chat")
+    assert response.status_code == 502, response.text
+    body = response.json()
+    assert body["code"] == "llm_error"
+    assert body["details"]["executed"] is None
+    assert body["details"]["outcome_unknown"] is True
+    assert body["details"]["retryable"] is False
+    assert calls["count"] == 1
 
 
 def test_reader_chat_uses_approved_dedicated_system_prompt(client, monkeypatch):

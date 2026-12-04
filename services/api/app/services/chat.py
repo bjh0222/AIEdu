@@ -317,10 +317,20 @@ def _chat_once(db: Session, payload, ai: AIService, key: str | None, request_has
     ai.section_id = payload.section_id or (payload.context_units[0].unit_id if payload.context_units else None)
     ai.task_id = payload.task_id
     _bind_chat_role(ai)
-    try:
-        data = ai.chat(chat_goal, payload.question, context)
-    except AIServiceError as exc:
-        raise HTTPException(status_code=502, detail={"code": "llm_error", "message": str(exc)}) from exc
+    data = None
+    for attempt in (1, 2):
+        try:
+            data = ai.chat(chat_goal, payload.question, context, attempt=attempt)
+            break
+        except AIServiceError as exc:
+            # A known, retryable failure has a definite provider response. One
+            # bounded retry improves ordinary rate-limit/transient 5xx/format
+            # failures without retrying ambiguous transport outcomes.
+            if attempt == 1 and exc.retryable and not exc.outcome_unknown:
+                continue
+            raise
+    if data is None:
+        raise RuntimeError("reader chat produced no result")
 
     message_section_id = payload.section_id or (
         payload.context_units[0].unit_id if payload.context_units else None

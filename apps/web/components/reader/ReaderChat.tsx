@@ -184,6 +184,12 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
     });
   }
 
+  function removeMessage(sessionId: string, messageId: string) {
+    setSessions((items) => items.map((session) => session.id === sessionId
+      ? { ...session, messages: session.messages.filter((message) => message.id !== messageId) }
+      : session));
+  }
+
   function clearQuote() {
     setQuote("");
     if (scope === "current_quote") setScope(fallbackScope);
@@ -248,10 +254,11 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
 
     const sessionId = active.id;
     const requestKey = newKey();
+    const userMessageId = crypto.randomUUID();
     followLatestRef.current = true;
     // 手机发送后收起软键盘，给回答留出可视高度；桌面端保留输入焦点，便于连续追问。
     if (sessionsCollapsed) textareaRef.current?.blur();
-    addMessage(sessionId, { id: crypto.randomUUID(), role: "user", content: prompt, quote: sentQuote || undefined, scope: sentScope });
+    addMessage(sessionId, { id: userMessageId, role: "user", content: prompt, quote: sentQuote || undefined, scope: sentScope });
     setQuestion("");
     setQuote("");
     // 节/章是用户的明确选择，发送后继续保留；只有“仅引用”需要回到可独立提问的背景范围。
@@ -278,6 +285,13 @@ export default function ReaderChat({ taskId, read, currentUnitId, currentSection
         setCanDismissPending(false);
         setError(explain(err));
       } else {
+        // A known failure produced no answer and no receipt. Remove the
+        // optimistic bubble and restore the exact question/selection so the
+        // retry is one clean request rather than a duplicate.
+        removeMessage(sessionId, userMessageId);
+        setQuestion(prompt);
+        setQuote(sentQuote);
+        setScope(sentScope);
         setError(err instanceof Error ? err.message : "聊天请求失败。");
       }
     } finally {

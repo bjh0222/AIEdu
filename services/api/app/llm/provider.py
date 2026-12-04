@@ -21,9 +21,20 @@ class LLMError(Exception):
     and explicit HTTP rejections are known failures.
     """
 
-    def __init__(self, message: str, *, outcome_unknown: bool = False):
+    def __init__(self, message: str, *, outcome_unknown: bool = False, retryable: bool = False,
+                 usage: dict[str, Any] | None = None, latency_ms: int = 0,
+                 finish_reason: str = "", http_status: int | None = None):
         super().__init__(message)
         self.outcome_unknown = outcome_unknown
+        # Automatic retries are allowed only when the provider response makes
+        # clear that no ambiguous transport outcome occurred.
+        self.retryable = bool(retryable) and not outcome_unknown
+        # A provider may bill a response even when its content is unusable.
+        # Keep the observed usage/response facts on the error for accounting.
+        self.usage = dict(usage) if isinstance(usage, dict) else None
+        self.latency_ms = int(latency_ms or 0)
+        self.finish_reason = finish_reason
+        self.http_status = http_status
 
 
 ProviderMode = Literal["strict_json_schema", "json_object", "text"]
@@ -426,7 +437,8 @@ def extract_json(text: str, finish_reason: str = "") -> dict:
     reason = f"（finish_reason={finish_reason}）" if finish_reason else ""
     raise LLMError(
         f"模型输出无法解析为 JSON{reason}：长度 {len(raw)} 字符；"
-        f"开头：{raw[:120]}；结尾：{tail}"
+        f"开头：{raw[:120]}；结尾：{tail}",
+        retryable=True,
     )
 
 
@@ -555,24 +567,41 @@ class OpenAICompatibleProvider:
         if resp.status_code == 401:
             raise LLMError(f"模型认证失败（检查 API Key）：{self._detail(resp)}")
         if resp.status_code == 429:
-            raise LLMError(f"模型限流（稍后重试）：{self._detail(resp)}")
+            raise LLMError(f"模型限流（稍后重试）：{self._detail(resp)}", retryable=True)
         if resp.status_code >= 300:
-            raise LLMError(f"模型请求被拒绝（HTTP {resp.status_code}）：{self._detail(resp)}")
+            raise LLMError(
+                f"模型请求被拒绝（HTTP {resp.status_code}）：{self._detail(resp)}",
+                retryable=resp.status_code >= 500,
+            )
         try:
             data = resp.json()
             choice = data["choices"][0]
             content = choice["message"].get("content") or ""
         except (KeyError, IndexError, ValueError, AttributeError, TypeError) as exc:
-            raise LLMError("模型响应格式异常：需要兼容 Chat Completions 的接口") from exc
+            raise LLMError(
+                "模型响应格式异常：需要兼容 Chat Completions 的接口",
+                retryable=True, latency_ms=latency_ms, http_status=resp.status_code,
+            ) from exc
         if not isinstance(content, str):
-            raise LLMError("模型响应 content 必须为文本")
+            raise LLMError(
+                "模型响应 content 必须为文本",
+                retryable=True, latency_ms=latency_ms, http_status=resp.status_code,
+            )
         finish_reason = str(choice.get("finish_reason") or "")
+        observed_usage = parse_usage(data) if isinstance(data, dict) else None
         if not content.strip():
-            raise LLMError(f"模型返回空内容（finish_reason={finish_reason or 'unknown'}）")
+            raise LLMError(
+                f"模型返回空内容（finish_reason={finish_reason or 'unknown'}）",
+                retryable=True, usage=observed_usage, latency_ms=latency_ms,
+                finish_reason=finish_reason, http_status=resp.status_code,
+            )
         if finish_reason == "length":
-            raise LLMError("模型输出被截断（finish_reason=length）：单次输出超出上限，可重试或拆小章节")
-        usage = parse_usage(data) if isinstance(data, dict) else None
-        return content, latency_ms, usage, finish_reason
+            raise LLMError(
+                "模型输出被截断（finish_reason=length）：单次输出超出上限，可重试或拆小章节",
+                retryable=True, usage=observed_usage, latency_ms=latency_ms,
+                finish_reason=finish_reason, http_status=resp.status_code,
+            )
+        return content, latency_ms, observed_usage, finish_reason
 
     def complete_json(self, system: str, user: str, *, response_format: dict | None = None) -> tuple[dict, int, dict[str, Any] | None]:
         content, latency, usage, _finish_reason = self._post(
@@ -581,7 +610,15 @@ class OpenAICompatibleProvider:
         )
         if len(self.api_key) >= 6:
             content = content.replace(self.api_key, "[REDACTED]")
-        return extract_json(content, _finish_reason), latency, usage
+        try:
+            parsed = extract_json(content, _finish_reason)
+        except LLMError as exc:
+            exc.usage = dict(usage) if isinstance(usage, dict) else None
+            exc.latency_ms = latency
+            exc.finish_reason = _finish_reason
+            exc.http_status = 200
+            raise
+        return parsed, latency, usage
 
     def complete_text(self, system: str, user: str) -> tuple[str, int, dict[str, Any] | None]:
         content, latency, usage, _finish_reason = self._post(

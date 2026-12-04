@@ -14,10 +14,12 @@ import logging
 import math
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..model_settings import runtime_settings
 from ..learning import demo
 from ..learning.teaching_profile import check_rule_compliance, parse_teaching_profile
@@ -37,9 +39,18 @@ class AIServiceError(Exception):
     presenting a possible billed request as a definite rejection.
     """
 
-    def __init__(self, message: str, *, outcome_unknown: bool = False):
+    def __init__(
+        self,
+        message: str,
+        *,
+        outcome_unknown: bool = False,
+        retryable: bool = False,
+        call_id: str | None = None,
+    ):
         super().__init__(message)
         self.outcome_unknown = outcome_unknown
+        self.retryable = bool(retryable) and not outcome_unknown
+        self.call_id = call_id
 
 
 def _now_iso() -> str:
@@ -429,12 +440,37 @@ class AIService:
         started_at: str | None = None, attempt: int = 1,
     ) -> None:
         """错误调用只记调用日志，不产生训练样本。"""
+        logger.warning(
+            "模型调用失败 feature=%s call_id=%s attempt=%s outcome_unknown=%s retryable=%s: %s",
+            feature, call_id, attempt, exc.outcome_unknown, exc.retryable, exc,
+        )
+        try:
+            log_dir = Path(getattr(settings, "backup_dir", "data/backups"))
+            log_dir.mkdir(parents=True, exist_ok=True)
+            record = {
+                "at": _now_iso(),
+                "feature": feature,
+                "call_id": call_id,
+                "attempt": attempt,
+                "started_at": started_at,
+                "outcome_unknown": bool(exc.outcome_unknown),
+                "retryable": bool(exc.retryable),
+                "http_status": exc.http_status,
+                "finish_reason": exc.finish_reason,
+                "latency_ms": exc.latency_ms,
+                "usage": exc.usage,
+                "message": str(exc)[:4000],
+            }
+            with (log_dir / "llm-errors.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
         self._record(
             feature,
             system="",
             user="",
             output="",
-            usage=dict(EMPTY_USAGE),
+            usage=dict(exc.usage or EMPTY_USAGE),
             status="error",
             error_category=exc.__class__.__name__,
             call_id=call_id,
@@ -475,23 +511,32 @@ class AIService:
         try:
             data, latency, usage = self.provider.complete_json(system, user)  # type: ignore[union-attr]
         except LLMError as exc:
-            self._settle_budget(reservation, None, "error")
+            self._settle_budget(reservation, exc.usage, "error")
             self._log_error(feature, exc, call_id=call_id, started_at=started_at, attempt=attempt)
-            raise AIServiceError(str(exc), outcome_unknown=exc.outcome_unknown) from exc
+            raise AIServiceError(
+                str(exc), outcome_unknown=exc.outcome_unknown,
+                retryable=exc.retryable, call_id=call_id,
+            ) from exc
         if not isinstance(data, dict):
             self._settle_budget(reservation, None, "error")
             self._log_error(feature, LLMError("模型输出不是 JSON 对象"),
                             call_id=call_id, started_at=started_at, attempt=attempt)
-            raise AIServiceError(f"模型输出不是 JSON 对象（实际为 {type(data).__name__}）")
+            raise AIServiceError(
+                f"模型输出不是 JSON 对象（实际为 {type(data).__name__}）",
+                retryable=True, call_id=call_id,
+            )
         # 契约失败也是失败调用，不能先产生一条成功训练样本再抛错。
         try:
             _require(data, *required)
             _validate_proposition_json(feature, data)
         except AIServiceError as exc:
-            self._settle_budget(reservation, None, "error")
-            self._log_error(feature, LLMError(str(exc)),
-                            call_id=call_id, started_at=started_at, attempt=attempt)
-            raise
+            self._settle_budget(reservation, usage, "error")
+            self._log_error(
+                feature,
+                LLMError(str(exc), usage=usage, latency_ms=latency),
+                call_id=call_id, started_at=started_at, attempt=attempt,
+            )
+            raise AIServiceError(str(exc), retryable=True, call_id=call_id) from exc
         if usage is None:
             usage = estimate_usage(f"{system}\n{user}", json.dumps(data, ensure_ascii=False))
         self._record(
@@ -524,7 +569,10 @@ class AIService:
         except LLMError as exc:
             self._settle_budget(reservation, None, "error")
             self._log_error(feature, exc, call_id=call_id, started_at=started_at, attempt=attempt)
-            raise AIServiceError(str(exc), outcome_unknown=exc.outcome_unknown) from exc
+            raise AIServiceError(
+                str(exc), outcome_unknown=exc.outcome_unknown,
+                retryable=exc.retryable, call_id=call_id,
+            ) from exc
         text = str(text or "").strip()
         if not text:
             self._settle_budget(reservation, None, "error")
@@ -1005,11 +1053,11 @@ class AIService:
             data["relations"] = []
         return data
 
-    def chat(self, goal, question: str, context: dict) -> dict:
+    def chat(self, goal, question: str, context: dict, *, attempt: int = 1) -> dict:
         if self.is_demo:
             return self._demo("chat", {"answer": demo.chat(goal, question, context)}, goal)
         system, user = prompts.chat(goal, question, context)
-        return self._real_json("chat", system, user, ("answer",), goal)
+        return self._real_json("chat", system, user, ("answer",), goal, attempt=attempt)
 
     def user_profile_suggestion(self, context: dict) -> dict:
         """每 N 次完整学习后的候选画像；必须由用户确认后才可保存。"""

@@ -328,6 +328,53 @@ test("reader chat preserves an unknown action key and recovers the completed rec
   expect(posts).toBe(1);
 });
 
+test("reader chat treats a known provider failure as retryable and preserves the question", async ({ page }: { page: Page }) => {
+  let posts = 0;
+  await mockBackend(page, { versions: { [IDS.v2]: threeUnitRead() } });
+  await page.route("**/api/v2/chat", async (route) => {
+    posts += 1;
+    if (posts === 1) {
+      return route.fulfill({ status: 502, json: {
+        code: "llm_error",
+        message: "模型返回空内容（finish_reason=stop）",
+        retryable: true,
+        details: {
+          message: "模型返回空内容（finish_reason=stop）",
+          outcome_unknown: false,
+          retryable: true,
+          executed: false,
+        },
+      } });
+    }
+    return route.fulfill({ json: {
+      user: { id: "u-retry", role: "user", content: "重试后的问题" },
+      assistant: { id: "a-retry", role: "assistant", content: "## 重试成功\n\n这次已经恢复回答。" },
+      demo: false,
+      model_call: null,
+    } });
+  });
+  await page.addInitScript(() => {
+    sessionStorage.setItem("aiedu.splash.played.v1", "1");
+  });
+  await page.goto(`/tasks/${IDS.task}/read`);
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "问答", exact: true }).click();
+  }
+  await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  await page.getByLabel("聊天输入").fill("这次模型可能临时失败");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.locator('.err[role="alert"]')).toContainText("模型没有返回可用回答");
+  await expect(page.getByRole("button", { name: "查询回执" })).toHaveCount(0);
+  await expect(page.getByLabel("聊天输入")).toHaveValue("这次模型可能临时失败");
+  await expect(page.locator('[aria-label="用户消息"]')).toHaveCount(0);
+
+  await page.getByLabel("聊天输入").fill("重试后的问题");
+  await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("heading", { name: "重试成功" })).toBeVisible();
+  expect(posts).toBe(2);
+});
+
 test("reader chat can retire a not-found receipt without leaving the composer locked", async ({ page }: { page: Page }) => {
   let posts = 0;
   let firstKey = "";

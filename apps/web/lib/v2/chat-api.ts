@@ -96,7 +96,10 @@ export async function sendReaderChat(input: ChatSendInput, options: ReaderChatOp
     return chatResultFromResponse(body);
   } catch (e) {
     if (e instanceof UnknownOutcomeError) throw e;
-    if (e instanceof ApiError && (e.status >= 500 || isUnknownActionOutcome(e))) {
+    // A structured 5xx with executed=false is a known provider failure, not an
+    // unknown action outcome. Only ambiguous transport/outcome errors may enter
+    // the receipt flow; otherwise the user can retry the same question cleanly.
+    if (e instanceof ApiError && isUnknownActionOutcome(e)) {
       const keyed = e as KeyedApiError;
       keyed.key = key;
       keyed.actionKey = key;

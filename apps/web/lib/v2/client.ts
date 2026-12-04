@@ -266,6 +266,7 @@ const ERRORS: Record<string, string> = {
   IDEMPOTENCY_CONFLICT: "同一操作的内容与之前不同。请重新发起。",
   IDEMPOTENCY_KEY_REQUIRED: "请求缺少幂等标识。",
   CHAT_QUOTE_SCOPE_MISMATCH: "选中的文字不在当前节内。请改选本节文字，或切换到当前章/当前引用。",
+  llm_error: "模型这次没有返回可用回答，原问题已保留，可以直接重试。",
   PROMPT_POLISH_IN_PROGRESS: "需求正在润色，请等待当前请求完成。",
   PROMPT_POLISH_FAILED: "需求润色失败。原需求没有被修改，可以稍后重试。",
   PROMPT_POLISH_OUTCOME_UNKNOWN: "润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。",
@@ -358,6 +359,12 @@ function statusPhrase(status: number): string {
 export function explain(error: unknown): string {
   if (error instanceof UnknownOutcomeError) return "没有收到服务端的响应，操作可能已经生效。请先查询回执，不要直接重复提交。";
   if (error instanceof ApiError) {
+    if (error.code === "llm_error") {
+      const detail = error.details.message;
+      return typeof detail === "string" && detail.trim()
+        ? `模型没有返回可用回答：${detail.trim()} 原问题已保留，可以直接重试。`
+        : "模型没有返回可用回答，原问题已保留，可以直接重试。";
+    }
     const known = ERRORS[error.code];
     if (known) return known;
     // 服务商 HTTP 错误码动态生成（例如 PROVIDER_HTTP_429）。

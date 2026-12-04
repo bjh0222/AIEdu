@@ -148,11 +148,25 @@ async def v2_error(request: Request, exc: DomainError):
 
 
 @app.exception_handler(AIServiceError)
-async def ai_error_handler(_: Request, exc: AIServiceError):
-    # 模型调用失败（欠费 / 认证 / 限流 / 超时…）统一 502。此前这里静默返回，
-    # errors.log 里查不到任何痕迹，用户只看到客户端一句通用报错——补一行日志。
-    logger.warning("模型调用失败（502）：%s", exc)
-    return JSONResponse(status_code=502, content={"code": "llm_error", "message": str(exc)})
+async def ai_error_handler(request: Request, exc: AIServiceError):
+    # A 5xx status alone does not make an action ambiguous. Preserve whether the
+    # provider failure was a definite rejection or a transport-level unknown.
+    logger.warning(
+        "模型调用失败（502） path=%s call_id=%s outcome_unknown=%s retryable=%s: %s",
+        request.url.path, exc.call_id, exc.outcome_unknown, exc.retryable, exc,
+    )
+    return JSONResponse(status_code=502, content={
+        "code": "llm_error",
+        "message": str(exc),
+        "retryable": exc.retryable,
+        "details": {
+            "message": str(exc),
+            "call_id": exc.call_id,
+            "outcome_unknown": exc.outcome_unknown,
+            "retryable": exc.retryable,
+            "executed": False if not exc.outcome_unknown else None,
+        },
+    })
 
 
 @app.exception_handler(Exception)
