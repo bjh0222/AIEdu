@@ -17,10 +17,17 @@ EXERCISE_SCHEMA = {"items": [{"question_type": "|".join(QUESTION_TYPES), "stem_m
                "display_reasoning": "1-3 concise lines for 拔高题/综合题; empty string for other types"}}]}
 
 
-def normalize_items(output, role, unit_id, format_contract=None, source_sections=None, task_contract=None):
+def normalize_items(output, role, unit_id, format_contract=None, source_sections=None, task_contract=None, *, item_ids=None, batch_mode=False):
     candidates = output.get("items")
     if not isinstance(candidates, list) or not candidates:
         raise DomainError("ITEMS_REQUIRED", 422)
+    if item_ids is not None:
+        if not isinstance(item_ids, list) or len(item_ids) != len(candidates):
+            raise DomainError("ITEM_SLOT_SET_MISMATCH", 422,
+                              slots=len(item_ids) if isinstance(item_ids, list) else None,
+                              received=len(candidates))
+        if any(not isinstance(value, str) or not value.strip() for value in item_ids) or len(item_ids) != len(set(item_ids)):
+            raise DomainError("ITEM_SLOT_IDENTITY_INVALID", 422)
     items = []
     for ordinal, candidate in enumerate(candidates, 1):
         if not isinstance(candidate, dict):
@@ -39,7 +46,7 @@ def normalize_items(output, role, unit_id, format_contract=None, source_sections
                     raise ValueError()
             except (InvalidOperation, ValueError):
                 raise DomainError("PAPER_SCORE_REQUIRED", 422) from None
-        value = {"item_id": str(uuid4()), "section_id": unit_id, "ordinal": ordinal,
+        value = {"item_id": item_ids[ordinal - 1] if item_ids is not None else str(uuid4()), "section_id": unit_id, "ordinal": ordinal,
                  "stem_markdown": stem, "answer": {k: answer[k] for k in ("final", "reasoning")}}
         from .adaptive_format import LAYOUT, validate_item
         if format_contract == LAYOUT:
@@ -79,9 +86,9 @@ def normalize_items(output, role, unit_id, format_contract=None, source_sections
         value["content_hash"] = digest(value)
         items.append(value)
     if format_contract == EXERCISE_LAYOUT:
-        if not any(i["question_type"] == "判断题" for i in items) or not any(i["question_type"] != "判断题" for i in items):
+        if not batch_mode and (not any(i["question_type"] == "判断题" for i in items) or not any(i["question_type"] != "判断题" for i in items)):
             raise DomainError("EXERCISE_COLUMNS_INCOMPLETE", 422)
-        if set(source_sections or []) - {s for i in items for s in i["source_sections"]}:
+        if not batch_mode and set(source_sections or []) - {s for i in items for s in i["source_sections"]}:
             raise DomainError("EXERCISE_SECTION_COVERAGE_INCOMPLETE", 422)
         items.sort(key=lambda i: QUESTION_TYPES.index(i["question_type"]))
         for ordinal, item in enumerate(items, 1):
