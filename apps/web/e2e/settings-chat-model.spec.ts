@@ -46,6 +46,9 @@ test("settings persists four user-facing workflow model choices", async ({ page 
     await expect(page.getByRole("combobox", { name: label, exact: true })).toBeVisible();
   }
   await expect(page.getByText(/模型 ?A|模型 ?B|模型 ?C/)).toHaveCount(0);
+  await expect(page.getByLabel("模型族（可选，仅用于审计）")).toBeVisible();
+  await expect(page.getByText("执行复核、盲解、逐题检查、量规检查和整改验收。", { exact: true })).toBeVisible();
+  await expect(page.getByText(/质检与生成若属于同一模型族/)).toHaveCount(0);
   await page.getByRole("combobox", { name: "质检", exact: true }).selectOption("generation");
   await page.getByRole("button", { name: "保存模型分工" }).click();
   await expect.poll(() => requests.length).toBe(1);

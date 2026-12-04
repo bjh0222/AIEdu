@@ -6,6 +6,7 @@ import { clearPending, explain, getReceipt, newKey, pendingActions, UnknownOutco
 import type { RunSnapshot, SynthesisAccepted } from "@/lib/v2/contracts.generated";
 import { matchesSource, rememberSynthesisRun, synthesis, trackedSynthesisRun, type SynthesisRead } from "@/lib/v2/synthesis-api";
 import { reasonText, runBadge } from "@/lib/v2/status";
+import type { ReaderTarget } from "@/lib/v2/reader-core";
 import Prose from "./Prose";
 
 const OBSERVATION: Record<string, string> = { satisfied: "有支持证据", violated: "存在问题", undecidable: "待补证", not_applicable: "不适用" };
@@ -16,7 +17,7 @@ const TRACKING_MS = 30 * 60_000;
 const READ_TIMEOUT_MS = 15_000;
 
 export default function SynthesisPanel({ taskId, run, read, onNavigate }: {
-  taskId: string; run: RunSnapshot; read: VersionRead; onNavigate: (unitId: string) => void;
+  taskId: string; run: RunSnapshot; read: VersionRead; onNavigate: (target: ReaderTarget) => void;
 }) {
   const [value, setValue] = useState<SynthesisRead | null>(null);
   const [error, setError] = useState("");
@@ -147,7 +148,7 @@ export default function SynthesisPanel({ taskId, run, read, onNavigate }: {
   const active = ["queued", "running"].includes(run.state) || Boolean(accepted && (!operation || ["queued", "running"].includes(operation.state)));
   const sourceLinks = (ids: string[]) => {
     const unitIds = [...new Set(ids.map((id) => result?.source_index.spans.find((s) => s.source_span_id === id)?.unit_id).filter((id): id is string => Boolean(id)))];
-    return <div className="knowledge-map-tools">{unitIds.map((id) => <button key={id} className="btn btn-sm" onClick={() => onNavigate(id)}>
+    return <div className="knowledge-map-tools">{unitIds.map((id) => <button key={id} className="btn btn-sm" onClick={() => onNavigate({ unitId: id })}>
       查看来源：{result?.source_index.units.find((u) => u.unit_id === id)?.title || "来源章节"}
     </button>)}</div>;
   };

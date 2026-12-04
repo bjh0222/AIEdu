@@ -423,9 +423,24 @@
             ],
             "title": "Artifact Id"
           },
+          "content_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Hash"
+          },
           "context_scope": {
             "default": "current_unit",
             "enum": [
+              "current_quote",
+              "current_section",
+              "current_chapter",
               "current_unit",
               "whole_document",
               "selected_units"
@@ -457,6 +472,16 @@
             "minLength": 1,
             "title": "Question",
             "type": "string"
+          },
+          "quote_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReaderChatQuoteBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "section_id": {
             "anyOf": [
@@ -503,6 +528,18 @@
               }
             ],
             "title": "Tutorial Id"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
           }
         },
         "required": [
@@ -573,14 +610,69 @@
             "title": "Action",
             "type": "string"
           },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
           "checkpoint_hash": {
             "title": "Checkpoint Hash",
             "type": "string"
+          },
+          "content_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Hash"
+          },
+          "current_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Version Id"
           },
           "expected_revision": {
             "minimum": 0.0,
             "title": "Expected Revision",
             "type": "integer"
+          },
+          "is_current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Current"
+          },
+          "quality_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Hash"
           },
           "soft_item_ids": {
             "items": {
@@ -2778,6 +2870,13 @@
             "title": "Assumptions",
             "type": "array"
           },
+          "pending_decisions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Decisions",
+            "type": "array"
+          },
           "polished_prompt": {
             "title": "Polished Prompt",
             "type": "string"
@@ -2804,8 +2903,6 @@
         },
         "required": [
           "polished_prompt",
-          "assumptions",
-          "warnings",
           "skill_id",
           "skill_version",
           "skill_hash"
@@ -3078,11 +3175,35 @@
             "title": "Body",
             "type": "string"
           },
+          "body_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Hash"
+          },
           "title": {
             "default": "",
             "maxLength": 300,
             "title": "Title",
             "type": "string"
+          },
+          "unit_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Hash"
           },
           "unit_id": {
             "maxLength": 100,
@@ -3096,6 +3217,35 @@
           "body"
         ],
         "title": "ReaderChatContextUnit",
+        "type": "object"
+      },
+      "ReaderChatQuoteBinding": {
+        "properties": {
+          "quote_hash": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Quote Hash",
+            "type": "string"
+          },
+          "unit_hash": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Unit Hash",
+            "type": "string"
+          },
+          "unit_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Unit Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit_id",
+          "unit_hash",
+          "quote_hash"
+        ],
+        "title": "ReaderChatQuoteBinding",
         "type": "object"
       },
       "Relation": {

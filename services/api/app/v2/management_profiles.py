@@ -6,6 +6,13 @@ from .contracts import DomainError, digest
 from .management_lifecycle import ACTIVE
 from .storage import CallDispatch
 
+WORKFLOW_ROLE_LABELS = {
+    "understanding_planning": "理解与规划",
+    "generation_repair": "生成与修复",
+    "quality": "质检",
+    "chat": "答疑",
+}
+
 
 def describe(config, profile):
     overlay = {"revision": 0, "archived": False, "trashed": False,
@@ -38,14 +45,19 @@ def catalog(search, offset, limit, archived, trashed):
 
 
 def impact(db, profile_id, config=None):
-    from .model_roles import role_config
+    from .model_roles import role_config, workflow_assignments
     config = config or store.read_config()
     profile = find(config, profile_id)
     _, assignments = role_config()
+    workflow = workflow_assignments(config)
     refs = []
     if config.get("active_id") == profile_id:
         refs.append({"kind": "active_profile", "label": "当前使用的模型", "id": profile_id})
-    refs.extend({"kind": "model_role", "id": role, "label": "模型角色："+role} for role, identity in sorted(assignments.items()) if identity == profile_id)
+    refs.extend({"kind": "model_role", "id": role, "label": "模型角色："+role}
+                for role, identity in sorted(assignments.items()) if identity == profile_id)
+    refs.extend({"kind": "workflow_role", "id": group,
+                 "label": "工作流角色："+WORKFLOW_ROLE_LABELS.get(group, group)}
+                for group, identity in sorted(workflow.items()) if identity == profile_id)
     calls = db.query(CallDispatch).filter(CallDispatch.status.in_(ACTIVE), CallDispatch.model == profile.get("model")).order_by(CallDispatch.call_id).all()
     refs.extend({"kind": "provider_call", "id": c.call_id, "run_id": c.run_id, "state": c.status, "label": "模型调用尚未结算或隔离"} for c in calls)
     result = {"resource": describe(config, profile), "references": refs, "active": bool(calls),

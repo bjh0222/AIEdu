@@ -48,7 +48,7 @@ test("只读展示跨学科整合、来源、限制与完整C整改提示，不�
   await panel.getByText("检查证据与整改记录（1 轮）", { exact: true }).click();
   await expect(panel).toContainText("保留来源定位，补充科学和历史方法各自的适用条件，然后重新核查。");
   await panel.getByRole("button", { name: "查看来源：实验推理" }).first().click();
-  expect(calls.every((c) => c.method === "GET")).toBe(true);
+  expect(calls.every((c) => c.method === "GET" || c.url === "/session")).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
 
@@ -98,7 +98,7 @@ test("取消付费确认不写入", async ({ page }) => {
   page.once("dialog", (dialog) => dialog.dismiss());
   await panel.getByRole("button", { name: "生成或更新整合（付费）" }).click();
   await expect(panel.getByRole("button", { name: "生成或更新整合（付费）" })).toBeEnabled();
-  expect(calls.every((c) => c.method === "GET")).toBe(true);
+  expect(calls.every((c) => c.method === "GET" || c.url === "/session")).toBe(true);
 });
 
 test("响应未知不重发，重载后仍只查原回执", async ({ page }) => {
@@ -129,6 +129,7 @@ test("错版本整合不展示、不允许再生成", async ({ page }) => {
 });
 
 test("合并导出明确选择整合revision/hash，候选只能草稿且不调用模型", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 1440) < 768, "手机阅读页没有下载入口；导出语义由桌面和平板覆盖");
   const { calls } = await setup(page, candidate());
   const exports: Record<string, unknown>[] = [];
   await page.route("**/api/v2/artifacts/*/export-sets", (route) => {
@@ -140,7 +141,7 @@ test("合并导出明确选择整合revision/hash，候选只能草稿且不调�
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("checkbox", { name: "将此版本的知识与方法整合并入同一文件（未校准，仅草稿）" }).check();
   await dialog.getByRole("button", { name: "下载已有草稿", exact: true }).click();
-  await expect(dialog).toContainText("草稿交付");
+  await expect(dialog.locator('[data-evidence-kind="draft"]')).toContainText("不是质量通过的最终版本");
   expect(exports).toEqual([{ expected_revision: 5, version_id: IDS.v2, kind: "available_draft",
     options: { synthesis: { revision: 2, result_hash: "c".repeat(64) } } }]);
   expect(calls.filter((c) => c.method !== "GET").every((c) => c.url === "/session")).toBe(true);

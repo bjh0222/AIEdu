@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isRun, type VersionRead, type VersionUnit } from "@/lib/v2/api";
 import { explain } from "@/lib/v2/client";
 import { useSnapshot } from "@/lib/v2/use-snapshot";
-import { extractHeadings, locateFinding, splitAnswers, PIN_REASON, type Location } from "@/lib/v2/reader-core";
+import { extractHeadings, locateFinding, safeDecodeURIComponent, sectionAt, splitAnswers, PIN_REASON, type Location, type ReaderTarget } from "@/lib/v2/reader-core";
 import { rememberVersion } from "@/lib/v2/seen-versions";
 import { readPrefs, savePrefs, type Prefs, defaultPrefs } from "@/lib/prefs";
 import { Drawer } from "@/components/ui/Drawer";
@@ -66,13 +66,46 @@ export default function Reader({ taskId }: { taskId: string }) {
   const [rulerWidth, startRulerResize] = usePanelWidth("aiedu.reader.rulerWidth.v1", 240, 160, 480, 1);
   const [chatWidth, startChatResize] = usePanelWidth("aiedu.reader.chatWidth.v1", 340, 240, 560, -1);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [navigationNotice, setNavigationNotice] = useState("");
+  const [navigationTick, setNavigationTick] = useState(0);
   const [pins, setPins] = useState<PinState[]>([]);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const pendingReaderTarget = useRef<ReaderTarget | null>(null);
   const chatPanelRef = useRef<HTMLDivElement>(null);
   const chatReturnFocusRef = useRef<HTMLElement | null>(null);
   const chatDragRef = useRef<{ pointerId: number; startY: number; moved: boolean } | null>(null);
   const suppressChatHandleClickRef = useRef(false);
   const chatCloseTimerRef = useRef<number | null>(null);
+  const chatHistoryMarkerRef = useRef<string | null>(null);
+
+  const closeChatSheet = useCallback(() => {
+    const marker = chatHistoryMarkerRef.current;
+    chatHistoryMarkerRef.current = null;
+    setChatSheetOpen(false);
+    // 手机边缘返回会消费问答 sheet 的历史哨兵；主动关闭时一并移除，避免留下空历史。
+    if (marker && window.history.state?.__aieduReaderChat === marker) window.history.back();
+  }, []);
+
+  const openChatSheet = useCallback(() => {
+    if (tier === "phone" && !chatHistoryMarkerRef.current) {
+      const marker = crypto.randomUUID();
+      window.history.pushState({ ...(window.history.state ?? {}), __aieduReaderChat: marker }, "", window.location.href);
+      chatHistoryMarkerRef.current = marker;
+    }
+    setChatSheetOpen(true);
+  }, [tier]);
+
+  // 手机系统返回/侧滑手势优先消费问答 sheet 的哨兵，而不是离开阅读页。
+  useEffect(() => {
+    if (tier !== "phone") return;
+    const onPopState = () => {
+      if (!chatHistoryMarkerRef.current) return;
+      chatHistoryMarkerRef.current = null;
+      setChatSheetOpen(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [tier]);
 
   // 目录侧栏开合：未设置时按视口默认（桌面展开、平板折叠），设置后按持久化值。
   useEffect(() => {
@@ -106,6 +139,10 @@ export default function Reader({ taskId }: { taskId: string }) {
       api.version(artifactId, versionId)
         .then((v) => {
           if (!alive) return;
+          if (v.artifact_id !== artifactId) {
+            setReadError("版本读取结果与当前产物不匹配，请重新加载。");
+            return;
+          }
           setRead(v);
           rememberVersion(artifactId, { version_id: v.version_id, version: v.version, at: Date.now() });
         })
@@ -126,6 +163,7 @@ export default function Reader({ taskId }: { taskId: string }) {
   const showDocumentAnswers = documentAnswers !== null && isLastUnit;
   const bodyText = split.body;
   const headings = useMemo(() => extractHeadings(bodyText), [bodyText]);
+  const currentSection = useMemo(() => sectionAt(headings, bodyText, active), [headings, bodyText, active]);
   const assetMap = useMemo(() => new Map(
     ((unit as { assets?: { original_ref?: string; blob_hash?: string | null }[] } | undefined)?.assets ?? [])
       .filter((asset): asset is { original_ref: string; blob_hash: string } =>
@@ -133,12 +171,94 @@ export default function Reader({ taskId }: { taskId: string }) {
       .map((asset) => [asset.original_ref, `/api/v2/external-assets/${asset.blob_hash}`]),
   ), [unit]);
   const wikiTargets = useMemo(() => {
+    const targets = new Map<string, ReaderTarget>();
+    const set = (key: string | undefined, target: ReaderTarget, overwrite = false) => {
+      const normalized = key?.trim();
+      if (normalized && (overwrite || !targets.has(normalized))) targets.set(normalized, target);
+    };
+    for (const candidate of units) {
+      const base = { unitId: candidate.unit_id };
+      set(candidate.unit_id, base);
+      set(candidate.title, base);
+      const targetHeadings = extractHeadings(splitAnswers(candidate.body).body);
+      for (const heading of targetHeadings) {
+        const headingTarget: ReaderTarget = { unitId: candidate.unit_id, headingId: heading.id };
+        for (const prefix of new Set([candidate.unit_id, candidate.title])) {
+          if (!prefix) continue;
+          set(`${prefix}#${heading.text}`, headingTarget);
+          set(`${prefix}#${heading.id}`, headingTarget);
+        }
+        if (candidate.unit_id === unit?.unit_id) {
+          // Bare heading targets resolve only inside the current unit.
+          set(heading.text, headingTarget, true);
+          set(heading.id, headingTarget, true);
+          set(`#${heading.text}`, headingTarget, true);
+          set(`#${heading.id}`, headingTarget, true);
+        }
+      }
+    }
+    return targets;
+  }, [units, unit]);
 
-    const m = new Map<string, string>();
-    for (const h of headings) m.set(h.text, h.id);
-    units.forEach((u) => { if (u.unit_id !== unit?.unit_id) m.set(u.unit_id, `unit-${u.unit_id}`); });
-    return m;
-  }, [headings, units, unit]);
+  const headingFromLocationHash = useCallback((): string | undefined => {
+    const raw = window.location.hash.slice(1);
+    if (!raw) return undefined;
+    return safeDecodeURIComponent(raw) ?? undefined;
+  }, []);
+
+  const writeReaderUnitUrl = useCallback((nextUnitId: string, mode: "push" | "replace", headingId?: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("unit", nextUnitId);
+    url.hash = headingId ? encodeURIComponent(headingId) : "";
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    window.history[mode === "push" ? "pushState" : "replaceState"](
+      { ...(window.history.state ?? {}), __aieduReaderUnit: nextUnitId },
+      "",
+      next,
+    );
+  }, []);
+
+  const revealReaderTarget = useCallback((target: ReaderTarget): boolean => {
+    if (!target.headingId) {
+      window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      return true;
+    }
+    const root = sheetRef.current;
+    const heading = root
+      ? Array.from(root.querySelectorAll<HTMLElement>("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]")).find((node) => node.id === target.headingId)
+      : undefined;
+    if (!heading) return false;
+    heading.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    return true;
+  }, []);
+
+  const navigateToReaderTarget = useCallback((target: ReaderTarget, mode: "push" | "replace" | "none" = "push") => {
+    const destination = units.find((candidate) => candidate.unit_id === target.unitId);
+    if (!destination) {
+      setNavigationNotice(`未找到目标章节“${target.unitId}”，仍停留在当前章节。`);
+      return false;
+    }
+    const resolved: ReaderTarget = target.headingId
+      ? { unitId: destination.unit_id, headingId: target.headingId }
+      : { unitId: destination.unit_id };
+    setNavigationNotice("");
+    setAnswersOpen(false);
+    setDrawer(null);
+    if (destination.unit_id === unit?.unit_id) {
+      requestAnimationFrame(() => {
+        if (!revealReaderTarget(resolved)) {
+          setNavigationNotice(`已定位到“${destination.title || destination.unit_id}”，但未找到目标标题。`);
+        }
+      });
+      if (mode !== "none") writeReaderUnitUrl(destination.unit_id, "replace", resolved.headingId);
+      return true;
+    }
+    pendingReaderTarget.current = resolved;
+    setNavigationTick((value) => value + 1);
+    setUnitId(destination.unit_id);
+    if (mode !== "none") writeReaderUnitUrl(destination.unit_id, mode, resolved.headingId);
+    return true;
+  }, [revealReaderTarget, unit, units, writeReaderUnitUrl]);
 
   // 问题定位：版本 + unit hash + span hash 全部通过才渲染；hash 不符的问题不渲染标记。
   const findings = useMemo<Finding[]>(() => (read?.quality.findings as Finding[] | undefined) ?? [], [read]);
@@ -163,6 +283,82 @@ export default function Reader({ taskId }: { taskId: string }) {
       .map((p) => ({ n: p.n, start: p.start!, end: p.end!, state: p.finding.status === "confirmed" ? "confirmed" as const : "suspected" as const })),
     [pins, bodyText],
   );
+
+  // 首次读取和版本切换后，把实际 unit 写回 URL；无效 unit 明确提示并回退到第一章。
+  useEffect(() => {
+    if (!read || units.length === 0) return;
+    const requested = unitId;
+    const fallback = units[0].unit_id;
+    const currentParam = new URLSearchParams(window.location.search).get("unit");
+    if (requested && units.some((candidate) => candidate.unit_id === requested)) {
+      if (currentParam !== requested) {
+        writeReaderUnitUrl(requested, "replace", headingFromLocationHash());
+      } else {
+        const headingId = headingFromLocationHash();
+        if (headingId) {
+          pendingReaderTarget.current = { unitId: requested, headingId };
+          const frame = requestAnimationFrame(() => setNavigationTick((value) => value + 1));
+          return () => cancelAnimationFrame(frame);
+        }
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUnitId(fallback);
+      writeReaderUnitUrl(fallback, "replace");
+      setNavigationNotice(requested ? `未找到目标章节“${requested}”，已显示第一章。` : "");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [headingFromLocationHash, read, unitId, units, writeReaderUnitUrl]);
+
+  // 跨 unit 导航由 Reader 在目标正文提交并完成布局后再定位；Prose 不接触跨 unit DOM。
+  useEffect(() => {
+    if (!unit) return;
+    const target = pendingReaderTarget.current;
+    if (!target || target.unitId !== unit.unit_id) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        if (pendingReaderTarget.current !== target) return;
+        pendingReaderTarget.current = null;
+        if (!revealReaderTarget(target)) {
+          setNavigationNotice(`已切换到“${unit.title || unit.unit_id}”，但未找到目标标题。`);
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner) cancelAnimationFrame(inner);
+    };
+  }, [navigationTick, revealReaderTarget, unit]);
+
+  // 浏览器前进/后退与 URL 的 unit/hash 保持同一事实源。
+  useEffect(() => {
+    if (!read || units.length === 0) return;
+    const onPopState = () => {
+      const requested = new URLSearchParams(window.location.search).get("unit");
+      const destination = requested ? units.find((candidate) => candidate.unit_id === requested) : units[0];
+      if (!destination) {
+        setNavigationNotice(`未找到目标章节“${requested}”，仍停留在当前章节。`);
+        return;
+      }
+      setNavigationNotice("");
+      setAnswersOpen(false);
+      const headingId = headingFromLocationHash();
+      const sameUnit = destination.unit_id === unit?.unit_id;
+      setUnitId(destination.unit_id);
+      // A chat-sheet history sentinel has the same unit and no heading; it must
+      // close the sheet without forcing the article back to the chapter top.
+      if (!sameUnit || headingId) {
+        setNavigationTick((value) => value + 1);
+        pendingReaderTarget.current = headingId
+          ? { unitId: destination.unit_id, headingId }
+          : { unitId: destination.unit_id };
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [headingFromLocationHash, read, unit, units]);
 
   // 滚动 → 目录高亮与进度
   useEffect(() => {
@@ -239,14 +435,14 @@ export default function Reader({ taskId }: { taskId: string }) {
       // 只把教程正文中的选字当作引用；聊天回答也使用 Prose，不能反过来触发教程引用或拉起问答。
       if (!prose?.closest(".sheet-wrap") || prose.closest(".chat-messages")) return;
       if (sel.toString().trim().length < 2) return;
-      timer = window.setTimeout(() => setChatSheetOpen(true), 500);
+      timer = window.setTimeout(() => openChatSheet(), 500);
     };
     document.addEventListener("selectionchange", capture);
     return () => {
       document.removeEventListener("selectionchange", capture);
       window.clearTimeout(timer);
     };
-  }, [tier]);
+  }, [tier, openChatSheet]);
 
   // 2026-11-27 手机问答 sheet：焦点留在 dialog 内、不自动拉起软键盘，关闭后归还触发点。
   useEffect(() => {
@@ -261,7 +457,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setChatSheetOpen(false);
+        closeChatSheet();
         return;
       }
       if (e.key !== "Tab") return;
@@ -297,7 +493,7 @@ export default function Reader({ taskId }: { taskId: string }) {
         if (target?.isConnected) target.focus({ preventScroll: true });
       });
     };
-  }, [tier, chatSheetOpen]);
+  }, [tier, chatSheetOpen, closeChatSheet]);
 
   // Shift+F7 已改由 Shell 折叠最左侧应用导航；Shift+F6 仍折叠 AI 聊天。
   useEffect(() => {
@@ -374,7 +570,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       setChatPanelDragOffset(panelHeight + 32);
       chatCloseTimerRef.current = window.setTimeout(() => {
         chatCloseTimerRef.current = null;
-        setChatSheetOpen(false);
+        closeChatSheet();
       }, 170);
       return;
     }
@@ -386,7 +582,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       suppressChatHandleClickRef.current = false;
       return;
     }
-    setChatSheetOpen(false);
+    closeChatSheet();
   };
 
   const gotoPin = useCallback((n: number) => {
@@ -396,7 +592,7 @@ export default function Reader({ taskId }: { taskId: string }) {
     el?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, []);
 
-  const isCurrent = !run?.version_id || read?.version_id === run.version_id;
+  const isCurrent = read?.export_binding?.is_current ?? (!run?.version_id || read?.version_id === run.version_id);
 
   if (!run && !snapError) return <div className="skeleton" style={{ height: 480 }} aria-busy="true" aria-label="正在加载" />;
   if (!run) return <div className="empty"><p>{snapError || "无法读取任务。"}</p><Link className="btn" href={`/tasks/${taskId}`}>回到工作台</Link></div>;
@@ -458,7 +654,7 @@ export default function Reader({ taskId }: { taskId: string }) {
           <button className="btn btn-sm" onClick={() => setPrefs({ ...prefs, size: Math.max(14, prefs.size - 1) })} aria-label="减小字号">A−</button>
           <button className="btn btn-sm" onClick={() => setPrefs({ ...prefs, size: Math.min(22, prefs.size + 1) })} aria-label="增大字号">A+</button>
           <button className="btn btn-sm" aria-pressed={focus} onClick={() => setFocus(!focus)}>{focus ? "退出专注" : "专注"}</button>
-          <button className="btn btn-primary btn-sm" onClick={() => { setDrawer(null); setExportOpen(true); }} disabled={!read}>下载 {versionLabel}</button>
+          <button className="btn btn-primary btn-sm" title={read && !read.export_binding ? "当前版本缺少固定导出绑定，暂不能下载" : undefined} onClick={() => { setDrawer(null); setExportOpen(true); }} disabled={!read?.export_binding}>下载 {versionLabel}</button>
         </div>
       )}
       <p className="hint" style={{ marginTop: 16 }}>已读到 {progress}%</p>
@@ -478,7 +674,7 @@ export default function Reader({ taskId }: { taskId: string }) {
               <button className="btn btn-sm" aria-pressed={drawer === "toc"} onClick={() => setDrawer(drawer === "toc" ? null : "toc")}>目录</button>
               <button className="btn btn-sm" aria-pressed={chatSheetOpen} onClick={(event) => {
                 chatReturnFocusRef.current = event.currentTarget;
-                setChatSheetOpen(!chatSheetOpen);
+                if (chatSheetOpen) closeChatSheet(); else openChatSheet();
               }}>问答</button>
             </div>
           </>
@@ -497,7 +693,7 @@ export default function Reader({ taskId }: { taskId: string }) {
               <button className="btn btn-sm" onClick={() => setPrefs({ ...prefs, size: Math.min(22, prefs.size + 1) })} aria-label="增大字号">A+</button>
               <button className="btn btn-sm" aria-pressed={focus} onClick={() => setFocus(!focus)}>{focus ? "退出专注" : "专注"}</button>
               <button className="btn btn-sm chat-toggle-btn" aria-keyshortcuts="Shift+F6" onClick={() => setChatOpen(!chatOpen)} title={chatOpen ? "折叠聊天（Shift + F6）" : "展开聊天（Shift + F6）"}>{chatOpen ? "折叠聊天" : "展开聊天"}</button>
-              <button className="btn btn-primary btn-sm" onClick={() => setExportOpen(true)} disabled={!read}>下载 {versionLabel}</button>
+              <button className="btn btn-primary btn-sm" title={read && !read.export_binding ? "当前版本缺少固定导出绑定，暂不能下载" : undefined} onClick={() => setExportOpen(true)} disabled={!read?.export_binding}>下载 {versionLabel}</button>
             </div>
           </>
         )}
@@ -506,16 +702,16 @@ export default function Reader({ taskId }: { taskId: string }) {
       {readError && <div className="banner banner-danger" role="alert" style={{ marginBottom: 12 }}><div>{readError}</div></div>}
       {!isCurrent && read && (
         <div className="banner banner-warn banner-historic" role="status">
-          <div><b>只读 · 历史版本。</b> 你正在看 v{read.version}，当前版本更新。这里不提供修复或生成。 <Link href={`/tasks/${taskId}/read`}>回到当前版本</Link></div>
+          <div><b>只读 · 历史版本。</b> 你正在看 v{read.version}，当前版本更新。历史版本只能下载草稿，最终交付请切换到当前版本。 <Link href={`/tasks/${taskId}/read`}>回到当前版本</Link></div>
         </div>
       )}
       {run.stop_reason === "external_import_no_model_calls" ? <p style={{ marginBottom: 12 }}><span className="demo-tag">外部导入</span> <span className="muted">原文已按固定版本保存；本次仅做规则解析，未调用模型。</span></p> : run.demo && <p style={{ marginBottom: 12 }}><span className="demo-tag">演示</span> <span className="muted">内容由演示模式生成，不是真实模型输出。</span></p>}
 
       <details className="reader-knowledge disclosure" style={{ marginBottom: 20 }} onToggle={(e) => setKnowledgeOpen(e.currentTarget.open)} inert={chatModalOpen || undefined}>
         <summary>探索知识体系与方法卡</summary>
-        {knowledgeOpen && <KnowledgeMap taskId={taskId} versionId={versionId} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
-        {knowledgeOpen && read && <LearningTools key={read.version_id} taskId={taskId} read={read} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
-        {knowledgeOpen && read && <SynthesisPanel key={`${read.version_id}:${read.quality_hash}`} taskId={taskId} run={run} read={read} onNavigate={(id) => { setUnitId(id); setAnswersOpen(false); }} />}
+        {knowledgeOpen && <KnowledgeMap taskId={taskId} versionId={versionId} onNavigate={navigateToReaderTarget} />}
+        {knowledgeOpen && read && <LearningTools key={read.version_id} taskId={taskId} read={read} onNavigate={navigateToReaderTarget} />}
+        {knowledgeOpen && read && <SynthesisPanel key={`${read.version_id}:${read.quality_hash}`} taskId={taskId} run={run} read={read} onNavigate={navigateToReaderTarget} />}
       </details>
       <div className={`reader-grid${focus ? " focus" : ""}`} style={{ gridTemplateColumns: gridColumns }} inert={chatModalOpen || undefined}>
         {rulerDocked && (
@@ -534,10 +730,11 @@ export default function Reader({ taskId }: { taskId: string }) {
                 <span>{title}</span>
                 <span>固定版本 {versionLabel}{read && (read.quality.tqi_verdict ? "" : "")}</span>
               </header>
+              {navigationNotice && <div className="banner banner-warn reader-target-notice" role="alert">{navigationNotice}</div>}
               {units.length === 0 && read && <p className="muted">这个版本没有可显示的内容。</p>}
               {unit ? (
                 <>
-                  <Prose key={`${unit.unit_id}-${read?.version_id}`} source={bodyText} headings={headings} wikiTargets={wikiTargets} assets={assetMap} pins={renderPins} onPinClick={gotoPin} />
+                  <Prose key={`${unit.unit_id}-${read?.version_id}`} source={bodyText} headings={headings} wikiTargets={wikiTargets} assets={assetMap} pins={renderPins} onPinClick={gotoPin} onWikiNavigate={navigateToReaderTarget} />
                   {split.answers && (
                     <div className="answer-gate">
                       <button className="answer-toggle" aria-expanded={answersOpen} aria-controls="answers" onClick={() => setAnswersOpen(!answersOpen)}>
@@ -560,7 +757,7 @@ export default function Reader({ taskId }: { taskId: string }) {
 
         {tier !== "phone" && chatOpen && !focus && (
           <div className="chat-cell" style={{ width: chatWidthEffective }}>
-            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} open={chatOpen} onOpenChange={setChatOpen} width={chatWidth} />
+            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} currentSection={currentSection} open={chatOpen} onOpenChange={setChatOpen} width={chatWidth} />
             <ResizeHandle side="left" label="拖拽调整 AI 聊天面板宽度" onPointerDown={startChatResize} />
           </div>
         )}
@@ -583,7 +780,7 @@ export default function Reader({ taskId }: { taskId: string }) {
             bottom: "auto",
           } : undefined}
         >
-          <div className="scrim" onClick={() => setChatSheetOpen(false)} aria-hidden="true" />
+          <div className="scrim" onClick={closeChatSheet} aria-hidden="true" />
           <div ref={chatPanelRef} className={`chat-sheet-panel${chatCompact ? " chat-sheet-compact" : ""}`} role="dialog" aria-modal="true" aria-label="AI 聊天" tabIndex={-1}>
             <div className="drawer-grab" role="button" tabIndex={0} aria-label="收起问答面板，向下拖动可关闭"
               onPointerDown={onChatHandlePointerDown}
@@ -594,10 +791,10 @@ export default function Reader({ taskId }: { taskId: string }) {
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  setChatSheetOpen(false);
+                  closeChatSheet();
                 }
               }}><span aria-hidden="true" /></div>
-            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} open={chatSheetOpen} onOpenChange={(v) => { if (!v) setChatSheetOpen(false); }} width={400} sessionsCollapsed={true} />
+            <ReaderChat taskId={taskId} read={read} currentUnitId={unit?.unit_id ?? null} currentSection={currentSection} open={chatSheetOpen} onOpenChange={(v) => { if (!v) closeChatSheet(); }} width={400} sessionsCollapsed={true} />
           </div>
         </div>
       )}
@@ -613,8 +810,8 @@ export default function Reader({ taskId }: { taskId: string }) {
         )}
       </Drawer>
 
-      {read && artifactId && (
-        <ExportDialog key={read.version_id} open={exportOpen} onClose={() => setExportOpen(false)} artifactId={artifactId} versionId={read.version_id} versionLabel={versionLabel} revision={run?.state_revision ?? read.export_binding?.state_revision ?? 0} taskId={taskId} runId={run?.run_id ?? read.export_binding?.run_id ?? ""} checkpointHash={run?.checkpoint_hash ?? ""} deliveryDecision={run?.delivery_decision ?? {}} refresh={refresh} />
+      {read?.export_binding && (
+        <ExportDialog key={`${read.artifact_id}:${read.version_id}`} open={exportOpen} onClose={() => setExportOpen(false)} binding={read.export_binding} versionLabel={versionLabel} deliveryDecision={run.delivery_decision} refresh={refresh} />
       )}
     </div>
   );

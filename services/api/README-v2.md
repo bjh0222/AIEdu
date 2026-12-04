@@ -35,7 +35,7 @@ Windows 若 C: 虚拟化别名安装报 WinError 17，改用新环境的实际�
 
 前端 `/api/*` 的目标在 `npm run build` 时冻结，单独设置 `next start` 的 `API_BACKEND_URL` 无效。改端口须设置该变量后重新构建；桌面快捷方式不再传过期端口参数。`stop-aiedu.ps1` 只回收 PID 文件中命令路径和端口均匹配的自有进程及所有后代，包含 Windows venv 的实际解释器；停止有运行中任务的实例前应先处理任务。启动回归可运行 `python -m pytest scripts/tests/test_desktop_launcher.py -q`（仅本地 HTTP fixture，无数据库/模型调用）。
 
-模型私有文件：model-settings.json；附加角色文件：model-roles.private.json。2026-11-16用户明确选择六个角色全部沿用主生成`deepseek-generation`（deepseek-flash / thinking enabled / high），理解/规划/修复/知识梳理也沿用主生成。前端保存的角色与同ID完整profile优先，私有附加文件只补未配置的默认值，不混合不同端点的凭据。当前旧私有角色覆盖已经备份后清空，分配只维护在model-settings.json。API不返回密钥。同模型/同族不能冒充跨族独立验证；独立检查保留MODEL_FAMILY_NOT_INDEPENDENT缺口，不静默改接GLM/GPT。历史调用身份和unknown回执不随配置改变。HTTP网关不提供TLS传输保护；别名上游身份为操作者声明，容量注册的保守包络不是网关最大容量认证。模型容量须有来源/版本，未知时拒绝。私有根目录和显式模型配置先解析为真实路径，避免Windows跨盘别名导致原子替换失败。
+模型私有文件：model-settings.json；附加角色文件：model-roles.private.json。2026-11-16用户明确选择六个角色全部沿用主生成`deepseek-generation`（deepseek-flash / thinking enabled / high），理解/规划/修复/知识梳理也沿用主生成。前端保存的角色与同ID完整profile优先，私有附加文件只补未配置的默认值，不混合不同端点的凭据。当前旧私有角色覆盖已经备份后清空，分配只维护在model-settings.json。API不返回密钥。同模型/同族不能冒充跨族独立验证；同族复核仍执行，但在结果中保留MODEL_FAMILY_NOT_INDEPENDENT或等价审计缺口，不静默改接GLM/GPT，也不把该缺口当成普通执行门禁。历史调用身份和unknown回执不随配置改变。HTTP网关不提供TLS传输保护；别名上游身份为操作者声明，容量注册的保守包络不是网关最大容量认证。模型容量须有来源/版本，未知时拒绝。私有根目录和显式模型配置先解析为真实路径，避免Windows跨盘别名导致原子替换失败。
 
 GPT推理输出预留按[官方Chat参数](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)发送max_completion_tokens；DeepSeek/GLM保持各自max_tokens。实际参数名和值均参与request_hash，提供方拒绝时不自动换参数重试；发送high/max不等于已经独立验证网关内部执行强度。
 

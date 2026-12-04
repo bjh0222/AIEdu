@@ -1,13 +1,50 @@
 import { expect, test } from "@playwright/test";
-import { IDS, SAMPLE, finding, location, mockBackend, runSnapshot, versionRead } from "./fixtures/build";
+import { createHash } from "node:crypto";
+import { IDS, SAMPLE, finding, location, mockBackend, runSnapshot, versionRead as fixtureVersionRead } from "./fixtures/build";
 
 // 方法标签：fixture（经 page.route 注入后端同形状响应）。只证明前端行为，不是 AT/DEV-G 专业通过证据。
 // 对应 AT-03-R01—R13（阅读器能力）与 AT-10 定位/过期。
+const versionRead = (...args: Parameters<typeof fixtureVersionRead>) => {
+  const value = fixtureVersionRead(...args);
+  return {
+    ...value,
+    export_binding: {
+      task_id: IDS.task,
+      artifact_id: IDS.artifact,
+      version_id: value.version_id,
+      run_id: IDS.run,
+      state_revision: 5,
+      checkpoint_hash: "d".repeat(64),
+      content_hash: value.content_hash,
+      quality_hash: value.quality_hash,
+      current_version_id: IDS.v2,
+      is_current: value.version_id === IDS.v2,
+    },
+  };
+};
 
 // Windows 剪贴板读回时把换行变成 CRLF；比较前只归一换行符，其余逐字相等。
 const clip = async (page: import("@playwright/test").Page) => {
   const raw = await page.evaluate(() => navigator.clipboard.readText());
   return raw.replace(/\r\n/g, "\n");
+};
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const chapter = (unitId: string, title: string, body: string, over: Record<string, unknown> = {}) => ({
+  unit_id: unitId,
+  artifact_role: "chapter",
+  artifact_roles: ["chapter"],
+  depends_on: [],
+  body,
+  content_hash: digest(body),
+  blob_hash: digest(body),
+  generation_state: "draft_ready",
+  title,
+  ...over,
+});
+const versionWithUnits = (units: ReturnType<typeof chapter>[]) => {
+  const base = versionRead(IDS.v2, 2, units[0]?.body ?? "", []);
+  return { ...base, content_hash: digest(units.map((unit) => unit.body).join("\n")), content: { ...base.content, units } };
 };
 
 async function open(page: import("@playwright/test").Page, opts: { findings?: unknown[] } = {}) {
@@ -247,6 +284,89 @@ D. 这是用于验证内容明显超过可用宽度的第四个长选项，必�
     await expect(page.locator(".wiki-missing")).toContainText("目标不存在");
     expect(await page.locator('a[href^="#wiki"]').count()).toBe(0); // 没有残留的占位链接
     await expect(page.locator(".prose")).not.toContainText("[[");   // 悬空双链 = 0
+  });
+
+  test("ReaderTarget：跨 unit wiki 切换、等待渲染、定位标题并同步 URL/历史", async ({ page }) => {
+    const firstFiller = Array.from({ length: 28 }, (_, index) => `第一章填充段落 ${index + 1}：用于验证目标标题可滚动到顶部。`).join("\n\n");
+    const first = `# 第一章\n\n继续阅读[[第二章#方法|方法]]。\n\n${firstFiller}\n\n## 本章小结\n\n${firstFiller}\n\n第一章结束。`;
+    const filler = Array.from({ length: 28 }, (_, index) => `第二章填充段落 ${index + 1}：用于验证滚动定位。`).join("\n\n");
+    const second = `# 第二章\n\n${filler}\n\n## 方法\n\n目标正文。\n\n${filler}`;
+    const units = [chapter("unit-one", "第一章", first), chapter("unit-two", "第二章", second)];
+    const version = versionWithUnits(units);
+    await mockBackend(page, { snapshot: () => runSnapshot({ units }), versions: { [IDS.v2]: version } });
+    await page.goto(`/tasks/${IDS.task}/read?unit=unit-one#${encodeURIComponent("本章小结")}`);
+    await expect.poll(() => page.locator(".prose h2", { hasText: "本章小结" }).evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(220);
+    await expect(page.locator(".prose h1")).toContainText("第一章");
+    const historyBefore = await page.evaluate(() => history.length);
+
+    await page.locator("a.wiki-link", { hasText: "方法" }).click();
+    await expect(page.locator(".prose h1")).toContainText("第二章");
+    await expect.poll(() => new URL(page.url()).searchParams.get("unit")).toBe("unit-two");
+    const historyAfter = await page.evaluate(() => ({ length: window.history.length, unit: (window.history.state as Record<string, unknown> | null)?.__aieduReaderUnit }));
+    expect(historyAfter.length).toBeGreaterThan(historyBefore);
+    expect(historyAfter.unit).toBe("unit-two");
+    const heading = page.locator(".prose h2", { hasText: "方法" });
+    await expect.poll(() => heading.evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(220);
+
+    await page.goBack();
+    await expect(page.locator(".prose h1")).toContainText("第一章");
+    await expect.poll(() => new URL(page.url()).searchParams.get("unit")).toBe("unit-one");
+    expect(new URL(page.url()).hash).toBe(`#${encodeURIComponent("本章小结")}`);
+    await expect.poll(() => page.locator(".prose h2", { hasText: "本章小结" }).evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(220);
+  });
+
+  test("ReaderTarget：同 unit 标题链只滚动，不增加历史", async ({ page }) => {
+    const filler = Array.from({ length: 24 }, (_, index) => `同章填充段落 ${index + 1}。`).join("\n\n");
+    const body = `# 第一章\n\n[[目标节|跳到目标]]\n\n${filler}\n\n## 目标节\n\n目标正文。\n\n${filler}`;
+    const units = [chapter("unit-one", "第一章", body)];
+    const version = versionWithUnits(units);
+    await mockBackend(page, { snapshot: () => runSnapshot({ units }), versions: { [IDS.v2]: version } });
+    await page.goto(`/tasks/${IDS.task}/read?unit=unit-one`);
+    const before = await page.evaluate(() => ({ length: window.history.length, unit: (window.history.state as Record<string, unknown> | null)?.__aieduReaderUnit }));
+    await page.locator("a.wiki-link", { hasText: "跳到目标" }).click();
+    await expect.poll(() => page.locator(".prose h2", { hasText: "目标节" }).evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(220);
+    const after = await page.evaluate(() => ({ length: window.history.length, unit: (window.history.state as Record<string, unknown> | null)?.__aieduReaderUnit }));
+    expect(page.url()).toContain("unit=unit-one");
+    expect(after).toEqual({ length: before.length, unit: "unit-one" });
+  });
+
+  test("ReaderTarget：无效 unit 明确提示并回退第一章", async ({ page }) => {
+    const units = [chapter("unit-one", "第一章", "# 第一章\n\n正文。")];
+    const version = versionWithUnits(units);
+    await mockBackend(page, { snapshot: () => runSnapshot({ units }), versions: { [IDS.v2]: version } });
+    await page.goto(`/tasks/${IDS.task}/read?unit=missing-unit`);
+    await expect(page.locator(".reader-target-notice")).toContainText("未找到目标章节");
+    await expect(page.locator(".prose h1")).toContainText("第一章");
+    await expect.poll(() => new URL(page.url()).searchParams.get("unit")).toBe("unit-one");
+  });
+
+  test("URI 安全：非法图片/wiki 降级，编码中文映射成功，外部图片不请求", async ({ page }) => {
+    const body = `# URI 安全\n\n![坏图](bad%ZZ.png)\n\n[[坏%ZZ]]\n\n[[%E6%96%B9%E6%B3%95|编码目标]]\n\n![中文图](%E5%9B%BE%E7%89%87.png)\n\n![外链](https://example.com/never.png)\n\n## 方法\n\n目标正文。`;
+    const units = [chapter("unit-one", "第一章", body, {
+      assets: [{ original_ref: "图片.png", blob_hash: "a".repeat(64) }],
+    })];
+    const version = versionWithUnits(units);
+    await mockBackend(page, { snapshot: () => runSnapshot({ units }), versions: { [IDS.v2]: version } });
+    await page.route("**/api/v2/external-assets/**", (route) => route.fulfill({
+      status: 200,
+      contentType: "image/png",
+      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+    }));
+    let externalRequests = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).hostname === "example.com") externalRequests += 1;
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+
+    await page.goto(`/tasks/${IDS.task}/read?unit=unit-one`);
+    await expect(page.locator(".prose .img-blocked", { hasText: "图片引用无效" })).toBeVisible();
+    await expect(page.locator(".prose .wiki-missing", { hasText: "引用无效" })).toBeVisible();
+    await expect(page.locator(".prose a.wiki-link", { hasText: "编码目标" })).toHaveCount(1);
+    await expect(page.locator(".prose img")).toHaveCount(1);
+    await page.waitForTimeout(300);
+    expect(externalRequests).toBe(0);
+    expect(errors).toEqual([]);
   });
 
   test("R12 安全：脚本/事件属性/危险协议不执行，#标签不生效", async ({ page }) => {

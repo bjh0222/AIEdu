@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { api, isRun } from "@/lib/v2/api";
+import { api, isRun, type VersionBinding } from "@/lib/v2/api";
 import type { RunSnapshot, CallSnapshot } from "@/lib/v2/contracts.generated";
 import { ApiError, UnknownOutcomeError, clearPending, explain, getReceipt, newKey, pendingActions } from "@/lib/v2/client";
 import { useSnapshot } from "@/lib/v2/use-snapshot";
 import { STAGE_LABEL, STAGE_ORDER, activeRunStage, callCostsText, callFailureText, deliveryBadge, limitText, reasonText, runBadge, seconds, stageText } from "@/lib/v2/status";
 import { BadgeView } from "@/components/ui/Badge";
+import EvidenceNotice from "@/components/ui/EvidenceNotice";
 import { useToast } from "@/components/ui/Toast";
 import ExportDialog from "./ExportDialog";
 import KnowledgeMap from "./KnowledgeMap";
@@ -25,6 +26,8 @@ export default function Workbench({ taskId }: { taskId: string }) {
   const [pauseKey, setPauseKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportBinding, setExportBinding] = useState<VersionBinding | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [quarantineBusy, setQuarantineBusy] = useState("");
   const [quarantineKey, setQuarantineKey] = useState<string | null>(null);
@@ -237,7 +240,9 @@ export default function Workbench({ taskId }: { taskId: string }) {
       <>
         <div className="crumbs"><Link href="/">任务</Link><span aria-hidden="true">/</span><span aria-current="page">{t.title ?? "任务"}</span></div>
         <h1 className="title">{t.title ?? "任务"}</h1>
-        <div className="banner banner-warn" style={{ margin: "16px 0" }}><div><b>这个任务还没有开始生成。</b> 它保存为草稿，可能正在等你确认冲突。</div></div>
+        <div style={{ margin: "16px 0" }}>
+          <EvidenceNotice kind="draft" detail="这个任务还没有开始生成；保存为草稿，可能正在等你确认冲突。" />
+        </div>
         <section className="panel panel-pad">
           <h2 className="sub">你的原话</h2>
           <p style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>{t.raw_input}</p>
@@ -267,6 +272,24 @@ export default function Workbench({ taskId }: { taskId: string }) {
   const pausing = pauseUi === "requesting" && run.state !== "paused";
   const missing = missingRoles(run);
   const inflight = run.calls.filter((c) => c.status === "sent" || c.status === "authorized").length;
+  const artifactId = run.artifact_id;
+  const versionId = run.version_id;
+
+  async function openExport() {
+    if (!artifactId || !versionId || exportBusy) return;
+    setExportBusy(true);
+    setActionError("");
+    try {
+      const read = await api.version(artifactId, versionId);
+      if (!read.export_binding) throw new Error("服务端未返回固定版本导出绑定，暂不能下载。");
+      setExportBinding(read.export_binding);
+      setExportOpen(true);
+    } catch (e) {
+      setActionError(explain(e));
+    } finally {
+      setExportBusy(false);
+    }
+  }
 
   return (
     <>
@@ -285,9 +308,17 @@ export default function Workbench({ taskId }: { taskId: string }) {
           {canResume && <button className="btn btn-primary" onClick={() => void resume()} disabled={resumeBusy || Boolean(quarantineBusy) || visibleUnresolvedCalls.length > 0} aria-busy={resumeBusy || Boolean(quarantineBusy)}>{pendingRetryCalls.length ? `继续生成（含 ${pendingRetryCalls.length} 项重做）` : "继续生成"}</button>}
           {hasDraft && <Link className="btn" href={`/tasks/${taskId}/read?version=${run.version_id}`}>阅读草稿</Link>}
 
-          {hasDraft && <button className="btn" onClick={() => setExportOpen(true)}>下载</button>}
+          {hasDraft && <button className="btn" aria-busy={exportBusy} disabled={exportBusy} onClick={() => void openExport()}>{exportBusy ? "读取固定版本…" : "下载"}</button>}
         </div>
       </div>
+
+      {run.state === "completed" && (
+        <div style={{ marginBottom: 12 }}>
+          {run.quality.calibration_status === "calibrated"
+            ? <EvidenceNotice kind="completed" />
+            : <EvidenceNotice kind="uncalibrated" detail="运行已结束；完成不等于质量通过。检查器未校准，结论只作工程参考，不等于专业认证。" />}
+        </div>
+      )}
 
       {error && stale && <div className="banner banner-danger" role="alert" style={{ marginBottom: 12 }}><div><b>无法刷新状态。</b> {error} 下面是上次读取的内容，可能已过期。</div><button className="btn btn-sm" onClick={() => void refresh()}>重试</button></div>}
       {run.research_degradation && (
@@ -381,6 +412,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
       </>} />
       <section className="panel panel-pad saved-draft" aria-labelledby="h-draft">
           <h2 className="sub" id="h-draft">草稿</h2>
+          {hasDraft && <div style={{ marginBottom: 12 }}><EvidenceNotice kind="draft" compact detail="已保存内容可阅读和下载，不等于最终交付或质量通过。" /></div>}
           {units.length === 0 ? (
             <div className="empty panel"><p>{run.state === "queued" || run.state === "running" ? "尚无草稿。写好一个单元就可以先读。" : "没有已保存的内容。"}</p></div>
           ) : (
@@ -402,8 +434,8 @@ export default function Workbench({ taskId }: { taskId: string }) {
       </section>
       <RunEvidence taskId={taskId} runId={run.run_id} />
 
-      {hasDraft && (
-        <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} artifactId={run.artifact_id} versionId={run.version_id!} versionLabel="当前版本" revision={run.state_revision} taskId={taskId} runId={run.run_id} checkpointHash={run.checkpoint_hash} deliveryDecision={run.delivery_decision} refresh={refresh} />
+      {exportOpen && exportBinding && (
+        <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} binding={exportBinding} versionLabel="当前版本" deliveryDecision={run.delivery_decision} refresh={refresh} />
       )}
     </>
   );

@@ -3,10 +3,40 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Capabilities } from "@/lib/v2/api";
-import { ApiError, UnknownOutcomeError, explain, getReceipt, newKey, act } from "@/lib/v2/client";
+import { api, type Capabilities, type StartResult } from "@/lib/v2/api";
+import { ApiError, act, explain, getReceipt, isUnknownActionOutcome, sha256Hex, type Receipt } from "@/lib/v2/client";
+import { useActionReceipts } from "@/lib/v2/use-action-receipt";
+import {
+  clearComposeDraft,
+  createComposeDraft,
+  loadActiveComposeDraft,
+  mutateComposeDraft,
+  newComposeId,
+  type ComposeContent,
+  type ComposeDraft,
+  type ComposeMaterial,
+  type ComposeStep,
+} from "@/lib/v2/compose-draft";
+import ActionReceiptNotice from "@/components/ui/ActionReceiptNotice";
 
 type Conflict = { code?: string; artifact_role?: string; scene?: string; [k: string]: unknown };
+type PolishResponse = {
+  polished_prompt: string;
+  pending_decisions?: string[];
+  warnings?: string[];
+};
+type MaterialSnapshot = { cacheKey: string; file: File; hash: string; bytes: ArrayBuffer };
+type Recovery<T> =
+  | { state: "not_needed" }
+  | { state: "recovered"; response: T }
+  | { state: "retry" }
+  | { state: "blocked" };
+
+function pendingPlaceholder(item: string): string {
+  return item.startsWith("【待裁决｜") ? item : `【待裁决｜大方向事项】${item}`;
+}
+
+const START_ACTION_KINDS = ["task_start", "create_task", "upload_material", "patch_input", "confirm", "start_run"] as const;
 
 const SCENE_TEXT: Record<string, string> = {
   default_tutorial: "通用教程", knowledge_tutorial: "知识讲解", practical_tutorial: "实践操作", reading_guide: "阅读指引",
@@ -20,9 +50,103 @@ function conflictText(c: Conflict): string {
   return `需要你确认：${c.code ?? "未命名的冲突"}`;
 }
 
+function bodyOfContent(content: ComposeContent): Record<string, unknown> {
+  const body: Record<string, unknown> = { raw_input: content.rawInput, mode: "configured" };
+  if (content.title.trim()) body.title = content.title.trim();
+  if (content.domain) body.domain_key = content.domain;
+  if (content.scope) body.generation_scope = content.scope;
+  if (content.scene) body.spec_bindings = [{ artifact_role: content.scene === "exam_paper" ? "paper" : content.scene === "exercise" ? "exercise" : "tutorial", scene: content.scene }];
+  body.execution_policy = {
+    structured_arrangement: true,
+    quality_loop: true,
+    task_adaptive_format: true,
+    quality_profile: "correctness_only.v1",
+    criterion_assessment: false,
+    quality_layers: { correctness: true, completeness: false, quality_specific: false },
+    optimization_policy: {
+      policy_version: "aiedu.repair.v2",
+      enabled: true,
+      max_attempts_per_finding: 2,
+      max_repair_rounds_per_run: 2,
+      root_call_budget: content.callBudget,
+    },
+  };
+  if (content.research) {
+    body.research_request = {
+      enabled: true,
+      public_topic: {
+        domain_key: content.domain || null,
+        scene: content.scene || null,
+        requested_artifacts: content.scene
+          ? [content.scene === "exam_paper" ? "paper" : content.scene === "exercise" ? "exercise" : "tutorial"]
+          : ["tutorial"],
+      },
+    };
+  }
+  return body;
+}
+
+function inputOfBody(body: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...Object.fromEntries(Object.entries(body).filter(([key]) => key !== "mode")),
+    title: (body.title as string) ?? "新学习任务",
+  };
+}
+
+function addUnique<T>(values: T[], value: T): T[] {
+  return values.includes(value) ? values : [...values, value];
+}
+
+function addStep(steps: ComposeStep[], step: ComposeStep): ComposeStep[] {
+  return steps.includes(step) ? steps : [...steps, step];
+}
+
+function withPending(draft: ComposeDraft, key: string): ComposeDraft {
+  return { ...draft, pendingKeys: addUnique(draft.pendingKeys, key) };
+}
+
+function withoutPending(draft: ComposeDraft, key: string): ComposeDraft {
+  return { ...draft, pendingKeys: draft.pendingKeys.filter((item) => item !== key) };
+}
+
+function responseObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+function receiptResponse<T>(receipt: Receipt): T | null {
+  const response = responseObject(receipt).response;
+  return response && typeof response === "object" ? response as T : null;
+}
+
+function receiptFailure(receipt: Receipt): string {
+  const error = responseObject(receipt).error;
+  if (error && typeof error === "object") {
+    const message = responseObject(error).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return "原操作已明确失败。";
+}
+
+function materialFileKey(file: File): string {
+  return `${file.name}\u0000${file.size}\u0000${file.lastModified}\u0000${file.type}`;
+}
+
+function materialProgressLabel(material: ComposeMaterial): string {
+  if (material.sourceId) return "已上传";
+  if (material.state === "unknown") return "回执未知";
+  if (material.state === "failed") return "待重试";
+  return "待续传";
+}
+
+function missingStepLabel(draft: ComposeDraft): string {
+  if (!draft.taskId) return draft.materials.length ? "创建任务" : "创建并启动任务";
+  if (draft.materials.some((item) => !item.sourceId)) return "上传资料";
+  if (!draft.completedSteps.includes("patch_input")) return "写入任务输入";
+  if (!draft.completedSteps.includes("confirm")) return "确认任务";
+  return "启动生成";
+}
 export default function NewTask() {
   const router = useRouter();
-  // 2026-11-22 轮3：需求框在任何触发下都不自动填充；仅保留灰色占位提示。
   const [text, setText] = useState("");
   const [title, setTitle] = useState("");
   const [caps, setCaps] = useState<Capabilities | null>(null);
@@ -33,190 +157,658 @@ export default function NewTask() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [polishing, setPolishing] = useState(false);
-  const [polishError, setPolishError] = useState("");
-  const [polishNotes, setPolishNotes] = useState<{ assumptions: string[]; warnings: string[] } | null>(null);
-  const [polishUnknownKey, setPolishUnknownKey] = useState<string | null>(null);
-  const [unknownKey, setUnknownKey] = useState<string | null>(null);
+  const [pendingDecisions, setPendingDecisions] = useState<string[]>([]);
   const [conflicts, setConflicts] = useState<{ taskId: string; list: Conflict[] } | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [research, setResearch] = useState(true);
   const [callBudget, setCallBudget] = useState<number | null>(null);
-  const keyRef = useRef<string>("");
-  const bodyRef = useRef<string>("");
+  const [draft, setDraft] = useState<ComposeDraft | null>(null);
+  const [draftNotice, setDraftNotice] = useState("");
+
+  const draftRef = useRef<ComposeDraft | null>(null);
+  const materialCacheRef = useRef(new Map<string, MaterialSnapshot>());
+  const startInFlightRef = useRef(false);
+  const restoredRef = useRef(false);
+
+  function rememberDraft(next: ComposeDraft | null) {
+    draftRef.current = next;
+    setDraft(next);
+    return next;
+  }
+
+  function applyDraftToForm(value: ComposeDraft) {
+    setText(value.content.rawInput);
+    setTitle(value.content.title);
+    setDomain(value.content.domain);
+    setScene(value.content.scene);
+    setScope(value.content.scope);
+    setResearch(value.content.research);
+    setCallBudget(value.content.callBudget);
+    setPendingDecisions([]);
+  }
 
   useEffect(() => {
     api.capabilities().then(setCaps).catch((e) => setCapsError(explain(e)));
   }, []);
 
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    const restored = loadActiveComposeDraft();
+    if (!restored) return;
+    rememberDraft(restored);
+    applyDraftToForm(restored);
+  }, []);
+
   const paidOk = caps?.paid_calls_enabled ?? false;
   const materialsReady = caps?.materials.resource_policy_status === "ready";
-  // S10: 用户端只有真实生成。paid_calls_enabled=false 时显示无法开始，
-  // 不再自动降级 demo；demo 只保留给 AI 测试/基准/内部验证。
-  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !polishing && !unknownKey && !polishUnknownKey
-    && (files.length === 0 || materialsReady)
-    && (callBudget === null || Number.isInteger(callBudget) && callBudget > 0);
   const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
 
-  function bodyOf() {
-    const body: Record<string, unknown> = { raw_input: text, mode: "configured" };
-    if (title.trim()) body.title = title.trim();
-    if (domain) body.domain_key = domain;
-    if (scope) body.generation_scope = scope;
-    if (scene) body.spec_bindings = [{ artifact_role: scene === "exam_paper" ? "paper" : scene === "exercise" ? "exercise" : "tutorial", scene }];
-    {
-      body.execution_policy = { structured_arrangement: true, quality_loop: true,
-        task_adaptive_format: true,
-        quality_profile: "correctness_only.v1",
-        criterion_assessment: false,
-        quality_layers: { correctness: true, completeness: false, quality_specific: false },
-        optimization_policy: { policy_version: "aiedu.repair.v2", enabled: true,
-          max_attempts_per_finding: 2, max_repair_rounds_per_run: 2, root_call_budget: callBudget } };
-      if (research) {
-        // 研究请求只携带可公开的结构化标签。用户原话可能包含私有资料、
-        // 学习背景或内部标识，不能被当作公开检索主题发送给模型/索引服务。
-        body.research_request = {
-          enabled: true,
-          public_topic: {
-            domain_key: domain || null,
-            scene: scene || null,
-            requested_artifacts: scene
-              ? [scene === "exam_paper" ? "paper" : scene === "exercise" ? "exercise" : "tutorial"]
-              : ["tutorial"],
-          },
-        };
-      }
-    }
-    return body;
+  function currentContent(): ComposeContent {
+    return { rawInput: text, title, domain, scene, scope, research, callBudget };
   }
 
-  async function start() {
+  function updateDraft(composeId: string, update: (value: ComposeDraft) => ComposeDraft): ComposeDraft | null {
+    const next = mutateComposeDraft(composeId, update);
+    return next ? rememberDraft(next) : null;
+  }
+
+  function applyReceiptToDraft(kind: string, key: string, taskId: string | null, response: unknown) {
+    const active = draftRef.current;
+    if (!active) return null;
+    const value = responseObject(response);
+    return updateDraft(active.composeId, (current) => {
+      let next = withoutPending(current, key);
+      if (kind === "create_task" || kind === "task_start") {
+        if (typeof value.task_id !== "string") return next;
+        next = {
+          ...next,
+          taskId: value.task_id,
+          inputRevision: typeof value.input_revision === "number" ? value.input_revision : next.inputRevision ?? 1,
+          contextHash: typeof value.context_hash === "string" ? value.context_hash : next.contextHash,
+          runId: typeof value.run_id === "string" ? value.run_id : next.runId,
+          taskState: typeof value.task_state === "string" ? value.task_state : next.taskState,
+          completedSteps: addStep(next.completedSteps, kind as ComposeStep),
+        };
+      } else if (kind === "upload_material") {
+        if (typeof value.source_id !== "string") return next;
+        const material = next.materials.find((item) => item.uploadKey === key);
+        if (!material) return next;
+        next = {
+          ...next,
+          materialIds: addUnique(next.materialIds, value.source_id),
+          materialHashes: addUnique(next.materialHashes, material.hash),
+          materials: next.materials.map((item) => item.hash === material.hash ? { ...item, sourceId: value.source_id as string, state: "uploaded", error: undefined } : item),
+          completedSteps: addStep(next.completedSteps, "upload_material"),
+        };
+      } else if (kind === "patch_input") {
+        next = {
+          ...next,
+          inputRevision: typeof value.input_revision === "number" ? value.input_revision : next.inputRevision,
+          contextHash: typeof value.context_hash === "string" ? value.context_hash : next.contextHash,
+          taskState: typeof value.task_state === "string" ? value.task_state : next.taskState,
+          confirmedContextHash: null,
+          confirmedRevision: null,
+          completedSteps: addStep(next.completedSteps, "patch_input"),
+        };
+      } else if (kind === "confirm") {
+        next = {
+          ...next,
+          confirmedRevision: typeof value.input_revision === "number" ? value.input_revision : next.confirmedRevision,
+          confirmedContextHash: typeof value.context_hash === "string" ? value.context_hash : next.confirmedContextHash,
+          taskState: typeof value.task_state === "string" ? value.task_state : next.taskState,
+          completedSteps: addStep(next.completedSteps, "confirm"),
+        };
+      } else if (kind === "start_run") {
+        next = {
+          ...next,
+          runId: typeof value.run_id === "string" ? value.run_id : next.runId,
+          taskState: typeof value.task_state === "string" ? value.task_state : next.taskState,
+          completedSteps: addStep(next.completedSteps, "start_run"),
+        };
+      }
+      return { ...next, failedStep: null, failureKind: null, status: "active", lastError: null, taskId: taskId ?? next.taskId };
+    });
+  }
+
+  function completeComposeAndNavigate(taskId: string) {
+    const active = draftRef.current;
+    if (active) clearComposeDraft(active.composeId);
+    rememberDraft(null);
+    setConflicts(null);
+    setError("");
+    router.push(`/tasks/${taskId}`);
+  }
+
+  const polishReceipts = useActionReceipts({
+    kinds: ["prompt_polish"],
+    taskId: null,
+    onCompleted: ({ response }) => applyPolishResponse(response),
+  });
+  const startReceipts = useActionReceipts({
+    kinds: START_ACTION_KINDS,
+    onCompleted: ({ kind, key, taskId, response }) => {
+      applyReceiptToDraft(kind, key, taskId, response);
+      const value = responseObject(response);
+      if ((kind === "task_start" || kind === "start_run") && typeof value.task_id === "string") {
+        completeComposeAndNavigate(value.task_id);
+      } else if (kind === "start_run" && taskId) {
+        completeComposeAndNavigate(taskId);
+      }
+    },
+  });
+
+  const draftUploadedCount = draft?.materials.filter((item) => !!item.sourceId).length ?? 0;
+  const recoveryVisible = !!draft && !busy && (
+    !!draft.taskId || !!draft.failedStep || draft.pendingKeys.length > 0 || draft.status === "conflicts"
+  );
+  const draftMissingFiles = draft?.materials.filter((item) => !item.sourceId).length ?? 0;
+  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !polishing && !startReceipts.isBlocked() && !polishReceipts.isBlocked()
+    && (files.length === 0 || materialsReady)
+    && (callBudget === null || Number.isInteger(callBudget) && callBudget > 0);
+
+  async function materialSnapshots(selected: File[]): Promise<MaterialSnapshot[]> {
+    const output: MaterialSnapshot[] = [];
+    const seenHashes = new Set<string>();
+    for (const file of selected) {
+      const cacheKey = materialFileKey(file);
+      let cached = materialCacheRef.current.get(cacheKey);
+      if (!cached) {
+        const bytes = await file.arrayBuffer();
+        const hash = await sha256Hex(new Uint8Array(bytes));
+        cached = { cacheKey, file, hash, bytes };
+        materialCacheRef.current.set(cacheKey, cached);
+      }
+      if (!seenHashes.has(cached.hash)) {
+        seenHashes.add(cached.hash);
+        output.push(cached);
+      }
+    }
+    return output;
+  }
+
+  function mergeMaterials(composeId: string, current: ComposeMaterial[], snapshots: MaterialSnapshot[]): ComposeMaterial[] {
+    const next = current.map((item) => ({
+      ...item,
+      uploadKey: item.uploadKey || `${composeId}:material:${item.hash}`,
+    }));
+    for (const snapshot of snapshots) {
+      const existing = next.find((item) => item.hash === snapshot.hash);
+      if (existing) {
+        existing.name = snapshot.file.name;
+        existing.size = snapshot.file.size;
+        existing.lastModified = snapshot.file.lastModified;
+      } else {
+        next.push({
+          hash: snapshot.hash,
+          name: snapshot.file.name,
+          size: snapshot.file.size,
+          lastModified: snapshot.file.lastModified,
+          uploadKey: `${composeId}:material:${snapshot.hash}`,
+          sourceId: null,
+          state: "pending",
+        });
+      }
+    }
+    return next;
+  }
+
+  async function prepareDraft(): Promise<{ draft: ComposeDraft; snapshots: MaterialSnapshot[] }> {
+    const snapshots = await materialSnapshots(files);
+    const content = currentContent();
+    const active = draftRef.current ?? loadActiveComposeDraft();
+    if (active) {
+      const next = updateDraft(active.composeId, (value) => ({
+        ...value,
+        content,
+        materials: mergeMaterials(active.composeId, value.materials, snapshots),
+      }));
+      if (!next) throw new Error("无法恢复本地草稿");
+      return { draft: next, snapshots };
+    }
+    const composeId = newComposeId();
+    const created = createComposeDraft(composeId, content, mergeMaterials(composeId, [], snapshots));
+    rememberDraft(created);
+    setDraftNotice("");
+    return { draft: created, snapshots };
+  }
+
+  async function recoverPendingReceipt<T>(draftValue: ComposeDraft, kind: ComposeStep, key: string, taskId: string | null): Promise<Recovery<T>> {
+    if (!draftValue.pendingKeys.includes(key)) return { state: "not_needed" };
+    try {
+      const receipt = await getReceipt(key);
+      if (receipt.status === "completed") {
+        const response = receiptResponse<T>(receipt);
+        if (!response) {
+          updateDraft(draftValue.composeId, (value) => ({ ...value, status: "failed", failedStep: kind, failureKind: "unknown", lastError: "回执已完成，但缺少可恢复的结果。" }));
+          setError("回执已完成，但缺少可恢复的结果；没有重新提交请求。");
+          return { state: "blocked" };
+        }
+        startReceipts.markCompleted(kind, key, response, taskId);
+        return { state: "recovered", response };
+      }
+      if (receipt.status === "failed") {
+        const message = receiptFailure(receipt);
+        updateDraft(draftValue.composeId, (value) => ({
+          ...withoutPending(value, key),
+          status: "failed",
+          failedStep: kind,
+          failureKind: "failed",
+          lastError: message,
+        }));
+        startReceipts.markFailed(kind, key, message, taskId);
+        return { state: "retry" };
+      }
+      const message = receipt.status === "running" ? "原操作仍在进行，请稍后继续查询。" : "尚未确认原操作结果，不会重复提交。";
+      updateDraft(draftValue.composeId, (value) => ({ ...value, status: "failed", failedStep: kind, failureKind: "unknown", lastError: message }));
+      startReceipts.markUnknown(kind, key, message, taskId);
+      setError(message);
+      return { state: "blocked" };
+    } catch (e) {
+      const message = `回执查询失败，原操作结果仍未知：${explain(e)}`;
+      updateDraft(draftValue.composeId, (value) => ({ ...value, status: "failed", failedStep: kind, failureKind: "unknown", lastError: message }));
+      startReceipts.markUnknown(kind, key, message, taskId);
+      setError(message);
+      return { state: "blocked" };
+    }
+  }
+
+  async function runComposeStep<T>(
+    draftValue: ComposeDraft,
+    kind: ComposeStep,
+    key: string,
+    taskId: string | null,
+    prepare: (value: ComposeDraft) => ComposeDraft,
+    run: () => Promise<T>,
+    succeed: (value: ComposeDraft, result: T) => ComposeDraft,
+  ): Promise<T> {
+    updateDraft(draftValue.composeId, (value) => withPending({
+      ...prepare(value),
+      status: "active",
+      failedStep: null,
+      failureKind: null,
+      lastError: null,
+    }, key));
+    startReceipts.begin(kind, key, taskId);
+    try {
+      const result = await run();
+      updateDraft(draftValue.composeId, (value) => ({
+        ...succeed(value, result),
+        pendingKeys: withoutPending(value, key).pendingKeys,
+        status: "active",
+        failedStep: null,
+        failureKind: null,
+        lastError: null,
+      }));
+      startReceipts.markCompleted(kind, key, result, taskId);
+      return result;
+    } catch (e) {
+      const unknown = isUnknownActionOutcome(e);
+      const message = explain(e);
+      updateDraft(draftValue.composeId, (value) => ({
+        ...(unknown ? value : withoutPending(value, key)),
+        status: "failed",
+        failedStep: kind,
+        failureKind: unknown ? "unknown" : "failed",
+        lastError: message,
+      }));
+      if (unknown) startReceipts.markUnknown(kind, key, message, taskId);
+      else startReceipts.markFailed(kind, key, message, taskId);
+      throw e;
+    }
+  }
+
+  function applyCreated(draftValue: ComposeDraft, result: StartResult): ComposeDraft {
+    return {
+      ...draftValue,
+      taskId: result.task_id,
+      inputRevision: result.input_revision ?? draftValue.inputRevision ?? 1,
+      contextHash: result.context_hash ?? draftValue.contextHash,
+      taskState: result.task_state ?? draftValue.taskState ?? "draft",
+      completedSteps: addStep(draftValue.completedSteps, "create_task"),
+    };
+  }
+
+  function applyUploaded(draftValue: ComposeDraft, material: ComposeMaterial, sourceId: string): ComposeDraft {
+    return {
+      ...draftValue,
+      materialIds: addUnique(draftValue.materialIds, sourceId),
+      materialHashes: addUnique(draftValue.materialHashes, material.hash),
+      materials: draftValue.materials.map((item) => item.hash === material.hash ? { ...item, sourceId, state: "uploaded", error: undefined } : item),
+      completedSteps: addStep(draftValue.completedSteps, "upload_material"),
+    };
+  }
+
+  async function executeDirectStart(composeId: string) {
+    const active = draftRef.current;
+    if (!active) return;
+    const key = `${composeId}:start`;
+    const recovered = await recoverPendingReceipt<StartResult>(active, "task_start", key, null);
+    if (recovered.state === "blocked") return;
+    let result: StartResult;
+    if (recovered.state === "recovered") {
+      result = recovered.response;
+      applyReceiptToDraft("task_start", key, null, result);
+    } else {
+      result = await runComposeStep(
+        active, "task_start", key, null,
+        (value) => value,
+        () => api.taskStart(bodyOfContent(active.content) as never, key),
+        (value, started) => ({ ...applyCreated(value, started), runId: started.run_id }),
+      );
+    }
+    if (result.conflicts && result.conflicts.length) {
+      updateDraft(composeId, (value) => ({
+        ...value,
+        taskId: result.task_id,
+        status: "conflicts",
+        taskState: result.task_state ?? value.taskState,
+        failedStep: null,
+        failureKind: null,
+        lastError: "需要你确认模式或规范冲突。",
+      }));
+      setConflicts({ taskId: result.task_id, list: result.conflicts as Conflict[] });
+      return;
+    }
+    completeComposeAndNavigate(result.task_id);
+  }
+
+  async function executeMaterialCompose(composeId: string, snapshots: MaterialSnapshot[]) {
+    let active = draftRef.current;
+    if (!active) return;
+    let taskId = active.taskId;
+    let created: StartResult | null = null;
+
+    if (!taskId) {
+      const createKey = `${composeId}:create`;
+      const recovered = await recoverPendingReceipt<StartResult>(active, "create_task", createKey, null);
+      if (recovered.state === "blocked") return;
+      if (recovered.state === "recovered") {
+        created = recovered.response;
+        applyReceiptToDraft("create_task", createKey, null, created);
+      } else {
+        const input = inputOfBody(bodyOfContent(active.content));
+        created = await runComposeStep(
+          active, "create_task", createKey, null,
+          (value) => value,
+          () => api.createTask(input as never, createKey),
+          applyCreated,
+        );
+      }
+      taskId = created.task_id;
+    }
+
+    active = draftRef.current;
+    if (!active || !taskId) throw new Error("任务已创建，但本地草稿没有恢复任务引用");
+
+    const snapshotByHash = new Map(snapshots.map((snapshot) => [snapshot.hash, snapshot]));
+    for (const material of [...active.materials]) {
+      if (material.sourceId) continue;
+      const snapshot = snapshotByHash.get(material.hash);
+      if (!snapshot) {
+        const message = `请重新选择“${material.name}”或内容相同的文件后继续；已上传资料不会重复上传。`;
+        updateDraft(composeId, (value) => ({
+          ...value,
+          status: "failed",
+          failedStep: "upload_material",
+          failureKind: "failed",
+          lastError: message,
+        }));
+        setError(message);
+        return;
+      }
+
+      const recovered = await recoverPendingReceipt<{ source_id: string }>(active, "upload_material", material.uploadKey, taskId);
+      if (recovered.state === "blocked") return;
+      if (recovered.state === "recovered") {
+        applyReceiptToDraft("upload_material", material.uploadKey, taskId, recovered.response);
+      } else {
+        const revision = active.inputRevision ?? 1;
+        try {
+          await runComposeStep(
+            active, "upload_material", material.uploadKey, taskId,
+            (value) => ({
+              ...value,
+              materials: value.materials.map((item) => item.hash === material.hash ? { ...item, state: "pending", error: undefined } : item),
+            }),
+            () => act<{ source_id: string }>("POST", `/tasks/${taskId}/materials`, null, {
+              kind: "upload_material",
+              taskId,
+              expectedRevision: revision,
+              key: material.uploadKey,
+            }, {
+              rawBody: snapshot.bytes,
+              headers: {
+                "X-Filename-UTF8": encodeURIComponent(snapshot.file.name),
+                "X-Expected-Revision": String(revision),
+                "Content-Type": "application/octet-stream",
+              },
+              bodyForHash: { name: snapshot.file.name, sha256: snapshot.hash },
+            }),
+            (value, result) => applyUploaded(value, material, result.source_id),
+          );
+        } catch (e) {
+          const unknown = isUnknownActionOutcome(e);
+          updateDraft(composeId, (value) => ({
+            ...value,
+            materials: value.materials.map((item) => item.hash === material.hash ? {
+              ...item,
+              state: unknown ? "unknown" : "failed",
+              error: explain(e),
+            } : item),
+          }));
+          throw e;
+        }
+      }
+      active = draftRef.current;
+      if (!active) return;
+    }
+
+    active = draftRef.current;
+    if (!active) return;
+    const allUploaded = active.materials.every((item) => !!item.sourceId);
+    if (!allUploaded) throw new Error("仍有资料尚未上传，不能写入任务输入");
+    updateDraft(composeId, (value) => ({ ...value, completedSteps: addStep(value.completedSteps, "upload_material") }));
+
+    active = draftRef.current;
+    if (!active || !taskId) return;
+    const revision = active.inputRevision ?? 1;
+    const patchBody = {
+      expected_revision: revision,
+      input: { ...inputOfBody(bodyOfContent(active.content)), material_ids: active.materialIds.slice() },
+    };
+    const patchKey = `${composeId}:patch:${revision}:${(await sha256Hex(JSON.stringify(patchBody))).slice(0, 16)}`;
+    const recoveredPatch = await recoverPendingReceipt<StartResult>(active, "patch_input", patchKey, taskId);
+    if (recoveredPatch.state === "blocked") return;
+    let patched: StartResult;
+    if (recoveredPatch.state === "recovered") {
+      patched = recoveredPatch.response;
+      applyReceiptToDraft("patch_input", patchKey, taskId, patched);
+    } else {
+      patched = await runComposeStep(
+        active, "patch_input", patchKey, taskId,
+        (value) => value,
+        () => api.patchInput(taskId as string, patchBody as never, patchKey),
+        (value, result) => ({
+          ...value,
+          inputRevision: result.input_revision ?? revision,
+          contextHash: result.context_hash ?? value.contextHash,
+          taskState: result.task_state ?? "draft",
+          confirmedContextHash: null,
+          confirmedRevision: null,
+          completedSteps: addStep(value.completedSteps, "patch_input"),
+        }),
+      );
+    }
+    if (patched.task_state === "awaiting_input") {
+      updateDraft(composeId, (value) => ({
+        ...value,
+        status: "conflicts",
+        taskState: "awaiting_input",
+        failedStep: null,
+        failureKind: null,
+        lastError: "需要你确认模式或规范冲突。",
+      }));
+      setConflicts({ taskId, list: (patched.conflicts as Conflict[]) ?? [] });
+      return;
+    }
+
+    active = draftRef.current;
+    if (!active || !taskId) return;
+    const patchRevision = patched.input_revision ?? active.inputRevision ?? revision + 1;
+    const patchContextHash = patched.context_hash ?? active.contextHash;
+    if (!patchContextHash) throw new Error("任务输入已保存，但缺少确认所需的上下文 hash");
+    const confirmBody = { expected_revision: patchRevision, context_hash: patchContextHash };
+    const confirmKey = `${composeId}:confirm:${patchRevision}:${patchContextHash.slice(0, 16)}`;
+    const recoveredConfirm = await recoverPendingReceipt<StartResult>(active, "confirm", confirmKey, taskId);
+    if (recoveredConfirm.state === "blocked") return;
+    let confirmed: StartResult;
+    if (recoveredConfirm.state === "recovered") {
+      confirmed = recoveredConfirm.response;
+      applyReceiptToDraft("confirm", confirmKey, taskId, confirmed);
+    } else {
+      confirmed = await runComposeStep(
+        active, "confirm", confirmKey, taskId,
+        (value) => value,
+        () => api.confirm(taskId as string, confirmBody, confirmKey),
+        (value, result) => ({
+          ...value,
+          confirmedRevision: result.input_revision ?? patchRevision,
+          confirmedContextHash: result.context_hash ?? patchContextHash,
+          taskState: result.task_state ?? "confirmed",
+          completedSteps: addStep(value.completedSteps, "confirm"),
+        }),
+      );
+    }
+
+    active = draftRef.current;
+    if (!active || !taskId) return;
+    const confirmedRevision = confirmed.input_revision ?? active.confirmedRevision ?? patchRevision;
+    const confirmedContextHash = confirmed.context_hash ?? active.confirmedContextHash ?? patchContextHash;
+    const runBody = { expected_revision: confirmedRevision, confirmed_context_hash: confirmedContextHash, mode: "configured" as const };
+    const runKey = `${composeId}:run:${confirmedRevision}:${confirmedContextHash.slice(0, 16)}`;
+    const recoveredRun = await recoverPendingReceipt<StartResult>(active, "start_run", runKey, taskId);
+    if (recoveredRun.state === "blocked") return;
+    if (recoveredRun.state === "recovered") {
+      applyReceiptToDraft("start_run", runKey, taskId, recoveredRun.response);
+    } else {
+      await runComposeStep(
+        active, "start_run", runKey, taskId,
+        (value) => value,
+        () => api.startRun(taskId as string, runBody, runKey),
+        (value, result) => ({
+          ...value,
+          runId: result.run_id,
+          taskState: result.task_state ?? "running",
+          completedSteps: addStep(value.completedSteps, "start_run"),
+        }),
+      );
+    }
+    completeComposeAndNavigate(taskId);
+  }
+
+  async function submitCompose() {
+    if (startInFlightRef.current) return;
+    startInFlightRef.current = true;
     setBusy(true);
     setError("");
     setConflicts(null);
+    setDraftNotice("");
     try {
-      const body = bodyOf();
-      // 同一份输入重试复用同一个幂等键；内容变了才换新键。
-      const fileHashes = await Promise.all(files.map(async (f) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()))).map((b) => b.toString(16).padStart(2, "0")).join("")));
-      const signature = JSON.stringify({ body, files: files.map((f, i) => ({ name: f.name, hash: fileHashes[i] })) });
-      if (!keyRef.current || bodyRef.current !== signature) {
-        keyRef.current = newKey();
-        bodyRef.current = signature;
-      }
-      if (files.length > 0) await startWithMaterials(body);
-      else {
-        const result = await api.taskStart(body as never, keyRef.current);
-        await afterStart(result);
-      }
+      const prepared = await prepareDraft();
+      if (prepared.draft.materials.length > 0) await executeMaterialCompose(prepared.draft.composeId, prepared.snapshots);
+      else await executeDirectStart(prepared.draft.composeId);
     } catch (e) {
-      if (e instanceof UnknownOutcomeError) setUnknownKey(e.key);
       setError(explain(e));
     } finally {
+      startInFlightRef.current = false;
       setBusy(false);
     }
   }
 
-  async function afterStart(result: { task_id: string; run_id: string | null; conflicts?: unknown[] }) {
-    if (result.conflicts && result.conflicts.length) {
-      setConflicts({ taskId: result.task_id, list: result.conflicts as Conflict[] });
-      return;
+  async function resumeDraft() {
+    if (startInFlightRef.current) return;
+    startInFlightRef.current = true;
+    setBusy(true);
+    setError("");
+    setDraftNotice("");
+    try {
+      const active = draftRef.current ?? loadActiveComposeDraft();
+      if (!active) {
+        setError("没有可继续的草稿。");
+        return;
+      }
+      const snapshots = await materialSnapshots(files);
+      const next = updateDraft(active.composeId, (value) => ({
+        ...value,
+        content: currentContent(),
+        materials: mergeMaterials(active.composeId, value.materials, snapshots),
+      }));
+      if (!next) throw new Error("无法读取本地草稿");
+      if (next.materials.length > 0) await executeMaterialCompose(next.composeId, snapshots);
+      else await executeDirectStart(next.composeId);
+    } catch (e) {
+      setError(explain(e));
+    } finally {
+      startInFlightRef.current = false;
+      setBusy(false);
     }
-    router.push(`/tasks/${result.task_id}`);
   }
 
-  // 有资料：必须走“创建 → 上传 → 选择 → 确认 → 启动”。资料不会被自动选中，也不伪造解析成功。
-  async function startWithMaterials(body: Record<string, unknown>) {
-    const k = keyRef.current;
-    const input = { ...Object.fromEntries(Object.entries(body).filter(([key]) => key !== "mode")), title: (body.title as string) ?? "新学习任务" };
-    const created = await api.createTask(input as never, `${k}:create`);
-    const ids: string[] = [];
-    let revision = created.input_revision ?? 1;
-    for (const [index, f] of files.entries()) {
-      const bytes = await f.arrayBuffer();
-      const contentHash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map((b) => b.toString(16).padStart(2, "0")).join("");
-      const res = await act<{ source_id: string }>("POST", `/tasks/${created.task_id}/materials`, null, { kind: "upload_material", taskId: created.task_id, expectedRevision: revision, key: `${k}:m:${index}:${contentHash}` }, {
-        rawBody: bytes, headers: { "X-Filename-UTF8": encodeURIComponent(f.name), "X-Expected-Revision": String(revision), "Content-Type": "application/octet-stream" },
-        bodyForHash: { name: f.name, sha256: contentHash },
-      });
-      ids.push(res.source_id);
-    }
-    const patched = await api.patchInput(created.task_id, { expected_revision: revision, input: { ...(input as object), material_ids: ids } as never }, `${k}:patch`);
-    revision = patched.input_revision ?? revision + 1;
-    if (patched.task_state === "awaiting_input") {
-      setConflicts({ taskId: created.task_id, list: (patched.conflicts as Conflict[]) ?? [] });
-      return;
-    }
-    const confirmed = await api.confirm(created.task_id, { expected_revision: revision, context_hash: patched.context_hash! }, `${k}:confirm`);
-    await api.startRun(created.task_id, { expected_revision: confirmed.input_revision ?? revision, confirmed_context_hash: confirmed.context_hash!, mode: "configured" }, `${k}:run`);
-    router.push(`/tasks/${created.task_id}`);
+  function abandonDraft() {
+    const active = draftRef.current;
+    if (active) clearComposeDraft(active.composeId);
+    rememberDraft(null);
+    setFiles([]);
+    setText("");
+    setTitle("");
+    setDomain("");
+    setScene("");
+    setScope("");
+    setResearch(true);
+    setCallBudget(null);
+    setConflicts(null);
+    setError("");
+    setDraftNotice("草稿已从本页移除；已创建的任务和已上传资料仍保留。");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function applyPolishResponse(value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const result = value as { polished_prompt?: unknown; pending_decisions?: unknown; warnings?: unknown };
+    if (typeof result.polished_prompt !== "string") return;
+    const pending = Array.isArray(result.pending_decisions)
+      ? result.pending_decisions.filter((x): x is string => typeof x === "string")
+      : Array.isArray(result.warnings)
+        ? result.warnings.filter((x): x is string => typeof x === "string")
+        : [];
+    setText(result.polished_prompt);
+    setPendingDecisions(pending.map(pendingPlaceholder));
   }
 
   async function polishRequirement() {
     const rawInput = text.trim();
-    if (!rawInput || polishing || polishUnknownKey) return;
-    const key = newKey();
+    if (!rawInput || polishing || polishReceipts.isBlocked("prompt_polish")) return;
+    const key = `polish:${await sha256Hex(rawInput)}`;
     setPolishing(true);
-    setPolishError("");
-    setPolishNotes(null);
+    setPendingDecisions([]);
+    polishReceipts.begin("prompt_polish", key, null);
     try {
-      const result = await act<{ polished_prompt: string; assumptions: string[]; warnings: string[] }>(
+      const result = await act<PolishResponse>(
         "POST", "/prompt-polish", { raw_input: rawInput },
         { kind: "prompt_polish", taskId: null, expectedRevision: null, key },
       );
-      setText(result.polished_prompt);
-      setPolishNotes({ assumptions: result.assumptions, warnings: result.warnings });
+      polishReceipts.markCompleted("prompt_polish", key, result, null);
+      applyPolishResponse(result);
     } catch (e) {
-      if (e instanceof UnknownOutcomeError || (e instanceof ApiError && e.code === "PROMPT_POLISH_OUTCOME_UNKNOWN")) {
-        setPolishUnknownKey(key);
-        setPolishError("润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。");
+      if (isUnknownActionOutcome(e)) {
+        polishReceipts.markUnknown("prompt_polish", key, "润色结果未知，可能已经产生一次模型调用。", null);
       } else {
-        setPolishError(explain(e));
+        polishReceipts.markFailed("prompt_polish", key, explain(e), null);
       }
     } finally {
       setPolishing(false);
-    }
-  }
-
-  async function checkPolishReceipt() {
-    if (!polishUnknownKey) return;
-    try {
-      const receipt = await getReceipt(polishUnknownKey);
-      if (receipt.status === "completed" && receipt.response && typeof receipt.response === "object") {
-        const result = receipt.response as { polished_prompt?: unknown; assumptions?: unknown; warnings?: unknown };
-        if (typeof result.polished_prompt === "string") {
-          setText(result.polished_prompt);
-          setPolishNotes({
-            assumptions: Array.isArray(result.assumptions) ? result.assumptions.filter((x): x is string => typeof x === "string") : [],
-            warnings: Array.isArray(result.warnings) ? result.warnings.filter((x): x is string => typeof x === "string") : [],
-          });
-          setPolishError("");
-          setPolishUnknownKey(null);
-          return;
-        }
-      }
-      if (receipt.status === "failed") {
-        setPolishUnknownKey(null);
-        setPolishError("润色已明确失败，原需求没有被修改，可以重新润色。");
-        return;
-      }
-      setPolishError(receipt.status === "running" ? "润色仍在进行，请稍后查询。" : "仍不能确认润色结果，请不要重复提交。");
-    } catch (e) {
-      setPolishError(explain(e));
-    }
-  }
-
-  async function checkReceipt() {
-    if (!unknownKey) return;
-    try {
-      const r = await getReceipt(unknownKey);
-      if (r.status === "completed") {
-        const id = (r.task_id as string | undefined) ?? undefined;
-        setError(id ? "已确认：上一次提交已生效。" : "已确认：上一次提交已生效，请到任务列表查看。");
-        setUnknownKey(null);
-        router.push(id ? `/tasks/${id}` : "/");
-      } else setError("暂未查到回执，仍不能断定未执行。请继续查询，勿重复提交。");
-    } catch (e) {
-      setError(explain(e));
     }
   }
 
@@ -231,28 +823,25 @@ export default function NewTask() {
 
       {capsError && <div className="banner banner-danger" role="alert" style={{ marginBottom: 16 }}><div><b>无法读取后端能力。</b> {capsError}</div></div>}
 
-      <form className="compose" onSubmit={(e) => { e.preventDefault(); if (canStart) void start(); }} style={{ display: "grid", gap: 20 }}>
+      <form className="compose" onSubmit={(e) => { e.preventDefault(); if (canStart) void submitCompose(); }} style={{ display: "grid", gap: 20 }}>
         <div className="field">
           <label htmlFor="raw">需求</label>
-          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPolishNotes(null); }} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 10 }}>
-            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || !!polishUnknownKey || busy} aria-busy={polishing}>
+          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPendingDecisions([]); }} placeholder="可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。" />
+          {pendingDecisions.length > 0 && (
+            <div className="requirement-pending" role="note" aria-label="待裁决项">
+              <ul>
+                {pendingDecisions.map((item, index) => <li key={index}>{item}</li>)}
+              </ul>
+            </div>
+          )}
+          <div style={{ marginTop: 10 }}>
+            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || polishReceipts.isBlocked("prompt_polish") || busy} aria-busy={polishing}>
               {polishing ? "正在润色…" : "润色需求"}
             </button>
-            <span className="hint">使用阅读页答疑所用模型，仅改写上方需求；不会自动开始生成。</span>
           </div>
-          {polishError && (
-            <div className="banner banner-danger" role="alert" style={{ marginTop: 10 }}>
-              <div>{polishError}</div>
-              {polishUnknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkPolishReceipt()}>查询回执</button>}
-            </div>
-          )}
-          {polishNotes && (polishNotes.assumptions.length > 0 || polishNotes.warnings.length > 0) && (
-            <div className="banner banner-warn" role="status" style={{ marginTop: 10 }}>
-              {polishNotes.assumptions.length > 0 && <div><b>润色时采用的理解：</b><ul style={{ marginTop: 6 }}>{polishNotes.assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
-              {polishNotes.warnings.length > 0 && <div><b>仍需 A 判断或由你确认：</b><ul style={{ marginTop: 6 }}>{polishNotes.warnings.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
-            </div>
-          )}
+          <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+            {polishReceipts.entries.map((entry) => <ActionReceiptNotice key={`${entry.kind}:${entry.key}`} kind={entry.kind} state={entry.state} onCheck={() => void polishReceipts.check(entry.kind, entry.key)} onDismiss={() => polishReceipts.dismiss(entry.kind, entry.key)} />)}
+          </div>
         </div>
 
         <details className="disclosure panel panel-pad">
@@ -304,6 +893,16 @@ export default function NewTask() {
                   ))}
                 </ul>
               )}
+              {draft && draft.materials.length > 0 && (
+                <ul data-testid="compose-material-progress" style={{ margin: "8px 0 0", padding: 0, listStyle: "none", display: "grid", gap: 4 }}>
+                  {draft.materials.map((material) => (
+                    <li key={material.hash} className="hint" style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{material.name}</span>
+                      <span>{materialProgressLabel(material)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             <div className="field">
               <label htmlFor="call-budget">模型调用上限</label>
@@ -321,6 +920,28 @@ export default function NewTask() {
           <p className="hint" role="note">无法开始：后端未开启真实模型调用；演示入口已下线，不会自动降级为演示。</p>
         )}
 
+        {recoveryVisible && draft && (
+          <div className="banner banner-warn" role="status" data-testid="compose-recovery">
+            <div>
+              <b>这份任务还没有完成，可以从草稿继续。</b>
+              <p style={{ marginTop: 6 }}>
+                任务：{draft.taskId ? "已创建" : "尚未创建"}；资料：已上传 {draftUploadedCount} / {draft.materials.length}；下一步：{missingStepLabel(draft)}。
+              </p>
+              {draftMissingFiles > 0 && (
+                <p className="hint">刷新后浏览器不会保留原文件内容。继续前请重新选择待续传文件；已上传资料会按内容 hash 跳过。</p>
+              )}
+              {draft.lastError && <p className="hint" style={{ marginTop: 6 }}>{draft.lastError}</p>}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                <button type="button" className="btn btn-primary" onClick={() => void resumeDraft()} disabled={busy}>继续此草稿</button>
+                {draft.taskId && <Link className="btn" href={`/tasks/${draft.taskId}`}>查看任务</Link>}
+                <button type="button" className="btn" onClick={abandonDraft} disabled={busy}>弃用草稿</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {draftNotice && <div className="banner banner-info" role="status">{draftNotice}</div>}
+
         {conflicts && (
           <div className="banner banner-warn" role="alert">
             <div>
@@ -328,7 +949,7 @@ export default function NewTask() {
               <ul style={{ marginTop: 6 }}>
                 {conflicts.list.map((c, i) => <li key={i}>{conflictText(c)}</li>)}
               </ul>
-              <p style={{ marginTop: 6 }}>请在上面的“自动匹配与高级选项”里明确选择模式后再开始。任务 <Link href={`/tasks/${conflicts.taskId}`}>已保存为草稿</Link>。</p>
+              <p style={{ marginTop: 6 }}>请在上面的“自动匹配与高级选项”里明确选择模式后再继续。任务 <Link href={`/tasks/${conflicts.taskId}`}>已保存为草稿</Link>。</p>
             </div>
           </div>
         )}
@@ -336,9 +957,11 @@ export default function NewTask() {
         {error && (
           <div className="banner banner-danger" role="alert">
             <div>{error}</div>
-            {unknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkReceipt()}>查询回执</button>}
           </div>
         )}
+        <div style={{ display: "grid", gap: 8 }}>
+          {startReceipts.entries.map((entry) => <ActionReceiptNotice key={`${entry.kind}:${entry.key}`} kind={entry.kind} state={entry.state} onCheck={() => void startReceipts.check(entry.kind, entry.key)} onDismiss={() => startReceipts.dismiss(entry.kind, entry.key)} />)}
+        </div>
 
         <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn btn-primary" type="submit" disabled={!canStart} aria-busy={busy}>开始生成</button>

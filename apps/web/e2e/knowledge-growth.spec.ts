@@ -37,7 +37,7 @@ test("真实阶段驱动一次动画、新节点生长、侧边用量、键盘�
   await map.locator(".knowledge-node").first().click();
   await page.screenshot({ path: info.outputPath("knowledge-growth.png"), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2)).toBe(true);
-  expect(writes.filter((c) => c.method !== "GET")).toHaveLength(0);
+  expect(writes.filter((c) => c.method !== "GET" && c.url !== "/session")).toHaveLength(0);
   await map.getByRole("link", { name: "进入对应章节" }).click(); await expect(page).toHaveURL(new RegExp(`unit=${IDS.unit}`));
 });
 

@@ -81,3 +81,17 @@ def test_discovery_and_malformed_probe(client, monkeypatch):
     assert client.post("/api/settings/models/discover", json=profile()).json()["models"] == ["a", "b"]
     monkeypatch.setattr("app.llm.provider.httpx.post", lambda *a, **kw: httpx.Response(200, json={"choices": [{"message": {"content": '{"ok":false}'}}]}))
     assert client.post("/api/settings/models/test", json=profile()).status_code == 502
+
+
+def test_medium_reasoning_effort_is_valid_and_sent(client, monkeypatch):
+    captured = {}
+    def post(url, **kwargs):
+        captured.update(kwargs["json"])
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": '{"ok":true,"reply":"OK"}'}, "finish_reason": "stop"}],
+            "usage": {"total_tokens": 12},
+        })
+    monkeypatch.setattr("app.llm.provider.httpx.post", post)
+    response = client.post("/api/settings/models/test", json=profile(reasoning_effort="medium"))
+    assert response.status_code == 200
+    assert captured["reasoning_effort"] == "medium"

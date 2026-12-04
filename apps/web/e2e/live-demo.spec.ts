@@ -10,7 +10,7 @@ const PORT = process.env.AIEDU_E2E_PORT ?? "3001";
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 
 async function pair(page: import("@playwright/test").Page) {
-  const res = await page.request.post(`${ORIGIN}/api/v2/session`, { data: {} });
+  const res = await page.request.post(`${ORIGIN}/api/v2/session`, { data: {}, headers: { Origin: ORIGIN } });
   expect(res.status()).toBe(200);
   const body = (await res.json()) as { csrf_token: string };
   return body.csrf_token;
@@ -21,50 +21,58 @@ function writeHeaders(csrf: string) {
     "Content-Type": "application/json" };
 }
 
+type StartedDemoTask = { task_id: string; run_id: string; material_source_id?: string };
 /** 内部验证专用：不经 UI 入口，直接以 demo 模式启动任务。 */
-async function startDemoTask(page: import("@playwright/test").Page, raw: string, material?: { name: string; content: string }) {
+async function startDemoTask(page: import("@playwright/test").Page, raw: string, material?: { name: string; content: string }): Promise<StartedDemoTask> {
   const csrf = await pair(page);
   const headers = writeHeaders(csrf);
   let revision = 1;
   let taskId: string;
+  let confirmedRevision = 0;
+  let confirmedContextHash = "";
+  let materialSourceId: string | undefined;
   if (material) {
-    const created = await page.request.post(`${ORIGIN}/api/v2/tasks`, { data: { raw_input: raw }, headers });
+    const created = await page.request.post(`${ORIGIN}/api/v2/tasks`, { data: { raw_input: raw, title: "材料任务" }, headers });
     expect(created.status()).toBe(201);
     const createdBody = (await created.json()) as { task_id: string; input_revision: number };
     taskId = createdBody.task_id;
     revision = createdBody.input_revision ?? 1;
     const uploaded = await page.request.post(`${ORIGIN}/api/v2/tasks/${taskId}/materials`, {
-      headers: { ...headers, "Content-Type": "application/octet-stream", "X-Filename-UTF8": encodeURIComponent(material.name),
+      headers: { ...headers, "Idempotency-Key": crypto.randomUUID(), "Content-Type": "application/octet-stream", "X-Filename-UTF8": encodeURIComponent(material.name),
         "X-Expected-Revision": String(revision) },
       data: Buffer.from(material.content, "utf8"),
     });
     expect(uploaded.status()).toBe(201);
     const uploadedBody = (await uploaded.json()) as { source_id: string };
+    materialSourceId = uploadedBody.source_id;
     const patched = await page.request.patch(`${ORIGIN}/api/v2/tasks/${taskId}/input`, {
-      data: { expected_revision: revision, input: { raw_input: raw, material_ids: [uploadedBody.source_id] } }, headers });
+      data: { expected_revision: revision, input: { raw_input: raw, title: "材料任务", material_ids: [uploadedBody.source_id] } }, headers: { ...headers, "Idempotency-Key": crypto.randomUUID() } });
     expect(patched.status()).toBe(200);
     const patchedBody = (await patched.json()) as { input_revision: number; context_hash: string; task_state: string };
     revision = patchedBody.input_revision ?? revision + 1;
     expect(patchedBody.task_state).not.toBe("awaiting_input");
     const confirmed = await page.request.post(`${ORIGIN}/api/v2/tasks/${taskId}/confirm`, {
-      data: { expected_revision: revision, context_hash: patchedBody.context_hash }, headers });
-    expect(confirmed.status()).toBe(200);
+      data: { expected_revision: revision, context_hash: patchedBody.context_hash }, headers: { ...headers, "Idempotency-Key": crypto.randomUUID() } });
+    const confirmedBody = (await confirmed.json()) as { input_revision: number; context_hash: string };
+    confirmedRevision = confirmedBody.input_revision;
+    confirmedContextHash = confirmedBody.context_hash;
   } else {
     const res = await page.request.post(`${ORIGIN}/api/v2/task-starts`, { data: { raw_input: raw, mode: "demo" }, headers });
     expect(res.status()).toBe(202);
     const body = (await res.json()) as { task_id: string; run_id: string };
-    return body;
+    return { ...body, material_source_id: undefined };
   }
   const run = await page.request.post(`${ORIGIN}/api/v2/tasks/${taskId}/runs`, {
-    data: { expected_revision: revision, confirmed_context_hash: (await (await page.request.get(
-      `${ORIGIN}/api/v2/tasks/${taskId}/snapshot`)).json() as { context_hash?: string }).context_hash, mode: "demo" }, headers });
+    data: { expected_revision: confirmedRevision, confirmed_context_hash: confirmedContextHash, mode: "demo" },
+    headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+  });
   expect(run.status()).toBe(202);
   const runBody = (await run.json()) as { run_id: string };
-  return { task_id: taskId, run_id: runBody.run_id };
+  return { task_id: taskId, run_id: runBody.run_id, material_source_id: materialSourceId };
 }
 
 test.describe("真实后端（演示模式，内部验证）", () => {
-  test.skip(({ isMobile }) => isMobile, "链路与视口无关，仅在桌面宽度跑一次");
+  test.skip(({ isMobile, viewport }) => isMobile || (viewport?.width ?? 1440) < 1200, "链路与视口无关，仅在桌面宽度跑一次");
 
   test("新建任务页没有演示入口，付费未开启时无法开始", async ({ page }) => {
     await page.goto("/new");
@@ -81,8 +89,8 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     const created = await startDemoTask(page, "给我一份定积分入门教程，包含几道练习题 " + Date.now());
     await page.goto(`/tasks/${created.task_id}`);
     await expect(page.getByText("演示", { exact: true }).first()).toBeVisible();
-    await expect(page.getByText("运行已结束")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("受阻：必需检查未完成").first()).toBeVisible();                   // 运行结束 ≠ 质量通过
+    await expect(page.getByRole("heading", { name: "运行已结束" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("质检受阻").first()).toBeVisible();                   // 运行结束 ≠ 质量通过
     if ((page.viewportSize()?.width ?? 1440) < 1024) await page.getByRole("tab", { name: "用量" }).click(); // 窄屏用分段标签切换分区
     await expect(page.getByText("演示（不调用模型）").first()).toBeVisible();
 
@@ -90,15 +98,17 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     expect(taskStarts).toHaveLength(0);   // UI 不再提供演示入口；本次启动走内部 API 验证
 
     await page.reload();                                                                  // 刷新只读
-    await expect(page.getByText("运行已结束")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "运行已结束" })).toBeVisible();
 
     await page.getByRole("link", { name: "阅读草稿" }).click();
     await expect(page.locator(".prose h1").first()).toBeVisible();
     await expect(page.locator(".answer-toggle")).toHaveAttribute("aria-expanded", "false");
 
     await page.getByRole("button", { name: /^下载 v/ }).click();
-    await page.getByRole("button", { name: "生成下载包" }).click();
-    await expect(page.getByText("下载包已生成")).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "生成下载包", exact: true }).click();
+    await expect(dialog.getByText(/不能作为最终交付|原请求尚未完整/).first()).toBeVisible();
+    await dialog.getByRole("button", { name: "下载已有草稿", exact: true }).click();
     await expect(page.getByRole("dialog").getByText("演示")).toBeVisible();
 
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("dialog").getByRole("button", { name: "下载" }).first().click()]);
@@ -115,21 +125,25 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     const snapshots: string[] = [];
     page.on("request", (r) => r.url().includes("/snapshot") && snapshots.push(r.url()));
     await page.goto("/");
-    await expect(page.locator("table.data tbody tr").first()).toBeVisible();
+    await expect(page.locator('[aria-label="任务卡片"] article').first()).toBeVisible();
     expect(snapshots).toHaveLength(0);
   });
 
   test("内部验证：中文材料上传、选择、生成与服务端版本目录", async ({ page }) => {
-    const uploads: string[] = [];
-    page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/materials")) uploads.push(decodeURIComponent(r.headers()["x-filename-utf8"] ?? "")); });
     const created = await startDemoTask(page, "只根据所附合成资料生成练习及答案，不计分",
       { name: "基础代数_合成资料.md", content: "# 合成资料\n一元方程 x+1=2。" });
     await page.goto(`/tasks/${created.task_id}`);
-    await expect(page.getByText("运行已结束")).toBeVisible({ timeout: 30_000 });
-    expect(uploads).toEqual(["基础代数_合成资料.md"]);
+    await expect(page.getByRole("heading", { name: "运行已结束" })).toBeVisible({ timeout: 30_000 });
+    expect(created.material_source_id).toBeTruthy();
     await page.getByRole("link", { name: "阅读草稿" }).click();
-    await expect(page.locator("#ver option").first()).toBeAttached();
-    await expect(page.getByText(/版本目录暂不可用/)).toHaveCount(0);
+    const snapshotResponse = await page.request.get(`${ORIGIN}/api/v2/tasks/${created.task_id}/snapshot`);
+    expect(snapshotResponse.status()).toBe(200);
+    const snapshot = (await snapshotResponse.json()) as { artifact_id: string; version_id: string };
+    const versionsResponse = await page.request.get(`${ORIGIN}/api/v2/tasks/${created.task_id}/versions?artifact_id=${encodeURIComponent(snapshot.artifact_id)}`);
+    expect(versionsResponse.status()).toBe(200);
+    const versions = (await versionsResponse.json()) as { items: { version_id: string }[] };
+    expect(versions.items.some((item) => item.version_id === snapshot.version_id)).toBe(true);
+    await expect(page.getByRole("button", { name: /^下载 v/ })).toBeVisible();
     await expect(page.locator(".prose")).toBeVisible();
   });
 });

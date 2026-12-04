@@ -89,10 +89,83 @@ test.describe("任务中心卡片", () => {
       return route.fulfill({ json: { items: filtered, next_cursor: null, read_at: 0 } });
     });
     await page.goto("/");
-    await expect(page.getByText("有个任务待处理：")).toBeVisible();
+    await expect(page.getByText("当前已加载 1 个待处理：")).toBeVisible();
     await page.getByLabel("按标题搜索").fill("Beta");
     await expect(page.getByRole("article", { name: "Beta" })).toBeVisible();
     await expect(page.getByRole("article", { name: " Alpha" })).toHaveCount(0);
+  });
+});
+
+test.describe("任务中心待处理数量范围", () => {
+  test("0/1/3/4 项只陈述当前已加载范围", async ({ page }) => {
+    let items: unknown[] = [];
+    let nextCursor: string | null = null;
+    await page.route("**/api/v2/tasks**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== "/api/v2/tasks") return route.continue();
+      return route.fulfill({ json: { items, next_cursor: nextCursor, read_at: 0 } });
+    });
+
+    for (const count of [0, 1, 3, 4]) {
+      items = Array.from({ length: count }, (_, index) => task(
+        `99999999-9999-4999-8999-${String(index + 1).padStart(12, "0")}`,
+        `待处理 ${count}-${index + 1}`,
+        { needs_action: true },
+      ));
+      nextCursor = null;
+      await page.goto("/");
+      await expect(page.getByLabel("按标题搜索")).toBeVisible();
+      const banner = page.getByLabel("当前加载范围内的待处理任务");
+      if (count === 0) {
+        await expect(page.getByText("还没有任务")).toBeVisible();
+        await expect(banner).toHaveCount(0);
+        await expect(page.getByText(/个待处理/)).toHaveCount(0);
+      } else {
+        await expect(page.getByRole("article", { name: `待处理 ${count}-1` })).toBeVisible();
+        await expect(banner).toContainText(`当前已加载 ${count} 个待处理：`);
+        await expect(banner.getByRole("link")).toHaveCount(Math.min(count, 3));
+        if (count > 3) await expect(banner).toContainText("还有 1 项");
+        else await expect(banner).not.toContainText("还有");
+      }
+    }
+  });
+
+  test("有下一页时提示加载更多，加载后数量按已加载范围更新", async ({ page }) => {
+    const firstPage = [
+      task(ids[0], "分页待处理一", { needs_action: true }),
+      task(ids[1], "分页待处理二", { needs_action: true }),
+      task(ids[2], "分页待处理三", { needs_action: true }),
+    ];
+    const fourth = task("99999999-9999-4999-8999-999999999999", "分页待处理四", { needs_action: true });
+    await page.route("**/api/v2/tasks**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== "/api/v2/tasks") return route.continue();
+      return route.fulfill({
+        json: url.searchParams.get("cursor")
+          ? { items: [fourth], next_cursor: null, read_at: 0 }
+          : { items: firstPage, next_cursor: "page-2", read_at: 0 },
+      });
+    });
+
+    await page.goto("/");
+    const banner = page.getByLabel("当前加载范围内的待处理任务");
+    await expect(banner).toContainText("当前已加载 3 个待处理：");
+    await expect(banner).toContainText("加载更多以查看其余任务");
+    await page.getByRole("button", { name: "加载更多" }).click();
+    await expect(page.getByRole("article", { name: "分页待处理四" })).toBeVisible();
+    await expect(banner).toContainText("当前已加载 4 个待处理：");
+    await expect(banner).toContainText("还有 1 项");
+    await expect(banner).not.toContainText("加载更多以查看其余任务");
+  });
+
+  test("待处理链接可键盘聚焦并回车进入任务", async ({ page }) => {
+    await mockTasks(page, [task(ids[0], "键盘处理", { needs_action: true })]);
+    await page.goto("/");
+    const link = page.getByLabel("当前加载范围内的待处理任务").getByRole("link", { name: "键盘处理" });
+    await link.focus();
+    await expect(link).toBeFocused();
+    await link.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/tasks/${ids[0]}$`));
   });
 });
 
@@ -148,7 +221,8 @@ test.describe("新建任务", () => {
 
   test("润色成功只覆盖需求框，不自动开始生成", async ({ page }) => {
     let startCalls = 0;
-    const polished = "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子；题量与模式由规划器根据需求判断。";
+    const polished = "面向零基础学习者讲解导数。先说明变化率，再给出定义和两个例子。";
+    const pending = ["【待裁决｜目标冲突】“十分钟速成”与“系统掌握”不能同时完整满足，请确定优先目标。"];
     await page.route("**/api/v2/capabilities", (route) => route.fulfill({ json: {
       scenes: ["default_tutorial", "exercise", "exam_paper", "knowledge_tutorial", "practical_tutorial", "reading_guide"],
       paid_calls_enabled: true, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run",
@@ -160,9 +234,9 @@ test.describe("新建任务", () => {
       expect(route.request().postDataJSON()).toEqual({ raw_input: "讲讲导数，零基础" });
       await route.fulfill({ json: {
         polished_prompt: polished,
-        assumptions: ["学习者没有微积分先修基础"],
-        warnings: ["原文未指定题量和模式，应由规划器判断"],
-        skill_id: "prompt-polish", skill_version: 2, skill_hash: "a".repeat(64),
+        pending_decisions: pending,
+        assumptions: [], warnings: [],
+        skill_id: "prompt-polish", skill_version: 4, skill_hash: "a".repeat(64),
       } });
     });
     await page.route("**/api/v2/task-starts", (route) => {
@@ -176,8 +250,11 @@ test.describe("新建任务", () => {
     await page.getByRole("button", { name: "润色需求" }).click();
 
     await expect(raw).toHaveValue(polished);
-    await expect(page.getByText("润色时采用的理解：")).toBeVisible();
-    await expect(page.getByText("仍需 A 判断或由你确认：")).toBeVisible();
+    const pendingBlock = page.getByRole("note", { name: "待裁决项" });
+    await expect(pendingBlock).toBeVisible();
+    await expect(pendingBlock).toContainText("【待裁决｜目标冲突】");
+    await expect(page.getByText("会随需求一并提交")).toHaveCount(0);
+    await expect(page.getByText("使用阅读页答疑所用模型")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "开始生成" })).toBeEnabled();
     expect(startCalls).toBe(0);
     expect(new URL(page.url()).pathname).toBe("/new");
@@ -187,7 +264,7 @@ test.describe("新建任务", () => {
     let polishCalls = 0;
     let receiptCalls = 0;
     const keyHolder: { value: string | null } = { value: null };
-    const polished = "讲解导数概念，并使用两个例子说明变化率；未指定题量与模式，交由规划器判断。";
+    const polished = "讲解导数概念，并使用两个例子说明变化率。";
     await page.route("**/api/v2/capabilities", (route) => route.fulfill({ json: {
       scenes: ["default_tutorial"], paid_calls_enabled: true, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run",
       verifiers: {}, taxonomy: [], repair_policy: {}, role_configuration: {}, generation: { available: true, requires_paid_permit: false },
@@ -202,8 +279,10 @@ test.describe("新建任务", () => {
       receiptCalls += 1;
       expect(route.request().headers()["idempotency-key"]).toBe(keyHolder.value);
       return route.fulfill({ json: { status: "completed", response: {
-        polished_prompt: polished, assumptions: [], warnings: ["未指定题量和模式"],
-        skill_id: "prompt-polish", skill_version: 2, skill_hash: "b".repeat(64),
+        polished_prompt: polished,
+        pending_decisions: ["【待裁决｜目标冲突】“十分钟速成”与“系统掌握”不能同时完整满足，请确定优先目标。"],
+        assumptions: [], warnings: [],
+        skill_id: "prompt-polish", skill_version: 4, skill_hash: "b".repeat(64),
       } } });
     });
 
@@ -216,6 +295,7 @@ test.describe("新建任务", () => {
     await page.getByRole("button", { name: "查询回执" }).click();
 
     await expect(raw).toHaveValue(polished);
+    await expect(page.getByRole("note", { name: "待裁决项" })).toContainText("【待裁决｜目标冲突】");
     await expect(page.getByRole("button", { name: "润色需求" })).toBeEnabled();
     expect(polishCalls).toBe(1);
     expect(receiptCalls).toBe(1);

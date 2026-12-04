@@ -112,6 +112,29 @@ export function calibrationText(status: string | null | undefined): string {
   return `校准状态：${status}`;
 }
 
+/** 关键出口的统一证据语义。只翻译状态，不把完成、确认或下载提升为质量通过。 */
+export type EvidenceNoticeKind = "draft" | "candidate" | "uncalibrated" | "user_confirmed" | "professional_certified" | "completed" | "final_delivery";
+export type EvidenceNoticeCopy = { label: string; detail: string; tone: "neutral" | "warn" | "ok" };
+
+export function evidenceNoticeText(kind: EvidenceNoticeKind): EvidenceNoticeCopy {
+  switch (kind) {
+    case "draft":
+      return { label: "草稿", detail: "草稿可阅读和下载；不是最终交付，也不代表质量通过。", tone: "neutral" };
+    case "candidate":
+      return { label: "候选内容", detail: "仍是候选；不等于已确认，也不等于教程质量提升。", tone: "warn" };
+    case "uncalibrated":
+      return { label: "未校准", detail: "检查器或结论尚未校准；只能作工程参考，不等于专业认证。", tone: "warn" };
+    case "user_confirmed":
+      return { label: "用户已确认", detail: "这里只记录你的确认或整理动作，不等于专业认证。", tone: "neutral" };
+    case "professional_certified":
+      return { label: "专业认证", detail: "仅覆盖专业认证回执明确声明的范围；不等于学习收益或未声明范围也通过。", tone: "ok" };
+    case "completed":
+      return { label: "运行已结束", detail: "完成与质量通过是两件事；请分别查看质量与交付状态。", tone: "neutral" };
+    case "final_delivery":
+      return { label: "最终交付门已满足", detail: "这不等于专业认证，也不等于已证明学习收益。", tone: "ok" };
+  }
+}
+
 type DeliverySnapshot = Pick<RunSnapshot, "version_id" | "state"> & { delivery_state?: RunSnapshot["delivery_state"] };
 export function deliveryBadge(snapshot: DeliverySnapshot | null | undefined, exportReady?: boolean, partial?: boolean): Badge {
   switch (snapshot?.delivery_state) {

@@ -179,6 +179,13 @@ class DeliveryWaiverRequest(Revision):
         default_factory=list, max_length=2
     )
     acknowledge_professional_uncertainty: bool = False
+    # Optional additive version-binding fields. Old callers may omit all of
+    # them; when present the backend checks them against the fixed version.
+    artifact_id: str | None = None
+    content_hash: str | None = None
+    quality_hash: str | None = None
+    current_version_id: str | None = None
+    is_current: bool | None = None
 
 
 class UserReview(Revision):
@@ -201,8 +208,10 @@ class PromptPolishRequest(Contract):
 
 class PromptPolishResponse(Contract):
     polished_prompt: str
-    assumptions: list[str]
-    warnings: list[str]
+    pending_decisions: list[str] = Field(default_factory=list)
+    # Legacy receipt fields, kept so historical completed results remain readable.
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     skill_id: str
     skill_version: int
     skill_hash: str

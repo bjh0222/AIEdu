@@ -83,6 +83,21 @@ test("R-P2b 手机问答 sheet：把手阻尼跟随、阈值回弹/关闭，并�
   await expect(dialog).toBeHidden();
 });
 
+test("R-P2c 手机边缘返回：先关闭问答 sheet，不离开阅读页", async ({ page }) => {
+  await openReader(page);
+  const opener = page.getByRole("button", { name: "问答", exact: true });
+  const dialog = page.getByRole("dialog", { name: "AI 聊天" });
+  const readerUrl = page.url();
+  await opener.click();
+  await expect(dialog).toBeVisible();
+
+  await page.evaluate(() => history.back());
+  await expect(dialog).toBeHidden();
+  expect(page.url()).toBe(readerUrl);
+  await expect(page.locator(".reader-shell")).toBeVisible();
+  await expect(opener).toBeFocused();
+});
+
 test("R-P3 手机问答 sheet：键盘视口、输入与回答可见、聊天选字隔离、引用捕获与删除", async ({ page }) => {
   await openReader(page);
   const longAnswer = [
@@ -242,8 +257,8 @@ test("R-P3 手机问答 sheet：键盘视口、输入与回答可见、聊天选
   expect(answerLayout.scrollHeight).toBeGreaterThan(answerLayout.clientHeight);
   expect(answerLayout.answerBottom).toBeLessThanOrEqual(answerLayout.messagesBottom + 1);
 
-  // 范围切到整篇、展开会话列表后，消息区仍保有可读高度，不被头部或 compose 挤没。
-  await page.getByRole("button", { name: "整篇" }).click();
+  // 范围切到当前章、展开会话列表后，消息区仍保有可读高度，不被头部或 compose 挤没。
+  await page.getByRole("button", { name: "当前章" }).click();
   await dialog.locator("details.chat-sessions > summary").click();
   const messagesHeightAfterSwitches = await messages.evaluate((node) => node.getBoundingClientRect().height);
   expect(messagesHeightAfterSwitches).toBeGreaterThan(56);
@@ -347,7 +362,7 @@ test("R-P3 手机问答 sheet：键盘视口、输入与回答可见、聊天选
     document.dispatchEvent(new Event("selectionchange"));
   });
   await expect(dialog).toBeVisible({ timeout: 3_000 });
-  await expect(dialog.getByText("已捕获引用", { exact: false }).first()).toBeVisible();
+  await expect(dialog.getByText("当前引用", { exact: false }).first()).toBeVisible();
   await page.getByRole("button", { name: "删除引用" }).click();
   await expect(page.locator(".chat-quote-flag")).toHaveCount(0);
   await page.keyboard.press("Escape");

@@ -1,16 +1,32 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { IDS, mockBackend, unit, versionRead } from "./fixtures/build";
 
+const sha = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
+
 const BODIES = [
-  "# 定积分入门\n\n这是第一章的完整内容，包含核心概念与例子。",
-  "# 第二章\n\n这是第二章的完整内容。",
-  "# 第三章\n\n这是第三章的完整内容。",
+  "# 定积分入门\n\n这是第一章导语。\n\n## 1.1 当前节甲\n\n这是第一章第一节的完整内容，包含核心概念与例子。\n\n### 小节细节\n\n只属于当前节的补充说明。\n\n## 1.2 后续节\n\n这是第一章第二节，不应进入当前节注入。",
+  "# 第二章\n\n这是第二章的完整内容。\n\n## 2.1 第二章节\n\n第二章第一节正文。",
+  "# 第三章\n\n这是第三章的完整内容。\n\n## 3.1 第三章节\n\n第三章第一节正文。",
 ];
 
 function threeUnitRead() {
   const base = versionRead(IDS.v2, 2, BODIES[0], []);
   return {
     ...base,
+    artifact_id: IDS.artifact,
+    export_binding: {
+      task_id: IDS.task,
+      artifact_id: IDS.artifact,
+      version_id: IDS.v2,
+      run_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      state_revision: 5,
+      checkpoint_hash: "d".repeat(64),
+      content_hash: base.content_hash,
+      quality_hash: base.quality_hash,
+      current_version_id: IDS.v2,
+      is_current: true,
+    },
     content: {
       ...base.content,
       units: BODIES.map((body, index) => ({
@@ -36,12 +52,17 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   });
 
   // 2026-11-27 既有缺陷修复：轮3 起导航默认折叠，测试显式持久化为展开，保证 F7 切换断言确定性。
-  await page.addInitScript(() => localStorage.setItem("aiedu.nav.open.v1", "1"));
+  await page.addInitScript(() => {
+    localStorage.setItem("aiedu.nav.open.v1", "1");
+    // 开屏覆盖层不影响内容断言，但必须在拖拽面板前确定性地跳过，否则指针会落在开屏上。
+    sessionStorage.setItem("aiedu.splash.played.v1", "1");
+  });
   await page.goto(`/tasks/${IDS.task}/read`);
   // 2026-11-27 手机档：问答入口为顶栏 sheet；桌面/平板仍为右侧 rail。
   const isPhone = (page.viewportSize()?.width ?? 1440) < 768;
   if (isPhone) await page.getByRole("button", { name: "问答", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  await expect(page.getByText(/问答仅当前页面有效/)).toBeVisible();
   // 手机 sheet 有入场动画；布局顺序必须在动画稳定后读取，避免把过渡帧误判为内容重排。
   if (isPhone) {
     await page.locator(".chat-sheet-panel").evaluate(async (el) => {
@@ -98,24 +119,48 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
   }
 
-  await page.getByLabel("聊天输入").fill("当前章节的重点是什么？");
+  await expect(page.getByRole("button", { name: "当前引用" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "当前节" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "当前章" })).toBeEnabled();
+  await page.getByLabel("聊天输入").fill("当前节的重点是什么？");
   await page.getByRole("button", { name: "发送" }).click();
   const answers = page.locator('[aria-label="模型回答"]');
   await expect(answers).toHaveCount(1);
   await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
   await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
-  expect(chatRequests[0]).toMatchObject({ context_scope: "current_unit" });
-  expect((chatRequests[0].context_units as { unit_id: string; body: string }[]).map((u) => u.unit_id)).toEqual(["unit-1"]);
-  expect((chatRequests[0].context_units as { unit_id: string; body: string }[] | undefined)?.[0]?.body).toContain("第一章的完整内容");
+  expect(chatRequests[0]).toMatchObject({
+    task_id: IDS.task,
+    artifact_id: IDS.artifact,
+    version_id: IDS.v2,
+    content_hash: sha(BODIES[0]),
+    context_scope: "current_section",
+  });
+  expect(chatRequests[0].artifact_id).not.toBe(chatRequests[0].version_id);
+  const sectionUnits = chatRequests[0].context_units as { unit_id: string; title: string; body: string; unit_hash: string; body_hash: string }[];
+  expect(sectionUnits.map((u) => u.unit_id)).toEqual(["unit-1"]);
+  expect(sectionUnits[0].title).toContain("1.1 当前节甲");
+  expect(sectionUnits[0].body).toBe("## 1.1 当前节甲\n\n这是第一章第一节的完整内容，包含核心概念与例子。\n\n### 小节细节\n\n只属于当前节的补充说明。\n\n");
+  expect(sectionUnits[0].unit_hash).toBe(sha(BODIES[0]));
+  expect(sectionUnits[0].body_hash).toBe(sha(sectionUnits[0].body));
+  expect(chatRequests[0].quote_binding).toBeNull();
 
-  await page.getByRole("button", { name: "整篇" }).click();
-  await page.getByLabel("聊天输入").fill("整篇的核心主线是什么？");
+  await page.getByRole("button", { name: "当前章" }).click();
+  await page.getByLabel("聊天输入").fill("当前章的核心主线是什么？");
   await page.getByRole("button", { name: "发送" }).click();
   await expect(answers).toHaveCount(2);
   await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
   await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
-  expect(chatRequests[1]).toMatchObject({ context_scope: "whole_document" });
-  expect((chatRequests[1].context_units as unknown[]).length).toBe(3);
+  expect(chatRequests[1]).toMatchObject({
+    artifact_id: IDS.artifact,
+    version_id: IDS.v2,
+    content_hash: sha(BODIES[0]),
+    context_scope: "current_chapter",
+  });
+  const chapterUnits = chatRequests[1].context_units as { body: string; unit_hash: string; body_hash: string }[];
+  expect(chapterUnits).toHaveLength(1);
+  expect(chapterUnits[0].body).toBe(BODIES[0]);
+  expect(chapterUnits[0].unit_hash).toBe(sha(BODIES[0]));
+  expect(chapterUnits[0].body_hash).toBe(sha(BODIES[0]));
 
   await page.evaluate(() => {
     const node = document.querySelector(".chat-prose .prose p");
@@ -147,19 +192,84 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   if (isPhone) {
     await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible({ timeout: 3_000 });
   }
-  await expect(page.getByText("已捕获引用")).toBeVisible();
-  await page.getByRole("button", { name: "指定章节" }).click();
-  await page.getByRole("button", { name: "章节 2", exact: true }).click();
+  await expect(page.getByText("当前引用", { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "当前引用" })).toHaveAttribute("aria-pressed", "true");
   await page.getByLabel("聊天输入").fill("结合引用说明");
   await page.getByRole("button", { name: "发送" }).click();
   await expect(answers).toHaveCount(3);
   await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
   await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
   expect(chatRequests[2]).toMatchObject({
-    context_scope: "selected_units",
-    selected_quote: expect.stringContaining("第一章的完整内容"),
+    artifact_id: IDS.artifact,
+    version_id: IDS.v2,
+    content_hash: sha(BODIES[0]),
+    context_scope: "current_quote",
+    selected_quote: expect.stringContaining("第一章导语"),
   });
-  expect((chatRequests[2].context_units as { unit_id: string }[]).map((u) => u.unit_id)).toEqual(["unit-2"]);
+  expect(chatRequests[2].context_units).toEqual([]);
+  const selectedQuote = chatRequests[2].selected_quote as string;
+  expect(chatRequests[2].quote_binding).toEqual({
+    unit_id: "unit-1",
+    unit_hash: sha(BODIES[0]),
+    quote_hash: sha(selectedQuote),
+  });
+});
+
+test("reader chat preserves an unknown action key and recovers the completed receipt in the same session", async ({ page }: { page: Page }) => {
+  let posts = 0;
+  let receiptCalls = 0;
+  let sentKey = "";
+  await mockBackend(page, { versions: { [IDS.v2]: threeUnitRead() } });
+  await page.route("**/api/v2/chat", async (route) => {
+    posts += 1;
+    sentKey = route.request().headers()["idempotency-key"] ?? "";
+    await route.fulfill({ status: 503, json: { code: "TEMPORARY_FAILURE" } });
+  });
+  await page.route("**/api/v2/actions/receipt", async (route) => {
+    receiptCalls += 1;
+    expect(route.request().headers()["idempotency-key"]).toBe(sentKey);
+    if (receiptCalls === 1) return route.fulfill({ json: { status: "not_found" } });
+    return route.fulfill({ json: { status: "completed", response: {
+      assistant: { id: "recovered", content: "## 回执恢复\n\n已恢复原聊天结果。" },
+      model_call: null,
+    } } });
+  });
+  await page.addInitScript(() => {
+    sessionStorage.setItem("aiedu.splash.played.v1", "1");
+  });
+  await page.goto(`/tasks/${IDS.task}/read`);
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "问答", exact: true }).click();
+  }
+  await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  await page.getByLabel("聊天输入").fill("这条问题可能已经成功");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("button", { name: "查询回执" })).toBeVisible();
+  expect(posts).toBe(1);
+  expect(sentKey).not.toBe("");
+
+  await page.reload();
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "问答", exact: true }).click();
+  }
+  await expect(page.getByRole("button", { name: "查询回执" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+
+  await page.getByLabel("聊天输入").fill("下一条问题");
+  await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+  await page.getByRole("button", { name: "查询回执" }).click();
+  await expect(page.getByRole("button", { name: "查询回执" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+  expect(receiptCalls).toBe(1);
+  expect(posts).toBe(1);
+
+  await page.getByRole("button", { name: "查询回执" }).click();
+  await expect(page.getByRole("heading", { name: "回执恢复" })).toBeVisible();
+  await expect(page.getByText("已恢复原聊天结果。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "查询回执" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
+  expect(receiptCalls).toBe(2);
+  expect(posts).toBe(1);
 });
 
 

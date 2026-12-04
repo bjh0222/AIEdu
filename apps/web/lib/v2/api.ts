@@ -25,8 +25,20 @@ export type StartResult = { run_id: string | null; task_id: string; snapshot_url
 export type PauseResult = { run_id: string; state: string; state_revision: number; version_id: string | null; checkpoint_hash: string; inflight_count: number; bundle_status: string; available_draft: boolean };
 export type DeliveryWaiverResult = { run_id: string; action: "accept" | "decline" | "revoke"; state_revision: number; waiver: Record<string, unknown> | null; delivery_decision: Record<string, unknown> };
 export type VersionUnit = { unit_id: string; artifact_role: string; artifact_roles?: string[]; body: string; content_hash: string; title?: string; items?: { ordinal: number; stem_markdown: string; score?: number; answer: { final: string; reasoning: string } }[] };
-export type VersionRead = { version_id: string; version: number; content_hash: string; quality_hash: string;
-  export_binding?: { run_id: string; task_id: string; state_revision: number; version_id: string; content_hash: string };
+export type VersionBinding = {
+  task_id: string;
+  artifact_id: string;
+  version_id: string;
+  run_id: string;
+  state_revision: number;
+  checkpoint_hash: string;
+  content_hash: string;
+  quality_hash: string;
+  current_version_id: string;
+  is_current: boolean;
+};
+export type VersionRead = { artifact_id: string; version_id: string; version: number; content_hash: string; quality_hash: string;
+  export_binding: VersionBinding;
   content: { units: VersionUnit[]; artifacts?: string[] }; document_end_answers?: string;
   answer_projection?: { method_version: string; sha256: string; source_version_id: string }; quality: RunSnapshot["quality"] };
 export type ExportManifest = {

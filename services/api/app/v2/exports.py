@@ -95,6 +95,12 @@ def create_export(artifact_id, payload, key):
         version = db.get(TutorialVersion, payload.version_id)
         if artifact is None or version is None or version.tutorial_id != artifact_id:
             raise DomainError("VERSION_MISMATCH")
+        if payload.kind == "complete" and artifact.current_version_id != version.id:
+            raise DomainError(
+                "VERSION_MISMATCH", 409,
+                field="version_id", expected=artifact.current_version_id,
+                supplied=version.id, reason="HISTORICAL_VERSION_DRAFT_ONLY",
+            )
         root = job(db, version.run_id)
         task = db.get(LearningGoal, root.goal_id)
         task_title = task.title if task is not None else artifact.title

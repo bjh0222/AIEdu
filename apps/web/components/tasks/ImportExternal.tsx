@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
-import { act, explain, newKey, UnknownOutcomeError } from "@/lib/v2/client";
+import { useMemo, useState } from "react";
+import { act, explain, isUnknownActionOutcome, sha256Hex } from "@/lib/v2/client";
+import { useActionReceipts } from "@/lib/v2/use-action-receipt";
+import ActionReceiptNotice from "@/components/ui/ActionReceiptNotice";
 
 type ImportAsset = { original_ref: string; resolved_path?: string; blob_hash: string | null; media_type?: string; status: string };
 type ImportResult = {
@@ -54,10 +56,14 @@ export default function ImportExternal() {
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [unknownKey, setUnknownKey] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [aiAssist, setAiAssist] = useState(true);
-  const keyRef = useRef<string>("");
+  const receipts = useActionReceipts({
+    kinds: ["external_import"],
+    taskId: null,
+    receiptKeyCandidates: (key) => [key, `${key}:import_request`],
+    onCompleted: ({ response }) => setResult(response as ImportResult),
+  });
 
   const mainFiles = useMemo(() => files.filter((f) => /\.(md|markdown|docx|pptx|pdf)$/i.test(f.name)), [files]);
   const mainFile = mainFiles[0] ?? null;
@@ -65,13 +71,12 @@ export default function ImportExternal() {
   const attachments = useMemo(() => files.filter((f) => /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name)), [files]);
   const format = sourceFormat(mainFile);
   const isConverted = /^(docx|pptx|pdf)$/.test(format);
-  const canImport = Boolean(mainFile) && mainFiles.length === 1 && !legacyFile && !busy && !unknownKey;
+  const canImport = Boolean(mainFile) && mainFiles.length === 1 && !legacyFile && !busy && !receipts.isBlocked("external_import");
 
   function pick(next: FileList | null) {
     const selected = Array.from(next ?? []);
     setFiles(selected);
     setResult(null);
-    setUnknownKey(null);
     const legacy = selected.find((f) => /\.(doc|ppt)$/i.test(f.name));
     const mains = selected.filter((f) => /\.(md|markdown|docx|pptx|pdf)$/i.test(f.name));
     if (legacy) setError(`暂不支持旧版 ${legacy.name}。请先在 Office 中另存为 .docx 或 .pptx。`);
@@ -81,39 +86,30 @@ export default function ImportExternal() {
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!mainFile || mainFiles.length !== 1 || legacyFile || busy) return;
-    setBusy(true); setError(""); setResult(null); setUnknownKey(null);
-    const key = keyRef.current || newKey();
-    keyRef.current = key;
-    const form = new FormData();
-    form.append("ai_assist", !isConverted && aiAssist ? "true" : "false");
-    for (const file of [mainFile, ...attachments]) form.append("files", file, file.name);
+    if (!mainFile || mainFiles.length !== 1 || legacyFile || busy || receipts.isBlocked("external_import")) return;
+    setBusy(true); setError(""); setResult(null);
+    let key = "";
     try {
+      const selected = [mainFile, ...attachments];
+      const fingerprints = await Promise.all(selected.map(async (file) => ({
+        name: file.name,
+        sha256: await sha256Hex(new Uint8Array(await file.arrayBuffer())),
+      })));
+      const assist = !isConverted && aiAssist;
+      key = `external-import:${(await sha256Hex(JSON.stringify({ assist, files: fingerprints }))).slice(0, 32)}`;
+      const form = new FormData();
+      form.append("ai_assist", assist ? "true" : "false");
+      for (const file of selected) form.append("files", file, file.name);
+      receipts.begin("external_import", key, null);
       const body = await act<ImportResult>("POST", "/external-imports", null,
-        { kind: "external_import", key }, { rawBody: form, bodyForHash: [mainFile.name, ...attachments.map(f => f.name)] });
+        { kind: "external_import", key }, { rawBody: form, bodyForHash: { assist, files: fingerprints } });
+      receipts.markCompleted("external_import", key, body, null);
       setResult(body);
-      keyRef.current = "";
     } catch (err) {
-      if (err instanceof UnknownOutcomeError) {
-        setUnknownKey(err.key);
-        setError("没有收到服务端响应。导入可能已经完成；请先查询回执，不要重复导入。");
-      } else {
-        setError(explain(err));
-      }
+      if (!key) setError(explain(err));
+      else if (isUnknownActionOutcome(err)) receipts.markUnknown("external_import", key, "导入结果未知，可能已经完成。", null);
+      else receipts.markFailed("external_import", key, explain(err), null);
     } finally { setBusy(false); }
-  }
-
-  async function checkReceipt() {
-    if (!unknownKey) return;
-    setBusy(true); setError("");
-    try {
-      const res = await fetch(`/api/v2/actions/receipt`, { headers: { "Idempotency-Key": unknownKey } });
-      const body = await res.json();
-      if (body.status !== "completed") throw new Error("回执还没有生成。请稍后重试。");
-      setResult(body.response as ImportResult);
-      setUnknownKey(null); keyRef.current = "";
-    } catch (err) { setError(err instanceof Error ? err.message : explain(err)); }
-    finally { setBusy(false); }
   }
 
   const unresolved = (result?.assets ?? []).filter(a => a.status !== "stored" && a.status !== "stored_unreferenced");
@@ -156,9 +152,11 @@ export default function ImportExternal() {
         {error && (
           <div className="banner banner-danger" role="alert">
             <div>{error}</div>
-            {unknownKey && <button type="button" className="btn btn-sm" onClick={() => void checkReceipt()}>查询回执</button>}
           </div>
         )}
+        <div style={{ display: "grid", gap: 8 }}>
+          {receipts.entries.map((entry) => <ActionReceiptNotice key={`${entry.kind}:${entry.key}`} kind={entry.kind} state={entry.state} onCheck={() => void receipts.check(entry.kind, entry.key)} onDismiss={() => receipts.dismiss(entry.kind, entry.key)} />)}
+        </div>
 
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
           <button className="btn btn-primary" type="submit" disabled={!canImport} aria-busy={busy}>导入并阅读</button>

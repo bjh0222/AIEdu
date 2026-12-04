@@ -41,6 +41,53 @@ export function extractHeadings(source: string): Heading[] {
   return out;
 }
 
+export type SectionSlice = {
+  id: string;
+  title: string;
+  body: string;
+  start_line: number;
+  end_line: number;
+};
+
+function lineStartOffset(source: string, line: number): number {
+  if (line <= 0) return 0;
+  let offset = 0;
+  for (let index = 0; index < line; index += 1) {
+    const newline = source.indexOf("\n", offset);
+    if (newline < 0) return source.length;
+    offset = newline + 1;
+  }
+  return offset;
+}
+
+/**
+ * Resolve the directory "section" containing the current reading position.
+ * Sections are level-2 headings; the chapter itself is the enclosing unit.
+ * The returned body is an exact source slice from that heading to the next
+ * level-2-or-higher heading, so chat never receives the whole chapter by accident.
+ */
+export function sectionAt(headings: Heading[], source: string, activeHeadingId: string): SectionSlice | null {
+  const firstSection = headings.findIndex((heading) => heading.level === 2);
+  if (firstSection < 0) return null;
+
+  const activeIndex = headings.findIndex((heading) => heading.id === activeHeadingId);
+  let headingIndex = activeIndex >= 0 ? activeIndex : firstSection;
+  while (headingIndex >= 0 && headings[headingIndex].level !== 2) headingIndex -= 1;
+  if (headingIndex < 0) headingIndex = firstSection;
+
+  const heading = headings[headingIndex];
+  const next = headings.find((candidate) => candidate.line > heading.line && candidate.level <= 2);
+  const start = lineStartOffset(source, heading.line);
+  const end = next ? lineStartOffset(source, next.line) : source.length;
+  return {
+    id: heading.id,
+    title: heading.text,
+    body: source.slice(start, end),
+    start_line: heading.line,
+    end_line: next ? next.line : source.split("\n").length,
+  };
+}
+
 /** 在“# 参考答案”处把正文切成题面/答案两段（与后端 render_items 的约定一致）。无此标题则不切分。 */
 export function splitAnswers(source: string): { body: string; answers: string | null } {
   let fence: string | null = null;
@@ -176,11 +223,55 @@ export function projectLatexDelimiters(source: string): Transformed {
   return { text: rendered, map };
 }
 
+/** URI 解码的异常边界；非法百分号编码返回 null，调用方必须降级而不是中断正文。 */
+export function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+/** 阅读页唯一导航目标。headingId 是同版本当前 unit 内由 extractHeadings 生成的稳定锚点。 */
+export type ReaderTarget = {
+  unitId: string;
+  headingId?: string;
+};
+
+export const READER_TARGET_HREF_PREFIX = "#reader-target:";
+export const READER_MISSING_HREF_PREFIX = "#reader-missing:";
+export const READER_INVALID_HREF_PREFIX = "#reader-invalid:";
+
+function normalizedReaderTarget(target: ReaderTarget): ReaderTarget {
+  return target.headingId ? { unitId: target.unitId, headingId: target.headingId } : { unitId: target.unitId };
+}
+
+/** 将显式目标编码进 markdown 链接；正文只传协议，不跨组件查 DOM。 */
+export function encodeReaderTargetHref(target: ReaderTarget): string {
+  return `${READER_TARGET_HREF_PREFIX}${encodeURIComponent(JSON.stringify(normalizedReaderTarget(target)))}`;
+}
+
+/** 解码并校验 ReaderTarget；畸形百分号、JSON 形状错误和空 unitId 都返回 null。 */
+export function decodeReaderTargetHref(href: string): ReaderTarget | null {
+  if (!href.startsWith(READER_TARGET_HREF_PREFIX)) return null;
+  const decoded = safeDecodeURIComponent(href.slice(READER_TARGET_HREF_PREFIX.length));
+  if (decoded === null) return null;
+  try {
+    const value = JSON.parse(decoded) as { unitId?: unknown; headingId?: unknown };
+    if (typeof value !== "object" || value === null || typeof value.unitId !== "string" || !value.unitId.trim()) return null;
+    if (value.headingId !== undefined && (typeof value.headingId !== "string" || !value.headingId.trim())) return null;
+    return value.headingId ? { unitId: value.unitId, headingId: value.headingId } : { unitId: value.unitId };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 把 `[[目标|别名]]` 转成内部链接占位；`targets` 是 unit_id/标题 → 锚点。无目标则降级为带标记的文本。
+ * 把 `[[目标|别名]]` 转成 ReaderTarget 协议链接。`targets` 由 Reader 从当前版本
+ * unit/heading 生成；先查原始 key，再查安全解码 key。非法或缺失目标只降级为文本。
  * 返回 map：原文偏移 → 变换后偏移（问题标记用原文偏移定位，渲染前必须换算）。
  */
-export function resolveWikiLinks(source: string, targets: Map<string, string>): Transformed {
+export function resolveWikiLinks(source: string, targets: Map<string, ReaderTarget>): Transformed {
   const parts = source.split(FENCE_OR_CODE);
   const edits: { start: number; end: number; len: number }[] = [];
   let origPos = 0;
@@ -189,11 +280,19 @@ export function resolveWikiLinks(source: string, targets: Map<string, string>): 
     origPos += piece.length;
     if (i % 2) return piece;
     return piece.replace(WIKI, (m: string, inner: string, at: number) => {
-      const [target, alias] = inner.split("|");
-      const [page, heading] = target.split("#");
+      const separator = inner.indexOf("|");
+      const rawTarget = (separator >= 0 ? inner.slice(0, separator) : inner).trim();
+      const alias = separator >= 0 ? inner.slice(separator + 1).trim() : "";
+      const [page, heading] = rawTarget.replace(/^#/, "").split("#", 2);
       const label = (alias || page || heading || "").trim().replace(/[[\]]/g, "");
-      const anchor = targets.get(page.trim()) ?? (heading ? targets.get(heading.trim()) : undefined);
-      const rep = anchor ? `[${label}](#wiki:${encodeURIComponent(anchor)})` : `[${label}](#wiki-missing:${encodeURIComponent(label)})`;
+      const decoded = safeDecodeURIComponent(rawTarget);
+      const keys = decoded !== null && decoded !== rawTarget ? [rawTarget, decoded] : [rawTarget];
+      const target = keys.map((key) => targets.get(key.trim())).find(Boolean);
+      const rep = target
+        ? `[${label}](${encodeReaderTargetHref(target)})`
+        : decoded === null
+          ? `[${label}](${READER_INVALID_HREF_PREFIX}${encodeURIComponent(label)})`
+          : `[${label}](${READER_MISSING_HREF_PREFIX}${encodeURIComponent(label)})`;
       edits.push({ start: base + at, end: base + at + m.length, len: rep.length });
       return rep;
     });

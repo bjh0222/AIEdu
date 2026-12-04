@@ -1,5 +1,94 @@
 # Architecture Decisions
 
+## ADR-2026-12-03-03: Requirement polish preserves the user-A-B responsibility boundary
+
+Status: accepted.
+
+Context: the previous prompt-polish design treated missing planning details as
+user decisions. A pending item such as proof-method taxonomy or chapter division
+therefore asked the user to solve A's planning work. The UI also appended those
+pending items to the submitted requirement, even though the latest product
+decision is that they are advisory only. Several interface annotations repeated
+implementation and workflow explanations around the polish control.
+
+Decision:
+
+- Requirement polish operates only on the user-owned requirement layer: goals,
+  materials and broad scope, explicit preferences, exclusions, forbidden content,
+  and high-level acceptance boundaries. These are expressed in ordinary natural
+  language suitable for a user-authored request.
+- A owns detailed planning under that demand: chapter organization, knowledge
+  sequence, proof and example systems, item blueprint, quantity allocation,
+  quality rules, evidence use, and implementation details. B writes the actual
+  contents under A's frozen plan.
+- Deterministic high-level intent and safe non-factual inferences are written
+  directly into `polished_prompt`. `pending_decisions` is normally empty and may
+  contain only user-owned, high-level choices that materially change the task;
+  A-owned planning details are rejected by the backend.
+- `pending_decisions` is UI-only gray text. It is neither inserted into the
+  requirement textarea nor included in the submitted `raw_input`.
+- The new-task page does not show workflow annotations, model-role explanations,
+  or repeated placeholder instructions. Necessary errors, safety information,
+  quality scope, legal text and accessibility labels remain.
+
+Consequences:
+
+- Users state the direction; A plans the implementation; B generates the content.
+- Missing A-level implementation details cannot create false blockers for users.
+- Pending hints remain visible without contaminating the submitted requirement.
+- Historical prompt-polish receipts remain readable with the legacy fields.
+
+Verification:
+
+- `tests/test_prompt_polish_v2.py`: 15 passed, including high-level pending
+  normalization, rejection of A-owned pending items, deterministic-output
+  rejection and legacy-receipt replay.
+- Playwright prompt-polish tests across w1440/w768/w390: 9 passed, including the
+  assertion that `raw_input` equals `polished_prompt` and excludes pending hints.
+- Frontend TypeScript and targeted ESLint checks pass.
+
+## ADR-2026-12-03-02: Prompt polish separates deterministic requirements from pending decisions
+
+Status: accepted; pending scope, upload behavior and user-facing copy superseded by ADR-2026-12-03-03.
+
+Context: the prompt-polish Skill mixed low-risk inferences, unresolved choices
+and conflict warnings under `assumptions` and `warnings`. The first rewritten
+paragraph could therefore contain weak wording such as "可能", "待确认" or
+"由规划器判断", even though it was presented as an immediately submittable
+requirement.
+
+Decision:
+
+- Prompt polish uses `prompt-polish.v3` semantics: high-confidence,
+  non-factual inferences are written directly into `polished_prompt`; genuinely
+  unresolved or conflicting choices are listed only in `pending_decisions`.
+- New model output is exactly `{polished_prompt, pending_decisions}`. The backend
+  rejects a `polished_prompt` that contains configured ambiguity terms or a
+  pending placeholder, and normalizes every pending item to the
+  `【待裁决｜事项】...` placeholder form.
+- Superseded by ADR-2026-12-03-03: pending decisions are now gray UI hints only
+  and are never appended to the submitted requirement.
+- `PromptPolishResponse.assumptions` and `warnings` remain optional legacy fields
+  so historical completed receipts remain readable; new responses set them to
+  empty arrays. The current UI falls back to legacy `warnings` only when
+  `pending_decisions` is absent.
+
+Consequences:
+
+- The first visible paragraph is deterministic and does not shift decisions back
+  to the planner through vague wording.
+- Superseded by ADR-2026-12-03-03: pending hints remain visible to the user but
+  stay outside the actual planner request.
+- Historical receipts keep their original content and version metadata.
+
+Verification:
+
+- `tests/test_prompt_polish_v2.py`: 13 passed, including deterministic-output
+  rejection, pending-placeholder normalization and legacy-receipt replay.
+- Generated v2 contracts: 108 schemas / 76 routes, `--check` passed.
+- Frontend `tsc --noEmit` and targeted ESLint passed.
+- Superseded verification is retained in ADR-2026-12-03-03.
+
 ## ADR-2026-12-02-01: Separate A assets, Blueprint and Research scopes
 
 Status: accepted.
@@ -670,3 +759,137 @@ Consequences:
 - The settings page can explain storage pressure and prepare a command without pretending the live web process performed a destructive maintenance operation.
 - Storage usage splits are conservative estimates for database content and exact for filesystem directories. A full offline scan remains the authority for deletion planning.
 - `production_restore=not_run` remains explicit until a real restore drill is performed.
+
+## ADR-2026-12-03-01: Quote-only, section and chapter reader-chat context
+
+Status: implemented in code; reader E2E and focused backend tests pass.
+
+Context:
+
+The reader chat exposed `current_unit`, whole-document and arbitrary selected-unit
+scopes. A selected quote was sent together with the entire current unit, and the
+screen only said that a quote had been captured. In a real tutorial a short
+question such as "what does this mean?" could therefore be answered from a
+different nearby topic even though the user had selected a specific sentence.
+On mobile, the system back gesture consumed browser history and left the reader
+instead of dismissing the open Q&A sheet.
+
+Decision:
+
+- The UI exposes exactly three scopes: `current_quote`, `current_section` and
+  `current_chapter`. Whole-document and arbitrary multi-unit selection are no
+  longer UI choices. The backend keeps the legacy enum values only for older
+  saved clients.
+- `current_quote` sends `context_units: []` and only `selected_quote`. The API
+  rejects a quote scope that carries background units, and the service also
+  clears units defensively. Quote text preserves selected whitespace and is
+  bound to the reading context where it was captured.
+- `current_section` is the level-2 directory section containing the current
+  reading heading, sliced from that heading to the next level-2-or-higher
+  heading. `current_chapter` is exactly the current version unit. Neither scope
+  sends other chapters.
+- Opening the phone Q&A sheet pushes a same-document history sentinel. A system
+  back/edge gesture first consumes that sentinel and closes the sheet; only a
+  later back gesture can navigate away from the reader.
+- The reader-chat system prompt states that `current_quote` uses only
+  `selected_quote` as material evidence and must say when that quote is
+  insufficient.
+
+Consequences:
+
+- A short question about a selected sentence cannot accidentally receive the
+  whole chapter as competing evidence. Switching scope is explicit, and the
+  removed quote is not silently reused by section/chapter questions.
+- Section extraction is a presentation-level source slice over frozen unit
+  bytes; it does not create a new version, citation or quality claim.
+- Legacy API callers remain accepted, but current web clients cannot request
+  whole-document or arbitrary selected-unit context.
+- Browser back handling applies to normal web history/edge gestures. A native
+  wrapper that intercepts the gesture before the webview history is outside
+  this implementation and remains unverified.
+
+## ADR-2026-12-03-03: Workflow model separation, `medium` effort and physical capacity ceilings
+
+Status: implemented in code and private model configuration; live authenticated gateway probes passed.
+
+Context:
+
+The user assigned different models and reasoning efforts to the four visible workflow
+roles. The gateway accepted `medium` for `qwen3.7-flash`, but the local profile schema
+and settings UI exposed only `low/high/max`. The user also required the connected
+model capacity registry to use physical input/output ceilings rather than generic
+application caps.
+
+Decision:
+
+- Keep each workflow role on an explicit private profile. The four role choices are
+  understanding/planning on `deepseek-flash` with `max`, generation/repair on
+  `deepseek-flash` with `high`, quality on `DeepSeek-V4.1-Flash-HS` with `high`, and
+  chat on `qwen3.7-flash` with `medium`.
+- Derive model-family labels from the upstream model identity plus `-wk`, not from the
+  workflow function. `deepseek-flash` and `DeepSeek-V4.1-Flash-HS` share
+  `deepseek-v4.1-flash-wk`; qwen3.7-flash uses `qwen3.7-flash-wk`. Encoding the role
+  in the family would hide same-family coupling and weaken independence checks.
+- Accept `medium` as a provider reasoning-effort value in the backend profile schema
+  and settings UI. This records what the configured gateway actually accepts; it does
+  not claim every model supports every effort value.
+- Register the connected aliases at their physical ceilings:
+  `deepseek-flash` and `DeepSeek-V4.1-Flash-HS` use 1,048,576 context and 393,216
+  output; `qwen3.7-flash` uses 1,000,000 context and 131,072 output. Authenticated
+  boundary probes accepted each registered output maximum and rejected one token
+  above it. The input ceilings are operator-authorized upstream physical limits for
+  these gateway routes.
+- Keep `output_limit_tokens` as an optional user reduction; null continues to use the
+  registered physical ceiling. Unknown capacity still refuses dispatch.
+
+Consequences:
+
+- The settings surface can save and transmit the requested `medium` value without a
+  false validation failure.
+- Capacity tests fail if a connected alias is changed to a smaller application cap or
+  loses its physical-boundary evidence.
+- Gateway metadata still does not independently certify upstream identity or input
+  capacity; that residual provenance is explicit rather than rewritten as provider
+  certification.
+
+## ADR-2026-12-03-04: Server-authored version bindings for reader chat and export
+
+Status: implemented in code; isolated backend and fixture-backed browser tests pass. Live production integration is not run.
+
+Context:
+
+Reader chat used `version_id` as `artifact_id`, accepted reader-supplied text without
+binding it to a frozen version, and had no server receipt for a repeated action key.
+Export built, waived, declined and revoked actions mixed the current run's fields with
+the immutable version. That made a historical version look eligible for final delivery
+by coincidence and could duplicate an export after an unknown response.
+
+Decision:
+
+- The version read response is the sole authority for `VersionBinding`: task, artifact,
+  version, owner run, owner-run CAS, checkpoint hash, content hash, quality hash,
+  current-version id and `is_current` all come from stored server records. The owner
+  plan hash must agree with the version content plan hash.
+- New reader-chat clients send artifact, version, content, unit/body and quote hashes.
+  Any binding intent triggers complete strict validation; only a request with no new
+  binding fields may be recorded as `legacy_unverified`.
+- Chat messages persist nullable artifact/version/content identity and binding status.
+  The chat action key and canonical request hash reuse a durable completed response
+  without a second model call or message write; `actions/receipt` can return it.
+- Export and waiver actions re-read the version before every request. Stable binding
+  fields must match, while `state_revision` is refreshed as the CAS value. Unknown
+  outcomes retain their original key and offer receipt lookup; only a definite 4xx
+  permits a new decision key.
+- Historical versions are draft-only. The backend `current_version_id` waiver gate is
+  unchanged, and no historical final-delivery rule is introduced by this ADR.
+
+Consequences:
+
+- A partial or stale client binding fails closed instead of silently falling back to an
+  unverified model context.
+- The version owner's revision and checkpoint cannot be replaced by the currently
+  executing run's revision.
+- Existing chat rows remain readable with null identity. Startup adds nullable columns;
+  no historical row is rewritten.
+- Existing user SQLite migration, live 3001/8010 integration and multi-process same-key
+  contention remain explicit verification gaps.

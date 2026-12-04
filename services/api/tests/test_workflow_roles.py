@@ -86,7 +86,33 @@ def test_workflow_roles_are_saved_read_back_and_resolved_exactly(client, tmp_pat
         profile = for_role(role)
         assert profile.llm_profile_id == profile_id
         assert profile.llm_model == model
-    assert for_role("review", independent_of=["deepseek"]).llm_profile_id == "quality"
+    assert for_role("review").llm_profile_id == "quality"
+
+
+def test_workflow_roles_allow_same_profile_for_generation_and_quality(client, tmp_path, monkeypatch):
+    from app.v2.model_roles import for_role
+
+    configure_workflow_models(tmp_path, monkeypatch)
+    headers = owner(client)
+    current = client.get("/api/v2/model-settings", headers=headers).json()
+    assignment = {
+        "understanding_planning": "planner",
+        "generation_repair": "generator",
+        "quality": "generator",
+        "chat": "chat",
+    }
+    response = client.put("/api/v2/model-settings", headers={
+        **headers, "Idempotency-Key": "workflow-same-profile",
+    }, json={
+        "expected_config_hash": current["config_hash"],
+        "action": "workflow_roles",
+        "value": assignment,
+    })
+    assert response.status_code == 200, response.text
+    assert for_role("generation").llm_profile_id == "generator"
+    assert for_role("review").llm_profile_id == "generator"
+    assert for_role("blind_solver").llm_profile_id == "generator"
+    assert for_role("secondary_review").llm_profile_id == "generator"
 
 
 def test_workflow_save_is_cas_and_rejects_unknown_profiles(client, tmp_path, monkeypatch):
@@ -164,8 +190,14 @@ def test_saved_model_routes_have_explicit_capacities():
         expected_context = 1048576 if model in {"DeepSeek-V4.1-Flash-HS", "deepseek-flash"} else 1000000
         assert capacity["context_tokens"] == expected_context
         assert capacity["max_output_tokens"] == output_tokens
-        if model != "glm-5.3-flash":
-            assert "not an upstream capacity certification" in capacity["source_uri_or_config"]
+        if model in {"DeepSeek-V4.1-Flash-HS", "deepseek-flash"}:
+            assert "accepted max_tokens=393216" in capacity["source_uri_or_config"]
+            assert "rejected max_tokens=393217" in capacity["source_uri_or_config"]
+            assert "physical context limit" in capacity["source_uri_or_config"]
+        elif model == "qwen3.7-flash":
+            assert "accepted max_tokens=131072" in capacity["source_uri_or_config"]
+            assert "rejected max_tokens=131073" in capacity["source_uri_or_config"]
+            assert "physical context limit" in capacity["source_uri_or_config"]
         planned = planned_output_tokens(
             type("Profile", (), {"llm_base_url": gateway, "llm_model": model,
                                  "llm_output_limit_tokens": None})(),

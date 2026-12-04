@@ -29,7 +29,7 @@ class ModelProfile(BaseModel):
     temperature: float | None = Field(default=0.3, ge=0, le=2)
     json_mode: bool = True
     thinking: Literal["enabled", "disabled"] | None = None
-    reasoning_effort: Literal["low", "high", "max"] | None = None
+    reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
     model_family: str = "unknown"
     output_limit_tokens: int | None = Field(default=None, ge=1)
 
