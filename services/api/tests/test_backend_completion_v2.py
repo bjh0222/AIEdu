@@ -100,6 +100,17 @@ def test_portable_export_links_and_active_content_are_transformed():
     assert changes
 
 
+def test_portable_export_preserves_the_wrapper_judgement_checkbox_only():
+    from app.v2.exports import safe_markdown
+    from app.v2.format_runtime import JUDGEMENT_CHECKBOX
+    source = f"**1.** 判断题。\n\n{JUDGEMENT_CHECKBOX}\n\n<p align=\"left\"><input type=\"checkbox\"></p>"
+    body, changes = safe_markdown(source, {})
+    assert body.count(JUDGEMENT_CHECKBOX) == 1
+    assert "&lt;p align=\"left\"" in body
+    assert body.count("<input") == 1
+    assert changes == [{"kind": "judgement_checkbox_preserved", "count": 1}]
+
+
 def test_all_asset_recovery_is_hash_verified_and_non_overwriting(tmp_path):
     from app.v2.migration import backup_asset_set,restore_asset_set
     from app.v2.contracts import DomainError

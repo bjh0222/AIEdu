@@ -1159,7 +1159,7 @@ def generation_plan_for_units(plan, unit_ids):
 
 def skill():
     text = Path(__file__).with_name("planning_skill.md").read_text(encoding="utf-8")
-    return {"skill_id": "teaching-arrangement", "version": 10, "hash": sha(text), "instructions": text}
+    return {"skill_id": "teaching-arrangement", "version": 11, "hash": sha(text), "instructions": text}
 
 
 A_MATERIAL_INSTRUCTION = """

@@ -40,6 +40,8 @@ def test_actual_no_material_generation_wire_and_item_projection(client, monkeypa
         assert "material_ids" not in kw["data"]["context"]
         assert kw["data"]["material_access_policy"] == "planning_only_full_text.v1"
         assert "不向B提供原始参考资料" in kw["system"] and "只取材" not in kw["system"]
+        assert "右对齐" in kw["system"] and "判断题" in kw["system"]
+        assert "安全Markdown复选框" not in kw["system"]
         answer = {"final": "合成答案", "reasoning": "合成测试推理"}
         return {"items": [{"question_type": kind, "stem_markdown": "合成题干", "source_sections": [], "answer": answer}
                           for kind in ("判断题", "基础概念题")]}, {"call_id": "synthetic", "usage": None}, None

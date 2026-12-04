@@ -12,12 +12,13 @@ from uuid import uuid4
 from ..db import SessionLocal
 from ..models import GenerationJob, LearningGoal, Tutorial, TutorialVersion
 from .contracts import DomainError, digest, sha
+from .format_runtime import JUDGEMENT_CHECKBOX
 from .runtime import cas, dump, job, materialize, write
 from .storage import BlobStore, ExportSet
 
 
 def safe_markdown(body, targets, wiki_mode="relative"):
-    """Portable Markdown, not active HTML. Source/version blobs stay unchanged."""
+    """Portable Markdown with only the wrapper-owned judgement slot as safe HTML. Source/version blobs stay unchanged."""
     changes = []
     def safe_url(value):
         decoded = re.sub(r"[\s\x00-\x20]", "", unquote(html.unescape(value))).replace("\\","")
@@ -56,6 +57,16 @@ def safe_markdown(body, targets, wiki_mode="relative"):
         # Reference-link destinations get the same allowlist; HTML never stays executable.
         text = re.sub(r"(?m)^(\s*\[[^\]]+\]:\s*)(\S+).*$",
             lambda m: m.group(0) if safe_url(m.group(2)) else m.group(1)+"#", text)
+        # The wrapper-owned judgement slot is the only HTML that may survive
+        # export. Escape every other tag; preserve the exact fixed slot for
+        # Markdown readers (including Obsidian) to render a checkbox.
+        if JUDGEMENT_CHECKBOX in text:
+            changes.append({"kind": "judgement_checkbox_preserved",
+                            "count": text.count(JUDGEMENT_CHECKBOX)})
+            return JUDGEMENT_CHECKBOX.join(
+                piece.replace("<", "&lt;").replace(">", "&gt;")
+                for piece in text.split(JUDGEMENT_CHECKBOX)
+            )
         return text.replace("<", "&lt;").replace(">", "&gt;")
     # Preserve literal fenced and inline code, where escaping would change examples.
     pieces = re.split(r"(^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$|^\s*~{3,}[^\n]*\n.*?^\s*~{3,}\s*$|`[^`\n]+`)", body, flags=re.M|re.S)
@@ -234,7 +245,7 @@ def create_export(artifact_id, payload, key):
                 "task_id": root.goal_id, "run_id": version.run_id, "content_hash": version.content_hash,
                 "quality_hash": version.quality_hash,
                 "version_id": payload.version_id, "kind": payload.kind, "delivery_status": delivery_status,
-                "renderer_version": "markdown.safe.merged.v9", "transformations":transformations,
+                "renderer_version": "markdown.safe.merged.v10", "transformations":transformations,
                 "options_hash": digest(payload.options), "files": files, "missing_required": missing,
                 "original_required": sorted(required), "quality": {k: quality[k] for k in ("tqi_verdict", "quality_status", "calibration_status")}, "demo": demo,
                 "profile_binding": profile_binding,
@@ -274,7 +285,7 @@ def create_export(artifact_id, payload, key):
                 raise DomainError("SYNTHESIS_EXPORT_SELECTION_STALE", 409)
         db.add(ExportSet(bundle_id=manifest["bundle_id"], artifact_id=artifact_id, version_id=payload.version_id,
                         kind=payload.kind, state="ready", action_key=key, request_hash=request,
-                        renderer_version="markdown.safe.merged.v9", options_hash=digest(payload.options),
+                        renderer_version="markdown.safe.merged.v10", options_hash=digest(payload.options),
                         manifest_json=dump(manifest), manifest_hash=manifest["bundle_hash"]))
     return manifest
 

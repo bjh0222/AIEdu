@@ -24,7 +24,7 @@ def test_fixed_synthesis_is_inside_single_main_document_with_hashes_and_sources(
     response = export(client, snap, selected)
     assert response.status_code == 201, response.text
     manifest = response.json()
-    assert manifest["renderer_version"] == "markdown.safe.merged.v9"
+    assert manifest["renderer_version"] == "markdown.safe.merged.v10"
     assert manifest["synthesis_binding"]["result_hash"] == selected["result_hash"]
     assert manifest["synthesis_binding"]["source_content_hash"] == snap["content_hash"]
     assert manifest["synthesis_binding"]["proposal_hash"] == result["latest_proposal_hash"]
