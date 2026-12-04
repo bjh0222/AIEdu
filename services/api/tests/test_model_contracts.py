@@ -22,6 +22,7 @@ from app.v2.model_contracts import (
     normalize_json_schema,
     registry_inventory,
     schema_hash,
+    stage_contract_id,
 )
 
 
@@ -30,7 +31,12 @@ def test_registry_stable_hash_and_priority_contracts_are_materialized():
     by_id = {row["contract_id"]: row for row in inventory}
     for contract_id in (
         "a1.blueprint_planning.v1",
+        "a.task_intent.v1",
+        "a.task_intent_contract_correction.v1",
+        "a.teaching_arrangement.v1",
+        "a.teaching_arrangement_contract_correction.v1",
         "b.generating.v1",
+        "b.generating_batch_correction.v1",
         "c.item_correctness.v1",
         "c.criterion_assessing.v1",
         "c.difficulty_reviewing.v1",
@@ -286,10 +292,53 @@ def test_input_validation_is_typed_and_path_bearing():
     assert error.value.path == "$.items"
 
 
-def test_static_inventory_has_all_42_sites_and_no_unknowns():
-    assert EXPECTED_INVOKE_SITE_COUNT == 42
-    assert len(INVOKE_SITE_CONTRACTS) == 42
+def test_stage_split_and_batch_correction_have_dedicated_contracts():
+    assert stage_contract_id("task_intent") == "a.task_intent.v1"
+    assert stage_contract_id("task_intent_contract_correcting") == "a.task_intent_contract_correction.v1"
+    assert stage_contract_id("teaching_arrangement") == "a.teaching_arrangement.v1"
+    assert (
+        stage_contract_id("teaching_arrangement_contract_correcting")
+        == "a.teaching_arrangement_contract_correction.v1"
+    )
+    assert (
+        stage_contract_id("generating_batch_contract_correcting")
+        == "b.generating_batch_correction.v1"
+    )
+    assert stage_contract_id("task_intent_json_contract_correcting") == "a.task_intent.v1"
+    assert (
+        stage_contract_id("generating_batch_contract_correcting_json_contract_correcting")
+        == "b.generating_batch_correction.v1"
+    )
+
+    task_intent = compile_contract("a.task_intent.v1", provider_mode="json_object")
+    assert task_intent.output_schema["title"] == "TaskIntentArtifact"
+    teaching = compile_contract("a.teaching_arrangement.v1", provider_mode="json_object")
+    assert "teaching_arrangement" in teaching.output_schema["properties"]
+    batch_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"type": "object"}}},
+    }
+    batch = compile_contract(
+        "b.generating_batch_correction.v1",
+        provider_mode="json_object",
+        legacy_schema=batch_schema,
+    )
+    assert batch.output_schema["properties"]["items"]["type"] == "array"
+
+
+def test_static_inventory_has_all_47_sites_and_no_unknowns():
+    assert EXPECTED_INVOKE_SITE_COUNT == 47
+    assert len(INVOKE_SITE_CONTRACTS) == 47
     assert set(INVOKE_SITE_CONTRACTS.values()) <= set(REGISTRY)
+    assert {
+        "worker.py::_resolve_a_stage_split::invoke#1": "a.task_intent.v1",
+        "worker.py::_resolve_a_stage_split::invoke#2": "a.task_intent_contract_correction.v1",
+        "worker.py::_resolve_a_stage_split::invoke#3": "a.teaching_arrangement.v1",
+        "worker.py::_resolve_a_stage_split::invoke#4": "a.teaching_arrangement_contract_correction.v1",
+        "worker.py::generate_batched_item_unit::invoke#1": "b.generating_batch_correction.v1",
+    }.items() <= INVOKE_SITE_CONTRACTS.items()
     script = Path(__file__).resolve().parents[3] / "scripts" / "check_model_contracts.py"
     spec = importlib.util.spec_from_file_location("check_model_contracts_test", script)
     module = importlib.util.module_from_spec(spec)
@@ -297,9 +346,12 @@ def test_static_inventory_has_all_42_sites_and_no_unknowns():
     spec.loader.exec_module(module)
     document = module.inventory()
     summary = document["summary"]
-    assert summary["expected"] == 42
-    assert summary["discovered"] == 42
-    assert summary["structured"] + summary["free_text"] + summary["unknown"] == 42
+    assert summary["expected"] == EXPECTED_INVOKE_SITE_COUNT
+    assert summary["discovered"] == EXPECTED_INVOKE_SITE_COUNT
+    assert (
+        summary["structured"] + summary["free_text"] + summary["unknown"]
+        == EXPECTED_INVOKE_SITE_COUNT
+    )
     assert summary["unknown"] == 0
     assert summary["stale_mappings"] == []
     assert summary["conflicting_mappings"] == []

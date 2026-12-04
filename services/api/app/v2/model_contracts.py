@@ -299,6 +299,30 @@ def _build_a1(context: ContractBuildContext) -> BuiltSchema:
     )
 
 
+def _build_task_intent(context: ContractBuildContext) -> BuiltSchema:
+    from .planning import TaskIntentArtifact
+
+    return BuiltSchema(
+        input_schema=_generic_input_schema(),
+        output_schema=TaskIntentArtifact.model_json_schema(),
+        input_model=GenericContractInput,
+        output_model=TaskIntentArtifact,
+        variant="a-task-intent",
+    )
+
+
+def _build_teaching_arrangement(context: ContractBuildContext) -> BuiltSchema:
+    from .planning import TeachingArrangementArtifact
+
+    return BuiltSchema(
+        input_schema=_generic_input_schema(),
+        output_schema=TeachingArrangementArtifact.model_json_schema(),
+        input_model=GenericContractInput,
+        output_model=TeachingArrangementArtifact,
+        variant="a-teaching-arrangement",
+    )
+
+
 def _build_b(context: ContractBuildContext) -> BuiltSchema:
     return BuiltSchema(
         input_schema=_generic_input_schema(),
@@ -306,6 +330,16 @@ def _build_b(context: ContractBuildContext) -> BuiltSchema:
         input_model=GenericContractInput,
         output_model=None,
         variant="artifact_role_schema",
+    )
+
+
+def _build_batch_correction(context: ContractBuildContext) -> BuiltSchema:
+    return BuiltSchema(
+        input_schema=_generic_input_schema(),
+        output_schema=_generic_output_schema(context.legacy_schema),
+        input_model=GenericContractInput,
+        output_model=None,
+        variant="bounded_batch_correction_schema",
     )
 
 
@@ -390,6 +424,42 @@ REGISTRY: dict[str, ContractDefinition] = {
         correction_policy="bounded_schema_correction",
         builder=_build_a1,
     ),
+    "a.task_intent.v1": ContractDefinition(
+        contract_id="a.task_intent.v1",
+        version=1,
+        preferred_provider_mode="strict_json_schema",
+        identity_policy="ordered_object_v1",
+        batch_policy="single_request",
+        correction_policy="one_bounded_contract_correction",
+        builder=_build_task_intent,
+    ),
+    "a.task_intent_contract_correction.v1": ContractDefinition(
+        contract_id="a.task_intent_contract_correction.v1",
+        version=1,
+        preferred_provider_mode="strict_json_schema",
+        identity_policy="ordered_object_v1",
+        batch_policy="single_correction",
+        correction_policy="no_second_content_correction",
+        builder=_build_task_intent,
+    ),
+    "a.teaching_arrangement.v1": ContractDefinition(
+        contract_id="a.teaching_arrangement.v1",
+        version=1,
+        preferred_provider_mode="strict_json_schema",
+        identity_policy="ordered_object_v1",
+        batch_policy="single_request",
+        correction_policy="one_bounded_contract_correction",
+        builder=_build_teaching_arrangement,
+    ),
+    "a.teaching_arrangement_contract_correction.v1": ContractDefinition(
+        contract_id="a.teaching_arrangement_contract_correction.v1",
+        version=1,
+        preferred_provider_mode="strict_json_schema",
+        identity_policy="ordered_object_v1",
+        batch_policy="single_correction",
+        correction_policy="no_second_content_correction",
+        builder=_build_teaching_arrangement,
+    ),
     "b.generating.v1": ContractDefinition(
         contract_id="b.generating.v1",
         version=1,
@@ -398,6 +468,16 @@ REGISTRY: dict[str, ContractDefinition] = {
         batch_policy="artifact_role_schema",
         correction_policy="bounded_schema_correction",
         builder=_build_b,
+        dynamic_schema=True,
+    ),
+    "b.generating_batch_correction.v1": ContractDefinition(
+        contract_id="b.generating_batch_correction.v1",
+        version=1,
+        preferred_provider_mode="strict_json_schema",
+        identity_policy="slot_id_batch",
+        batch_policy="bounded_slot_batch",
+        correction_policy="one_bounded_batch_correction",
+        builder=_build_batch_correction,
         dynamic_schema=True,
     ),
     "c.item_correctness.v1": ContractDefinition(
@@ -455,9 +535,14 @@ REGISTRY: dict[str, ContractDefinition] = {
 STAGE_CONTRACTS: dict[str, str] = {
     "blueprint_planning": "a1.blueprint_planning.v1",
     "blueprint_contract_correcting": "a1.blueprint_planning.v1",
+    "task_intent": "a.task_intent.v1",
+    "task_intent_contract_correcting": "a.task_intent_contract_correction.v1",
+    "teaching_arrangement": "a.teaching_arrangement.v1",
+    "teaching_arrangement_contract_correcting": "a.teaching_arrangement_contract_correction.v1",
     "generating": "b.generating.v1",
     "generating_source_continuation": "b.generating.v1",
     "generating_contract_correcting": "b.generating.v1",
+    "generating_batch_contract_correcting": "b.generating_batch_correction.v1",
     "item_correctness": "c.item_correctness.v1",
     "item_correctness_contract_correcting": "c.item_correctness.v1",
     "criterion_assessing": "c.criterion_assessing.v1",
@@ -520,7 +605,7 @@ def registry_inventory() -> list[dict[str, Any]]:
     return rows
 
 
-EXPECTED_INVOKE_SITE_COUNT = 42
+EXPECTED_INVOKE_SITE_COUNT = 47
 
 # Stable site keys are ``<path under app/v2>::<qualname>::invoke#<ordinal>``.
 # They ignore line drift. Every syntax-reachable call is JSON-consuming in the
@@ -540,6 +625,7 @@ INVOKE_SITE_CONTRACTS: dict[str, str] = {
     "difficulty_review.py::evaluate_difficulty.evaluate_batch::invoke#1": "c.difficulty_reviewing.v1",
     "difficulty_review.py::evaluate_difficulty.evaluate_batch.invoke_correction::invoke#1": "c.difficulty_reviewing.v1",
     "generation_tools.py::generation_with_sources::invoke#1": "dynamic.stage_dispatch.v1",
+    "worker.py::generate_batched_item_unit::invoke#1": "b.generating_batch_correction.v1",
     "import_profiles.py::review_bound_profiles::invoke#1": "legacy.structured_json.v1",
     "import_profiles.py::review_research_rubrics::invoke#1": "legacy.structured_json.v1",
     "import_profiles.py::review_research_rubrics.invoke_correction::invoke#1": "legacy.structured_json.v1",
@@ -559,6 +645,10 @@ INVOKE_SITE_CONTRACTS: dict[str, str] = {
     "worker.py::generate_planned_unit::invoke#1": "b.generating.v1",
     "worker.py::ensure_a1_blueprint::invoke#1": "a1.blueprint_planning.v1",
     "worker.py::ensure_a1_blueprint::invoke#2": "a1.blueprint_planning.v1",
+    "worker.py::_resolve_a_stage_split::invoke#1": "a.task_intent.v1",
+    "worker.py::_resolve_a_stage_split::invoke#2": "a.task_intent_contract_correction.v1",
+    "worker.py::_resolve_a_stage_split::invoke#3": "a.teaching_arrangement.v1",
+    "worker.py::_resolve_a_stage_split::invoke#4": "a.teaching_arrangement_contract_correction.v1",
     "worker.py::resolve_run_intent::invoke#1": "legacy.structured_json.v1",
     "worker.py::resolve_run_intent::invoke#2": "legacy.structured_json.v1",
     "worker.py::resolve_run_intent::invoke#3": "legacy.structured_json.v1",
