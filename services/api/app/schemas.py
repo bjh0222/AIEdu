@@ -1031,8 +1031,10 @@ class ChatRequest(BaseModel):
     version_id: Optional[str] = Field(default=None, max_length=100)
     content_hash: Optional[str] = Field(default=None, max_length=128)
     question: str = Field(min_length=1, max_length=20000)
-    # New reader clients send exactly one of the three current-context scopes.
-    # The legacy scopes remain accepted so older saved clients stay compatible.
+    # New reader clients use the background scope independently from selection:
+    # current_quote = quote only; current_section/current_chapter may accompany
+    # the same verified selected_quote. Legacy scopes remain accepted for older
+    # saved clients.
     context_scope: Literal[
         "current_quote", "current_section", "current_chapter",
         "current_unit", "whole_document", "selected_units",

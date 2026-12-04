@@ -182,6 +182,8 @@ def _strict_binding(db: Session, payload) -> dict:
             )
 
     binding = payload.quote_binding
+    if binding is None and (payload.selected_quote or "").strip():
+        _chat_error("CHAT_QUOTE_BINDING_INVALID", 422, "selected_quote 必须提供 quote_binding")
     if payload.context_scope == "current_quote" and binding is None:
         _chat_error("CHAT_QUOTE_BINDING_INVALID", 422, "current_quote 必须提供 quote_binding")
     if binding is not None:
@@ -206,6 +208,21 @@ def _strict_binding(db: Session, payload) -> dict:
             _chat_error("CHAT_QUOTE_BINDING_INVALID", 409, "quote_hash 与选中引用不一致")
         if selected_quote not in source_body:
             _chat_error("CHAT_QUOTE_BINDING_INVALID", 409, "选中引用不是源单元正文的精确子串")
+        if payload.context_scope in {"current_section", "current_chapter"}:
+            scoped = next(
+                (item for item in payload.context_units if item.unit_id == binding.unit_id),
+                None,
+            )
+            if scoped is None:
+                _chat_error(
+                    "CHAT_QUOTE_SCOPE_MISMATCH", 409,
+                    "选中引用的单元与上下文单元不一致", unit_id=binding.unit_id,
+                )
+            if payload.context_scope == "current_section" and selected_quote not in scoped.body:
+                _chat_error(
+                    "CHAT_QUOTE_SCOPE_MISMATCH", 409,
+                    "选中引用不在当前节正文内", unit_id=binding.unit_id,
+                )
 
     return {
         "artifact": artifact,
@@ -274,8 +291,9 @@ def _chat_once(db: Session, payload, ai: AIService, key: str | None, request_has
 
     # Reader chat sends the immutable version content that the user is viewing.
     # The model provider is called only through AIService, whose accounting is reused.
-    # Current quote is a deliberately quote-only scope. Even if a stale client
-    # sends chapter units, they are not injected as background.
+    # current_quote is deliberately quote-only. The other two scopes may carry
+    # the same selected quote as a focal attachment plus their section/chapter
+    # background; a stale quote-only client still cannot smuggle background units.
     reader_units = [] if payload.context_scope == "current_quote" else [
         {"unit_id": u.unit_id, "title": u.title, "body": u.body}
         for u in payload.context_units
@@ -288,7 +306,7 @@ def _chat_once(db: Session, payload, ai: AIService, key: str | None, request_has
         "binding_status": binding_status,
         "scope": payload.context_scope,
         "units": reader_units,
-        "selected_quote": payload.selected_quote if payload.context_scope == "current_quote" else None,
+        "selected_quote": (payload.selected_quote or None),
     }
     chat_goal = goal or SimpleNamespace(
         title="学习答疑", motivation="", application_context="", current_level="", time_budget=""

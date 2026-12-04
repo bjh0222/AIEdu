@@ -265,6 +265,7 @@ const ERRORS: Record<string, string> = {
   ACTIVE_RUN: "这个任务已经有一次运行在进行。",
   IDEMPOTENCY_CONFLICT: "同一操作的内容与之前不同。请重新发起。",
   IDEMPOTENCY_KEY_REQUIRED: "请求缺少幂等标识。",
+  CHAT_QUOTE_SCOPE_MISMATCH: "选中的文字不在当前节内。请改选本节文字，或切换到当前章/当前引用。",
   PROMPT_POLISH_IN_PROGRESS: "需求正在润色，请等待当前请求完成。",
   PROMPT_POLISH_FAILED: "需求润色失败。原需求没有被修改，可以稍后重试。",
   PROMPT_POLISH_OUTCOME_UNKNOWN: "润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。",

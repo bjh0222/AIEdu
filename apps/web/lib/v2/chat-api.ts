@@ -25,6 +25,7 @@ export type ChatMessageView = {
   role: "user" | "assistant";
   content: string;
   quote?: string;
+  scope?: ChatScope;
   created_at?: string;
 };
 
