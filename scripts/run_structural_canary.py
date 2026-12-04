@@ -260,6 +260,11 @@ def main() -> int:
                     },
                 })
                 payload["execution_policy"].pop("quality_profile", None)
+            else:
+                # This path is admitted only when the isolated service also sets
+                # AIEDU_ENABLE_CANARY_DIRECT_BC=1. It starts from deterministic
+                # legacy units so B and C can be observed without an A call.
+                payload["execution_policy"]["canary_direct_bc"] = True
             response = client.post(
                 "/api/v2/task-starts",
                 headers={**headers, "Idempotency-Key": args.idempotency_prefix + ":start"},
