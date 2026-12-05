@@ -6,6 +6,7 @@ import os
 from ..contracts import DomainError, digest, sha
 from ..contract_runtime import ContractValidationError, validate_json_schema
 from ..stage_state import ArtifactRef, StageResult
+from ..correction_guard import validate_protected_rows
 from ..identity_contract import (
     OUTPUT_IDENTITY_EMPTY,
     OUTPUT_IDENTITY_INVALID,
@@ -71,8 +72,9 @@ acceptable identity fallback."""
 
 
 def strict_identity_enabled():
-    """Default-off rollout flag; read at evaluation time, not import time."""
-    return os.getenv(STRICT_IDENTITY_ENV) == "1"
+    """Read at evaluation time; run mode enforce activates the coherent path."""
+    from ..feature_modes import feature_enabled
+    return feature_enabled("strict_identity")
 
 
 def _identity_domain_error(exc):
@@ -459,6 +461,13 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                         )
                     return indexed_output, restored_ids
 
+                protected_ids = []
+                initial_rows = _output_rows(output, group)
+                if initial_rows is not None:
+                    protected_ids = [
+                        item["item_id"] for item in group
+                        if _valuated_row(initial_rows[item["item_id"]], item) is not None
+                    ]
                 try:
                     indexed, _ = validated_rows(output)
                 except DomainError as initial_error:
@@ -514,6 +523,12 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                                 "details": corrected_error.details,
                             },
                         ) from None
+                    from ..feature_modes import feature_enabled
+                    if feature_enabled("correction_guard"):
+                        validate_protected_rows(
+                            output, corrected, protected_ids,
+                            item_key="item_id", array_key="items",
+                        )
                     output = corrected
                     audit = correction_audit | {
                         "correctness_contract_correction": {

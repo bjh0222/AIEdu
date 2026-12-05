@@ -226,7 +226,8 @@ def _rating(record, request, result):
 
 
 def _strict_identity_mode():
-    return os.getenv("AIEDU_STRICT_IDENTITY") == "1"
+    from .feature_modes import feature_enabled
+    return feature_enabled("strict_identity")
 
 
 def _identity_failure(result, *, request_id=None, clause_id=None):
@@ -757,6 +758,17 @@ def correct_observations(data, output, audit, unit_id, invoke_correction):
         corrected = bind_observations(
             restored, payload["requests"], payload["fields"], new_audit, unit_id,
             payload.get("evidence_catalog") if isinstance(payload.get("evidence_catalog"), list) else catalog)
+        from .feature_modes import feature_enabled
+        if feature_enabled("correction_guard"):
+            protected_ids = [
+                row["request_id"] for row in current["rows"]
+                if row.get("processing_status") == "complete"
+            ]
+            validate_protected_rows(
+                current["rows"], corrected["rows"], protected_ids,
+                item_key="request_id", array_key="rows",
+                compared_fields=("processing_status", "result", "rating", "clauses"),
+            )
         merged = merge_correction(current, corrected, payload, restorations=restorations,
                                   provider_output_hash=provider_output_hash)
         history.extend(merged["execution_corrections"])

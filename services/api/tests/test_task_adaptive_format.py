@@ -694,3 +694,8 @@ def test_replan_rejects_stale_current_version_before_any_generation(client):
     with pytest.raises(DomainError, match="VERSION_MISMATCH"):
         resume(snap["run_id"], Resume(expected_revision=snap["state_revision"], checkpoint_hash=snap["checkpoint_hash"],
             replan=True, acknowledge_new_generation=True), "stale-replan")
+
+def test_item_schema_declares_integer_dependency_depth():
+    from app.v2.adaptive_format import item_schema
+    schema = item_schema({"artifact_role": "exercise"})
+    assert schema["items"][0]["difficulty_basis"]["dependency_depth"] == 2

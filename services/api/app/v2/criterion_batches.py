@@ -30,8 +30,8 @@ def batches(requests):
             count += size
         if pending:
             result.append(pending)
-    assert sorted(r["request_id"] for batch in result for r in batch) == sorted(ids)
-    return result
+    from .review_batching import validate_partition
+    return validate_partition(ids, result, lambda row: row["request_id"], method=VERSION)
 
 
 def batch_payload(data, requests):

@@ -50,7 +50,8 @@ def _fields(item):
 
 
 def _strict_identity_mode():
-    return os.getenv("AIEDU_STRICT_IDENTITY") == "1"
+    from .feature_modes import feature_enabled
+    return feature_enabled("strict_identity")
 
 
 def _validate_strict_identity(prepared, ids):
@@ -421,6 +422,18 @@ def correct_observations(data, output, items, unit, audit, invoke_correction):
     shaped, _shape_changes = normalize_contract(revised)
     restored, lock_changes = _restore_locks(policy, shaped)
     corrected = bind_observations(payload, restored, items, unit, new_audit)
+    from .feature_modes import feature_enabled
+    if feature_enabled("correction_guard"):
+        protected_ids = [
+            row["item_id"] for row in original["rows"]
+            if row.get("processing_status") == "complete"
+        ]
+        validate_protected_rows(
+            original["rows"], corrected["rows"], protected_ids,
+            item_key="item_id", array_key="rows",
+            compared_fields=("processing_status", "result", "difficulty", "completeness",
+                             "difficulty_basis", "cognitive_operations", "steps", "computation_load"),
+        )
     if not corrected["complete"]:
         raise DomainError("DIFFICULTY_CORRECTION_UNRESOLVED", 422, original_audit=audit,
             correction_audit=new_audit, invalid_item_ids=[r["item_id"] for r in corrected["rows"] if r["processing_status"] != "complete"],

@@ -276,10 +276,22 @@ def evaluate_difficulty(run_id, worker, epoch, state, units, version_id, provide
                 legacy_system = system
                 binding = correct_observations(payload, output, batch, unit, audit, invoke_correction)
                 rows.extend(binding["rows"])
+                from .stage_runtime import accepted_stage, rejected_stage
+                difficulty_stage_id = "difficulty:" + unit["unit_id"] + ":" + digest(batch)[:12]
+                stage_result = accepted_stage(
+                    difficulty_stage_id, artifact_id=unit["unit_id"], content=binding,
+                    contract_version=PROTOCOL_VERSION,
+                    metadata={"call_id": audit.get("call_id"), "item_ids": ids},
+                ) if binding["complete"] else rejected_stage(
+                    difficulty_stage_id, artifact_id=unit["unit_id"], content=binding,
+                    contract_version=PROTOCOL_VERSION, code="OUTPUT_COVERAGE_INCOMPLETE", kind="coverage",
+                    metadata={"call_id": audit.get("call_id")},
+                )
                 audits.append(audit | {"execution_contract": {"method_version": PROTOCOL_VERSION,
                     "complete": binding["complete"], "fields_hash": binding["fields_hash"],
                     "original_output_hash": binding["output_hash"],
-                    "corrections": binding.get("execution_corrections", [])}})
+                    "corrections": binding.get("execution_corrections", [])},
+                    "stage_result": stage_result})
                 audits.extend(correction_audits)
                 continue
             raw = output.get("items", []) if isinstance(output, dict) else []

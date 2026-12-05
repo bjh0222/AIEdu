@@ -540,6 +540,7 @@ STAGE_CONTRACTS: dict[str, str] = {
     "teaching_arrangement": "a.teaching_arrangement.v1",
     "teaching_arrangement_contract_correcting": "a.teaching_arrangement_contract_correction.v1",
     "generating": "b.generating.v1",
+    "generating_content_block": "b.generating.v1",
     "generating_source_continuation": "b.generating.v1",
     "generating_contract_correcting": "b.generating.v1",
     "generating_batch_contract_correcting": "b.generating_batch_correction.v1",

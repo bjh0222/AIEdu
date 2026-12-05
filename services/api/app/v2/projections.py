@@ -71,8 +71,8 @@ class ProjectionManifest(dict):
 def context_projection_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """Return whether the opt-in B projection is enabled."""
 
-    values = os.environ if environ is None else environ
-    return str(values.get(CONTEXT_PROJECTION_FLAG, "0")).strip().lower() in _B_TRUE
+    from .feature_modes import feature_enabled
+    return feature_enabled("projection", os.environ if environ is None else environ)
 
 
 def _as_mapping(value: Any) -> dict:

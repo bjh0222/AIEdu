@@ -234,6 +234,8 @@ def mutate_input(task_id, payload, key, confirmation=False):
 
 
 def start_run(task_id, payload, key, automatic=False, envelope=None):
+    from .feature_modes import validate_feature_modes
+    validate_feature_modes()
     body = digest(payload.model_dump() if envelope is None else {"payload":payload.model_dump(),"envelope":envelope})
     with write() as db:
         obj = goal(db, task_id)

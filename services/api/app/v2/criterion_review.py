@@ -368,12 +368,24 @@ def evaluate_criteria(run_id, worker, epoch, state, units, version_id, provider_
             binding = correct_observations(payload, output, audit, unit["unit_id"], invoke_correction)
             for request, row in zip(part, binding["rows"]):
                 rows[request["request_id"]] = row
+            from .stage_runtime import accepted_stage, rejected_stage
+            criterion_stage_id = "criterion:" + unit["unit_id"] + ":" + digest(part)[:12]
+            stage_result = accepted_stage(
+                criterion_stage_id, artifact_id=unit["unit_id"], content=binding,
+                contract_version=PROTOCOL_VERSION,
+                metadata={"call_id": audit.get("call_id"), "request_ids": [r["request_id"] for r in part]},
+            ) if binding["complete"] else rejected_stage(
+                criterion_stage_id, artifact_id=unit["unit_id"], content=binding,
+                contract_version=PROTOCOL_VERSION, code="OUTPUT_COVERAGE_INCOMPLETE", kind="coverage",
+                metadata={"call_id": audit.get("call_id")},
+            )
             audits.append(audit | {"network_trace": network,
                 "execution_contract": {"method_version": PROTOCOL_VERSION,
                     "complete": binding["complete"], "fields_hash": binding["fields_hash"],
                     "request_set_hash": binding["request_set_hash"],
                     "original_output_hash": binding["output_hash"],
                     "corrections": binding.get("execution_corrections", [])},
+                "stage_result": stage_result,
                 **({"execution_batch": payload["execution_batch"]} if len(parts) > 1 else {})})
             audits.extend(correction_audits)
         return [rows[r["request_id"]] for r in requests], audits, len(requests)

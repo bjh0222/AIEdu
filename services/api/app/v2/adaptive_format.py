@@ -393,7 +393,7 @@ def item_schema(unit):
             "stem_markdown": "complete unnumbered Chinese question, no outer headings",
             "difficulty_basis": {"prerequisites": ["specific concept"], "cognitive_operations": ["actual cognitive operation"],
                 "nonroutine_operations": ["non-routine decision or transfer"], "concept_interactions": ["interaction of distinct concepts"],
-                "dependency_depth": "positive integer; number of dependent reasoning stages", "rationale": "why the actual question meets the frozen target"},
+                "dependency_depth": 2, "rationale": "why the actual question meets the frozen target"},
             "answer": {"final": "complete final answer", "reasoning": "complete checking derivation",
                 "display_reasoning": "learner explanation according to output_design.explanation_policy"}}]}
     if unit.get("artifact_role") == "paper":

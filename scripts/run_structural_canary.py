@@ -209,6 +209,7 @@ def main() -> int:
     parser.add_argument("--run-id")
     parser.add_argument("--task-id")
     parser.add_argument("--direct-bc", action="store_true")
+    parser.add_argument("--scenario", choices=("exercise", "tutorial"), default="exercise")
     args = parser.parse_args()
 
     origin = "http://127.0.0.1:3001"
@@ -223,20 +224,26 @@ def main() -> int:
         csrf = response.json()["csrf_token"]
         headers.update({"X-CSRF-Token": csrf})
         if run_id is None:
+            tutorial = args.scenario == "tutorial" and not args.direct_bc
             payload = {
-                "title": "结构输出抗干扰合成任务",
+                "title": "结构输出教程正文块合成任务" if tutorial else "结构输出抗干扰合成任务",
                 "raw_input": (
+                    "生成一个短教程：只生成1个单元，包含核心概念、方法示例和章末小结。"
+                    "内容应自包含、准确、便于初学者理解；不要研究，不要引用任何外部资料。"
+                    if tutorial else
                     "生成一个短练习：只生成1个单元、2道一元一次方程解答题。"
                     "每题必须包含题干、最终答案和简要推理；不要研究，不要引用任何外部资料。"
                 ),
-                "domain_key": "math_logic",
+                "domain_key": "math_logic" if not tutorial else "general",
                 "generation_scope": "focused",
-                "requested_artifacts": ["exercise"],
-                "hard_constraints": [
-                    "只生成2道题",
-                    "题干、最终答案和推理必须同题配对",
-                    "不得引用或索取参考资料",
-                ],
+                "requested_artifacts": ["tutorial"] if tutorial else ["exercise"],
+                "spec_bindings": ([{"scene": "knowledge_tutorial", "artifact_role": "tutorial"}]
+                                  if tutorial else [{"scene": "exercise", "artifact_role": "exercise"}]),
+                "hard_constraints": (
+                    ["只生成1个教程单元", "必须覆盖核心概念、方法示例和章末小结", "不得引用或索取参考资料"]
+                    if tutorial else
+                    ["只生成2道题", "题干、最终答案和推理必须同题配对", "不得引用或索取参考资料"]
+                ),
                 "research_request": {"enabled": False, "requirements": []},
                 "execution_policy": {
                     "generation_concurrency": 1,
@@ -250,7 +257,7 @@ def main() -> int:
                 "mode": "configured",
             }
             if not args.direct_bc:
-                payload["requested_artifacts"] = ["exercise", "answer"]
+                payload["requested_artifacts"] = ["tutorial"] if tutorial else ["exercise", "answer"]
                 payload["execution_policy"].update({
                     "task_adaptive_format": True,
                     "quality_layers": {
@@ -263,7 +270,9 @@ def main() -> int:
             else:
                 # This path is admitted only when the isolated service also sets
                 # AIEDU_ENABLE_CANARY_DIRECT_BC=1. It starts from deterministic
-                # legacy units so B and C can be observed without an A call.
+                # exercise units so B and C can be observed without an A call.
+                payload["requested_artifacts"] = ["exercise", "answer"]
+                payload["spec_bindings"] = [{"scene": "exercise", "artifact_role": "exercise"}]
                 payload["execution_policy"]["canary_direct_bc"] = True
             response = client.post(
                 "/api/v2/task-starts",
@@ -364,11 +373,15 @@ def main() -> int:
         violations.append("B_A_ONLY_LEAK")
     if audit["schema_projection_violations"]:
         violations.append("CONTRACT_SCHEMA_PROJECTION_VIOLATION")
-    if "generating" not in contract_stages:
+    if "generating" not in contract_stages and "generating_content_block" not in contract_stages:
         violations.append("B_CONTRACT_NOT_OBSERVED")
-    if "item_correctness" not in contract_stages:
+    if not args.direct_bc and not {"task_intent", "teaching_arrangement"}.issubset(contract_stages):
+        violations.append("A_SPLIT_NOT_OBSERVED")
+    if args.scenario == "tutorial" and not args.direct_bc and "generating_content_block" not in contract_stages:
+        violations.append("CONTENT_BLOCK_NOT_OBSERVED")
+    if args.scenario == "exercise" and "item_correctness" not in contract_stages:
         violations.append("C_CONTRACT_NOT_OBSERVED")
-    if not strict_accepted:
+    if args.scenario == "exercise" and not strict_accepted:
         violations.append("C_STRICT_IDENTITY_ACCEPTED_NOT_OBSERVED")
     report = {
         "status": "pass" if not violations else "fail",
@@ -396,6 +409,7 @@ def main() -> int:
         "snapshot_transport_errors": snapshot_transport_errors,
         "scope": "synthetic_non_private_short_e2e_only",
         "direct_bc": args.direct_bc,
+        "scenario": args.scenario,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

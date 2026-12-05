@@ -29,8 +29,8 @@ OUTPUT_LEDGER_INVALID = "OUTPUT_LEDGER_INVALID"
 
 def coverage_ledger_enabled(environ=None) -> bool:
     import os
-    values = os.environ if environ is None else environ
-    return str(values.get(COVERAGE_LEDGER_FLAG, "0")).strip().lower() in {"1", "true", "yes", "on"}
+    from .feature_modes import feature_enabled
+    return feature_enabled("coverage", os.environ if environ is None else environ)
 
 
 class CoverageError(ValueError):

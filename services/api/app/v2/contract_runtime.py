@@ -34,7 +34,8 @@ class ContractValidationError(ContractRuntimeError):
 
 
 def contract_enabled() -> bool:
-    return os.getenv("AIEDU_STRUCTURED_CONTRACT_V2", "0").strip().lower() in _TRUE
+    from .feature_modes import feature_enabled
+    return feature_enabled("contract")
 
 
 def provider_mode_override() -> ProviderMode | None:

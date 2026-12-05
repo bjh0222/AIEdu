@@ -107,6 +107,16 @@ def _heartbeat(run_id, worker, epoch, stop):
             return
 
 
+def _persist_stage_result(run_id, worker, epoch, stage_id, result):
+    from .stage_runtime import store_stage_result
+    with write() as db:
+        obj = job(db, run_id)
+        fence(obj, worker, epoch)
+        current = load(obj.state_json)
+        store_stage_result(current, stage_id, result)
+        obj.state_json, obj.state_revision = dump(current), obj.state_revision + 1
+
+
 def execute_run(run_id: str, provider_factory=None):
     worker = str(uuid4())
     try:
@@ -122,6 +132,8 @@ def execute_run(run_id: str, provider_factory=None):
         with write() as db:
             obj = job(db, run_id)
             operation_state = load(obj.state_json)
+            from .feature_modes import validate_feature_modes
+            validate_feature_modes()
             frozen_protocol = ensure_quality_protocol(operation_state)
             if operation_state.get("quality_protocol") != frozen_protocol:
                 # Existing paused roots predate the freeze. The explicit resume
@@ -227,6 +239,23 @@ def execute_run(run_id: str, provider_factory=None):
                 if material is None or material.goal_id != obj.goal_id or material.extract_status != "ok" or not material.extracted_hash:
                     raise DomainError("MATERIAL_INCOMPLETE")
                 materials.append(load(material.manifest_json))
+        from .stage_runtime import accepted_stage, require_accepted, store_stage_result
+        from .feature_modes import run_mode
+        enforce_stage_gates = run_mode() == "enforce"
+        if "planning" not in (state.get("stage_results") or {}):
+            existing_planning = accepted_stage(
+                "planning", artifact_id="plan:" + state["context"]["context_hash"],
+                content=state["plan"], contract_version="aiedu.plan.v1",
+                metadata={
+                    "preplanned": True,
+                    "canary_direct_bc": bool(state.get("canary_direct_bc")),
+                    "plan_hash": state["plan"].get("plan_hash"),
+                },
+            )
+            store_stage_result(state, "planning", existing_planning)
+            _persist_stage_result(run_id, worker, epoch, "planning", existing_planning)
+        if enforce_stage_gates:
+            require_accepted(state, "planning")
         completed = {u["unit_id"] for u in units}
         generation_concurrency = max(1, min(5, state.get("execution_policy", {}).get("generation_concurrency", 1)))
         from .model_roles import role_config,for_role
@@ -261,6 +290,17 @@ def execute_run(run_id: str, provider_factory=None):
                     unit["items"] = recovered_items
                 units.append(unit)
                 completed.add(unit["unit_id"])
+                if unit.get("stage_result"):
+                    recovered_stage = unit["stage_result"]
+                    store_stage_result(state, "generating:" + unit["unit_id"], recovered_stage)
+                else:
+                    recovered_stage = accepted_stage(
+                        "generating:" + unit["unit_id"], artifact_id=unit["unit_id"], content=unit,
+                        contract_version=str(unit.get("format_contract") or "aiedu.unit.v1"),
+                        metadata={"recovered_from_call_id": recovered.get("call_id")},
+                    )
+                    store_stage_result(state, "generating:" + unit["unit_id"], recovered_stage)
+                _persist_stage_result(run_id, worker, epoch, "generating:" + unit["unit_id"], recovered_stage)
                 version_id = str(uuid4())
                 quality = check_snapshot(state, units, version_id) | {"_version_id": version_id}
                 state["version_id"] = publish(run_id, worker, epoch, units, quality,
@@ -292,6 +332,13 @@ def execute_run(run_id: str, provider_factory=None):
                 unit = generate_planned_unit(run_id, worker, epoch, state, planned, units, materials, profile, provider_factory)
             units.append(unit)
             completed.add(unit["unit_id"])
+            unit_stage = unit.get("stage_result") or accepted_stage(
+                "generating:" + unit["unit_id"], artifact_id=unit["unit_id"], content=unit,
+                contract_version=str(unit.get("format_contract") or "aiedu.unit.v1"),
+                metadata={"source": "normal_generation"},
+            )
+            store_stage_result(state, "generating:" + unit["unit_id"], unit_stage)
+            _persist_stage_result(run_id, worker, epoch, "generating:" + unit["unit_id"], unit_stage)
             version_id = str(uuid4())
             quality = check_snapshot(state, units, version_id)
             quality["_version_id"] = version_id
@@ -299,6 +346,9 @@ def execute_run(run_id: str, provider_factory=None):
             state["version_id"] = published
         if generation_errors:
             raise next(iter(generation_errors.values()))
+        if enforce_stage_gates:
+            for planned_unit in state["plan"]["units"]:
+                require_accepted(state, "generating:" + planned_unit["unit_id"])
         # Model checks are distinct from deterministic candidate collection and may
         # only confirm through wrapper-owned evidence. They never sign calibration.
         if state["mode"] == "configured":
@@ -306,6 +356,13 @@ def execute_run(run_id: str, provider_factory=None):
             new_version = str(uuid4())
             quality = evaluate(run_id, worker, epoch, state, units, new_version, provider_factory)
             quality["_version_id"] = new_version
+            quality_stage = accepted_stage(
+                "quality", artifact_id="quality:" + new_version, content=quality,
+                contract_version=str((state.get("quality_protocol") or {}).get("profile_id") or "aiedu.quality.v1"),
+                metadata={"quality_status": quality.get("quality_status"), "tqi_verdict": quality.get("tqi_verdict")},
+            )
+            store_stage_result(state, "quality", quality_stage)
+            _persist_stage_result(run_id, worker, epoch, "quality", quality_stage)
             state["version_id"] = publish(run_id, worker, epoch, units, quality,
                 f"{run_id}:quality:{new_version}", base_version=state.get("version_id"))
             if state.get("review_only_source_version"):
@@ -539,12 +596,12 @@ def generated_unit_coverage(planned, items, call_id, *, contract_hash=None):
 
 
 OUTPUT_BATCHING_FLAG = "AIEDU_OUTPUT_BATCHING_V1"
+CONTENT_BLOCKS_FLAG = "AIEDU_CONTENT_BLOCKS_V1"
 
 
 def output_batching_enabled(environ=None):
-    import os
-    values = os.environ if environ is None else environ
-    return str(values.get(OUTPUT_BATCHING_FLAG, "0")).strip().lower() in {"1", "true", "yes", "on"}
+    from .feature_modes import feature_enabled
+    return feature_enabled("batching", os.environ if environ is None else environ)
 
 
 def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, output_schema, manifest, profile, provider_factory):
@@ -574,6 +631,11 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
     quantity = teaching.get("quantity")
     if type(quantity) is not int or quantity < 1:
         quantity = planned.get("quantity")
+    if type(quantity) is not int or quantity < 1:
+        import re
+        raw_input = str((state.get("context") or {}).get("raw_input", ""))
+        match = re.search(r"(?<!\d)(\d{1,3})\s*(?:道|题)", raw_input)
+        quantity = int(match.group(1)) if match else None
     if type(quantity) is not int or quantity < 1:
         raise DomainError("BATCH_QUANTITY_INVALID", 422)
 
@@ -937,6 +999,200 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
     }
     return items, body, blueprint_execution, audit, network_trace
 
+def content_blocks_enabled(environ=None):
+    from .feature_modes import feature_enabled
+    return feature_enabled("content_blocks", os.environ if environ is None else environ)
+
+
+def generate_blocked_content_unit(run_id, worker, epoch, state, planned, messages, output_schema, manifest, profile, provider_factory):
+    """Generate one non-item unit through bounded, section-identified blocks."""
+    from copy import deepcopy
+    from .coverage import (
+        BatchObservation, BatchSubmission, ContentSlot,
+        assemble_accepted_batches, build_coverage_ledger,
+    )
+    from .generation_tools import generation_with_sources
+    from .planning import validate_blueprint_execution
+
+    def merged_usage(records):
+        result = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+                  "usage_source": "provider" if records else "not_applicable"}
+        for record in records:
+            usage = record.get("usage") if isinstance(record, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = usage.get(key)
+                if type(value) is int:
+                    result[key] += value
+            if usage.get("usage_source") == "not_applicable":
+                result["usage_source"] = "not_applicable"
+        return result
+
+    unit_id = planned["unit_id"]
+    declared = planned.get("content_blocks")
+    section_ids = [
+        value.strip() for value in (planned.get("required_sections") or [])
+        if isinstance(value, str) and value.strip()
+    ]
+    summary = planned.get("summary_heading")
+    if isinstance(summary, str) and summary.strip() and summary.strip() not in section_ids:
+        section_ids.append(summary.strip())
+    if declared is not None and not isinstance(declared, list):
+        raise DomainError("CONTENT_BLOCKS_CONTAINER_INVALID", 422)
+    if declared:
+        blocks = []
+        for sequence, block in enumerate(declared):
+            if not isinstance(block, dict):
+                raise DomainError("CONTENT_BLOCK_INVALID", 422, sequence=sequence)
+            expected = tuple(
+                value for value in (block.get("expected_section_ids") or block.get("required_section_ids") or ())
+                if isinstance(value, str) and value
+            )
+            blocks.append({
+                "block_id": block.get("block_id") or block.get("slot_id"),
+                "unit_id": block.get("unit_id"),
+                "section_id": block.get("section_id") or (expected[0] if len(expected) == 1 else ""),
+                "expected_section_ids": expected,
+                "sequence": int(block.get("sequence", sequence)),
+            })
+    elif section_ids:
+        blocks = [{
+            "block_id": f"{unit_id}:content:{index + 1:04d}",
+            "unit_id": unit_id,
+            "section_id": section,
+            "expected_section_ids": (section,),
+            "sequence": index,
+        } for index, section in enumerate(section_ids)]
+    else:
+        blocks = [{
+            "block_id": f"{unit_id}:content:0001",
+            "unit_id": unit_id,
+            "section_id": "",
+            "expected_section_ids": (),
+            "sequence": 0,
+        }]
+    block_schema = {
+        "unit_id": "copy the exact supplied unit_id",
+        "block_id": "copy the exact supplied block_id",
+        "body": "string",
+    }
+    if isinstance(output_schema, dict) and "knowledge_bindings?" in output_schema:
+        block_schema["knowledge_bindings?"] = output_schema["knowledge_bindings?"]
+    if isinstance(output_schema, dict) and "blueprint_execution" in output_schema:
+        block_schema["blueprint_execution"] = output_schema["blueprint_execution"]
+    slots = [ContentSlot(
+        slot_id=block["block_id"], unit_id=unit_id,
+        section_id=block["section_id"], required_kind="section", required_count=1,
+        expected_section_ids=block["expected_section_ids"],
+        contract_hash=digest(block_schema), sequence=block["sequence"],
+    ) for block in blocks]
+    base_data = load(messages[1]["content"])
+    submissions = []
+    entries = []
+    calls = []
+    traces = []
+    knowledge_bindings = []
+    executions = []
+    failed_calls = []
+    for block in blocks:
+        data = deepcopy(base_data)
+        data["output_block"] = deepcopy(block)
+        system = (
+            messages[0]["content"]
+            + " Return one JSON object for output_block only. Copy unit_id and block_id exactly. "
+              "body must contain only this block's learner content, with its exact H3 heading when "
+              "section_id is non-empty. Never write H1/H2, another block, a summary of other sections, "
+              "or prose outside JSON."
+        )
+        try:
+            output, audit, trace = generation_with_sources(
+                run_id, worker, epoch, state, stage="generating_content_block", unit_id=unit_id,
+                role="generation", profile=profile, provider_factory=provider_factory,
+                data=data, system=system, output_schema=block_schema, output_tokens=16384,
+                entries=manifest["entries"], key=f"{run_id}:{unit_id}:content:{block['block_id']}",
+            )
+        except DomainError as exc:
+            details = exc.details or {}
+            diagnostics = details.get("failure_diagnostics") or {}
+            if details.get("failure_code") == "PROVIDER_OUTPUT_INVALID_OR_TRUNCATED" and diagnostics.get("finish_reason") == "length":
+                failed_calls.append({
+                    "block_id": block["block_id"], "call_id": details.get("call_id"),
+                    "failure_code": details.get("failure_code"),
+                    "failure_diagnostics": deepcopy(diagnostics),
+                    "usage": deepcopy(details.get("usage")), "status": "failed",
+                })
+                raise DomainError(
+                    "OUTPUT_TRUNCATED_MINIMUM_CONTENT_BLOCK_EXHAUSTED", 422,
+                    block_id=block["block_id"], section_id=block["section_id"],
+                    failed_call=deepcopy(failed_calls[-1]),
+                ) from None
+            raise
+        if not isinstance(output, dict):
+            raise DomainError("CONTENT_BLOCK_OUTPUT_INVALID", 422, block_id=block["block_id"])
+        if output.get("unit_id") != unit_id or output.get("block_id") != block["block_id"]:
+            raise DomainError(
+                "OUTPUT_IDENTITY_INVALID", 422, block_id=block["block_id"],
+                expected_unit_id=unit_id, expected_block_id=block["block_id"],
+            )
+        body = output.get("body")
+        if not isinstance(body, str) or not body.strip():
+            raise DomainError("CONTENT_BLOCK_BODY_REQUIRED", 422, block_id=block["block_id"])
+        if any(line.startswith("# ") or line.startswith("## ") for line in body.splitlines()):
+            raise DomainError("CONTENT_BLOCK_HEADING_LEVEL_INVALID", 422, block_id=block["block_id"])
+        if block["section_id"] and body.count("### " + block["section_id"]) != 1:
+            raise DomainError(
+                "CONTENT_BLOCK_SECTION_MISSING", 422,
+                block_id=block["block_id"], section_id=block["section_id"],
+            )
+        if isinstance(output.get("knowledge_bindings"), list):
+            knowledge_bindings.extend(deepcopy(output["knowledge_bindings"]))
+        execution = None
+        if state.get("plan", {}).get("blueprint"):
+            execution = validate_blueprint_execution(output, state["plan"].get("blueprint"))
+            if execution is not None:
+                executions.append(execution)
+        observations = (BatchObservation(
+            slot_id=block["block_id"], unit_id=unit_id,
+            section_ids=block["expected_section_ids"],
+            payload={"body": body, "section_id": block["section_id"]},
+            content_hash=digest(body),
+        ),)
+        submissions.append(BatchSubmission(
+            batch_id=block["block_id"], unit_id=unit_id, slot_ids=(block["block_id"],),
+            observations=observations, schema_validated=True, identity_validated=True,
+            contract_hash=digest(block_schema), finish_reason="stop",
+            request_signature=audit.get("request_hash") or block["block_id"],
+        ))
+        entries.append({"block_id": block["block_id"], "section_id": block["section_id"], "body": body})
+        calls.append(deepcopy(audit))
+        traces.append({**(trace or {}), "block_id": block["block_id"]})
+    ledger = build_coverage_ledger(slots, submissions)
+    assembly = assemble_accepted_batches(ledger, submissions)
+    if not ledger.accepted or assembly.status != "accepted":
+        raise DomainError(
+            assembly.failure_code or "OUTPUT_COVERAGE_INCOMPLETE", 422,
+            ledger=ledger.to_dict(), assembly=assembly.to_dict(),
+        )
+    ordered = {entry["slot_id"]: entry for entry in assembly.artifact["entries"]}
+    body = "\n\n".join(ordered[block["block_id"]]["content"]["body"].strip() for block in blocks)
+    distinct_executions = {digest(row) for row in executions}
+    if len(distinct_executions) > 1:
+        raise DomainError("CONTENT_BLOCK_BLUEPRINT_EXECUTION_INCONSISTENT", 422)
+    blueprint_execution = executions[0] if executions else None
+    usage = merged_usage(calls)
+    audit = {
+        "method_version": "aiedu.content-block-generation.v1",
+        "call_id": calls[0].get("call_id") if calls else None,
+        "request_hash": digest([call.get("request_hash") for call in calls if call.get("request_hash")]),
+        "usage": usage, "blocks": entries, "calls": calls, "failed_calls": failed_calls,
+        "coverage_ledger": ledger.to_dict(), "coverage_assembly": assembly.to_dict(),
+        "automatic_retries": 0,
+    }
+    network_trace = {"method_version": "content-block-traces.v1", "blocks": traces, "failed_calls": failed_calls}
+    return body, blueprint_execution, knowledge_bindings, audit, network_trace
+
+
 def generate_planned_unit(run_id, worker, epoch, state, planned, units, materials, profile, provider_factory=None):
     """One immutable candidate; the coordinator alone orders and publishes it."""
     profile = deepcopy(profile)
@@ -1041,7 +1297,9 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
     output_schema = {"body": "string"}
     is_items = planned["artifact_role"] in {"paper", "exercise"}
     if is_items:
-        output_schema = ITEM_SCHEMA
+        output_schema = deepcopy(ITEM_SCHEMA)
+        if planned.get("artifact_role") == "exercise":
+            output_schema["items"][0].pop("score", None)
         messages[0]["content"] = ("Return JSON items, each with stem_markdown and answer {final,reasoning} in the SAME candidate. "
             "Paper requires positive score per item; exercise must omit score. No per-point marking rubric. "
             "Follow explicit focused/system scope and the frozen presentation template. Prefer substantive constructed-response items unless the frozen contract requires otherwise. Never write checkboxes (GFM or HTML): the wrapper projects answer slots. Explicit learner feedback is a report, not proof of mastery. "
@@ -1095,13 +1353,10 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
         output_schema = deepcopy(output_schema)
         output_schema["blueprint_execution"] = {
             "status": "compliant|local_deviation|requires_human_decision",
-            "deviations": [{
-                "decision_id": "string",
-                "change": "string",
-                "reason": "string",
-                "risk": "low|medium|high",
-                "evidence_ids": ["string"],
-            }],
+            # An empty array is valid for status=compliant. The detailed object
+            # shape remains authoritative in BLUEPRINT_EXECUTION_INSTRUCTION and
+            # is checked by validate_blueprint_execution after generation.
+            "deviations": [],
         }
         messages[0]["content"] += "\n" + BLUEPRINT_EXECUTION_INSTRUCTION + " Schema: " + dump(output_schema)
     model = profile.llm_model if profile else "demo"
@@ -1162,6 +1417,13 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                     run_id, worker, epoch, state, planned, messages, output_schema, manifest, profile, provider_factory,
                 )
                 output = {"items": items}
+                call_id, usage = generation_audit["call_id"], generation_audit.get("usage")
+                coverage_audit = {"ledger": generation_audit["coverage_ledger"], "assembly": generation_audit["coverage_assembly"]}
+            elif not is_items and content_blocks_enabled():
+                body, blueprint_execution, knowledge_bindings, generation_audit, network_trace = generate_blocked_content_unit(
+                    run_id, worker, epoch, state, planned, messages, output_schema, manifest, profile, provider_factory,
+                )
+                output = {"body": body, "knowledge_bindings": knowledge_bindings}
                 call_id, usage = generation_audit["call_id"], generation_audit.get("usage")
                 coverage_audit = {"ledger": generation_audit["coverage_ledger"], "assembly": generation_audit["coverage_assembly"]}
             else:
@@ -1294,6 +1556,13 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
         from .knowledge import guidance_trace
         unit["knowledge_bindings"] = guidance_trace(run_id,worker,epoch,state["context"],unit,knowledge_bundle,call_id,
             output.get("knowledge_bindings",[]) if state["mode"] == "configured" else [])
+    from .stage_runtime import accepted_stage
+    audit_record = locals().get("generation_audit") or {}
+    unit["stage_result"] = accepted_stage(
+        "generating:" + planned["unit_id"], artifact_id=planned["unit_id"], content=unit,
+        contract_version=str(planned.get("format_contract") or "aiedu.unit.v1"),
+        metadata={"call_id": call_id, "request_hash": audit_record.get("request_hash")},
+    )
     return unit
 
 
@@ -1523,7 +1792,8 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
     from .inference import invoke
     from .projections import a_stage_artifacts
 
-    if os.getenv("AIEDU_A_STAGE_SPLIT_V1", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+    from .feature_modes import feature_enabled
+    if not feature_enabled("a_stage_split"):
         raise DomainError("A_STAGE_SPLIT_DISABLED", 409)
     base_data = deepcopy(intent_request["data"])
     intent_data = {
@@ -1782,7 +2052,8 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
         raise DomainError("PLANNING_SOURCE_POLICY_INVALID", 422)
     network_trace = None
     try:
-        if os.getenv("AIEDU_A_STAGE_SPLIT_V1", "0").strip().lower() in {"1", "true", "yes", "on"}:
+        from .feature_modes import feature_enabled
+        if feature_enabled("a_stage_split"):
             result, audit, network_trace = _resolve_a_stage_split(
                 run_id, worker, epoch, state, provider_factory, intent_request, planning_skill, source_policy,
             )
@@ -2232,6 +2503,12 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None):
             }
         plan.pop("plan_hash", None)
         plan["plan_hash"] = digest(plan)
+        from .stage_runtime import accepted_stage, store_stage_result
+        store_stage_result(current, "planning", accepted_stage(
+            "planning", artifact_id="plan:" + current["context"]["context_hash"],
+            content=plan, contract_version="aiedu.plan.v1",
+            metadata={"plan_hash": plan["plan_hash"], "call_id": audit.get("call_id")},
+        ))
         from .quality import compile_plan, frozen_quality_layers
         current.update(context=context, plan=plan, check_plan=compile_plan(
                            context, current.get("plan", {}).get("network_policy"),
@@ -2417,6 +2694,12 @@ def run_research_before_planning(run_id, worker, epoch, provider_factory=None):
             }
             current["research_result"] = result
             current["research_binding_frozen"] = True
+            from .stage_runtime import accepted_stage, store_stage_result
+            store_stage_result(current, "researching", accepted_stage(
+                "researching", artifact_id="research:" + current["context"]["context_hash"],
+                content=result, contract_version="aiedu.research-result.v2",
+                metadata={"research_mode": necessity, "not_needed": True},
+            ))
             current["check_plan"] = compile_plan(
                 current["context"], current.get("plan", {}).get("network_policy"),
                 quality_layers=frozen_quality_layers(current),
@@ -2461,6 +2744,12 @@ def run_research_before_planning(run_id, worker, epoch, provider_factory=None):
             current["research_binding_frozen"] = True
             current["research_degraded"] = True
             current.setdefault("stages", {})["researching"] = "degraded"
+            from .stage_runtime import accepted_stage, store_stage_result
+            store_stage_result(current, "researching", accepted_stage(
+                "researching", artifact_id="research:" + current["context"]["context_hash"],
+                content=result, contract_version="aiedu.research-result.v2",
+                metadata={"research_mode": result.get("research_mode"), "degraded": True},
+            ))
             current["check_plan"] = __import__(
                 "app.v2.quality", fromlist=["compile_plan"]
             ).compile_plan(
@@ -2495,6 +2784,12 @@ def run_research_before_planning(run_id, worker, epoch, provider_factory=None):
         current["research_result"] = result
         current["research_binding_frozen"] = True
         current.setdefault("stages", {})["researching"] = "done"
+        from .stage_runtime import accepted_stage, store_stage_result
+        store_stage_result(current, "researching", accepted_stage(
+            "researching", artifact_id="research:" + current["context"]["context_hash"],
+            content=result, contract_version="aiedu.research-result.v2",
+            metadata={"research_mode": result.get("research_mode"), "calibration_status": result.get("calibration_status")},
+        ))
         current["check_plan"] = __import__("app.v2.quality", fromlist=["compile_plan"]).compile_plan(
             current["context"], current.get("plan", {}).get("network_policy"),
             quality_layers=frozen_quality_layers(current),

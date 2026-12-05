@@ -312,3 +312,29 @@ def test_exercise_batches_defer_global_columns_and_sections_to_final_gate(monkey
     assert [call[0]["question_type"] for call in calls] == ["判断题", "基础概念题"]
     assert [item["question_type"] for item in items] == ["判断题", "基础概念题"]
     assert audit["coverage_assembly"]["status"] == "accepted"
+
+def test_legacy_direct_bc_uses_explicit_raw_request_quantity(monkeypatch):
+    import app.v2.generation_tools as tools
+
+    calls = []
+
+    def generation_with_sources(*args, **kwargs):
+        slots = kwargs["data"]["output_batch"]["slots"]
+        calls.append(slots)
+        return {"items": [item_for(slot, index + 1) for index, slot in enumerate(slots)]}, {
+            "call_id": f"legacy-{len(calls)}", "request_hash": f"legacy-hash-{len(calls)}",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "usage_source": "provider"},
+        }, {}
+
+    monkeypatch.setattr(tools, "generation_with_sources", generation_with_sources)
+    plan = planned_item(quantity=5)
+    plan["teaching_arrangement"].pop("quantity")
+    items, _, _, _, _ = generate_batched_item_unit(
+        "run", "worker", 1,
+        {"plan": {}, "execution_policy": {}, "context": {"raw_input": "只生成2道解答题。"}},
+        plan, messages(), output_schema(), {"entries": []}, SimpleNamespace(llm_model="fixture"), None,
+    )
+    assert len(items) == 2
+    assert [slot["slot_id"] for call in calls for slot in call] == [
+        "unit-batch:item:0001", "unit-batch:item:0002"
+    ]
