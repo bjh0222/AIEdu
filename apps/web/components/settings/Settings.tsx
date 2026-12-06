@@ -410,32 +410,6 @@ export default function Settings() {
             </section>
           )}
 
-          <section className="panel panel-pad" style={{ display: "grid", gap: 12 }} aria-labelledby="s-reader-sync">
-            <h2 className="sub" id="s-reader-sync">Reader 设备</h2>
-            <p className="hint" style={{ margin: 0 }}>手机和平板通过一次性配对码连接当前用户数据库；设备只能读取同步内容，不能修改任务或资料。</p>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <button className="btn" disabled={readerBusy} onClick={() => void createReaderPairingCode()}>生成配对码</button>
-              <button className="btn btn-sm" disabled={readerBusy} onClick={loadReaderDevices}>刷新设备</button>
-            </div>
-            {readerPairing ? (
-              <div className="panel" style={{ padding: 14, display: "grid", gap: 8 }}>
-                <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-                  <strong style={{ fontSize: 24, letterSpacing: "0.08em" }}>{readerPairing.code}</strong>
-                  <button className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(readerPairing.code)}>复制</button>
-                </div>
-                <span className="hint">15 分钟内有效，仅可使用一次。服务器地址：{typeof window === "undefined" ? "当前站点" : window.location.origin}</span>
-              </div>
-            ) : null}
-            {readerError ? <p className="err" style={{ margin: 0 }}>{readerError}</p> : null}
-            <div style={{ display: "grid", gap: 8 }}>
-              {readerDevices.length ? readerDevices.map((device) => (
-                <div key={device.id} className="panel" style={{ padding: 12, display: "flex", gap: 12, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
-                  <div><b>{device.name}</b><div className="hint">{device.platform} · {device.active ? "已配对" : "已撤销"} · {device.last_seen_at || device.paired_at}</div></div>
-                  {device.active ? <button className="btn btn-sm" disabled={readerBusy} onClick={() => void revokeReaderDevice(device.id)}>撤销</button> : null}
-                </div>
-              )) : <p className="hint" style={{ margin: 0 }}>暂无已配对设备。</p>}
-            </div>
-          </section>
           {storage && retention ? (
             <section className="panel panel-pad" style={{ display: "grid", gap: 12 }} aria-labelledby="s-storage">
               <h2 className="sub" id="s-storage">存储与数据</h2>
@@ -542,6 +516,32 @@ export default function Settings() {
             <p className="hint">桌面端也可从左栏进入（Shift+F8 / Shift+F9）。这些站点不经过本应用，模型调用与费用由对应平台记录。</p>
           </section>
           <details className="panel panel-pad"><summary>模型回收站与恢复</summary><ResourceManager key={managementRevision} initialKind="model-profiles" initialView="trashed" onChanged={load} /></details>
+          <section className="panel panel-pad" style={{ display: "grid", gap: 12 }} aria-labelledby="s-reader-sync">
+            <h2 className="sub" id="s-reader-sync">Reader 设备</h2>
+            <p className="hint" style={{ margin: 0 }}>手机和平板通过一次性配对码连接当前用户数据库；设备只能读取同步内容，不能修改任务或资料。</p>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <button className="btn" disabled={readerBusy} onClick={() => void createReaderPairingCode()}>生成配对码</button>
+              <button className="btn btn-sm" disabled={readerBusy} onClick={loadReaderDevices}>刷新设备</button>
+            </div>
+            {readerPairing ? (
+              <div className="panel" style={{ padding: 14, display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 24, letterSpacing: "0.08em" }}>{readerPairing.code}</strong>
+                  <button className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(readerPairing.code)}>复制</button>
+                </div>
+                <span className="hint">15 分钟内有效，仅可使用一次。服务器地址：{typeof window === "undefined" ? "当前站点" : window.location.origin}</span>
+              </div>
+            ) : null}
+            {readerError ? <p className="err" style={{ margin: 0 }}>{readerError}</p> : null}
+            <div style={{ display: "grid", gap: 8 }}>
+              {readerDevices.length ? readerDevices.map((device) => (
+                <div key={device.id} className="panel" style={{ padding: 12, display: "flex", gap: 12, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+                  <div><b>{device.name}</b><div className="hint">{device.platform} · {device.active ? "已配对" : "已撤销"} · {device.last_seen_at || device.paired_at}</div></div>
+                  {device.active ? <button className="btn btn-sm" disabled={readerBusy} onClick={() => void revokeReaderDevice(device.id)}>撤销</button> : null}
+                </div>
+              )) : <p className="hint" style={{ margin: 0 }}>暂无已配对设备。</p>}
+            </div>
+          </section>
         </div>
       </div>
     </>

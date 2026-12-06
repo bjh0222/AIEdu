@@ -1,5 +1,6 @@
 ﻿param(
     [int]$Port = 8010,
+    [string]$BindHost = "0.0.0.0",
     [string]$Python = "$env:LOCALAPPDATA\AI Edu 2.0\venv\Scripts\python.exe",
     [switch]$AllowPaid,
     # 经 Tailscale Serve 等方式访问时显式放行的主机/来源（逗号分隔），留空保持仅本机。
@@ -42,9 +43,10 @@ if ($env:DATABASE_URL -and $env:DATABASE_URL.Replace('\','/').Contains('/dsh/ai-
 }
 Push-Location -LiteralPath $ApiRoot
 try {
-    # 后端只绑 127.0.0.1，唯一合法上游是本机 Next 代理；不信任 X-Forwarded-*，
-    # 否则经 Tailscale Serve 访问时 uvicorn 会把 client 视为原始设备 IP，破坏本机会话边界。
-    & $Python -m uvicorn app.main:app --host 127.0.0.1 --port $Port --no-proxy-headers
+    # 默认绑定局域网以供 Reader 直接配对/同步；一般的 owner API 仍由
+    # AIEDU_V2_ALLOWED_HOSTS 与 Origin/CSRF 校验限制在本机来源。
+    # 不信任 X-Forwarded-*，避免经代理访问时破坏本机会话边界。
+    & $Python -m uvicorn app.main:app --host $BindHost --port $Port --no-proxy-headers
     if ($LASTEXITCODE -ne 0) { throw "Backend exited with code $LASTEXITCODE" }
 } finally {
     Pop-Location
