@@ -325,7 +325,7 @@ private data class CopyResult(
 
 
 private fun prepareStagingRoot(activity: Activity, configured: String, lane: String): File {
-    val readerRoot = File(activity.filesDir, "reader").canonicalFile
+    val readerRoot = File(activity.dataDir, "reader").canonicalFile
     val laneRoot = File(readerRoot, lane).canonicalFile
     val configuredRoot = File(configured).canonicalFile
     if (configuredRoot != laneRoot) {
@@ -340,7 +340,7 @@ private fun prepareStagingRoot(activity: Activity, configured: String, lane: Str
 }
 
 private fun ensureUnderReaderRoot(activity: Activity, path: File, lane: String) {
-    val readerRoot = File(activity.filesDir, "reader").canonicalFile
+    val readerRoot = File(activity.dataDir, "reader").canonicalFile
     val laneRoot = File(readerRoot, lane).canonicalFile
     val canonical = path.canonicalFile
     if (!canonical.path.startsWith(laneRoot.path + File.separator)) {

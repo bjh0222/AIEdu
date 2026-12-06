@@ -22,6 +22,8 @@ export interface SettingsSheetProps {
   onChange: (settings: ReaderSettings) => void;
   onClose?: () => void;
   onOpenDiagnostics?: () => void;
+  onOpenSync?: () => void;
+  syncSummary?: string;
   keepAwake?: boolean;
   onKeepAwakeChange?: (enabled: boolean) => void;
   className?: string;
@@ -68,11 +70,24 @@ function RangeSetting({
   );
 }
 
-function SettingsContent({ settings, onChange, onOpenDiagnostics, keepAwake = false, onKeepAwakeChange }: Pick<SettingsSheetProps, "settings" | "onChange" | "onOpenDiagnostics" | "keepAwake" | "onKeepAwakeChange">) {
+function SettingsContent({ settings, onChange, onOpenDiagnostics, onOpenSync, syncSummary, keepAwake = false, onKeepAwakeChange }: Pick<SettingsSheetProps, "settings" | "onChange" | "onOpenDiagnostics" | "onOpenSync" | "syncSummary" | "keepAwake" | "onKeepAwakeChange">) {
   const update = (patch: Partial<ReaderSettings>) => onChange(normalizeReaderSettings({ ...settings, ...patch }));
 
   return (
     <div className="reader-settings">
+      {onOpenSync ? (
+        <button type="button" className="reader-sync-setting-entry" onClick={onOpenSync} aria-label="设备与同步">
+          <span className="reader-sync-setting-icon" aria-hidden="true">
+            <ReaderIcon name="sync" size={20} />
+          </span>
+          <span className="reader-sync-setting-copy">
+            <strong>设备与同步</strong>
+            <small>{syncSummary || "配对电脑，获取已有教程和资料"}</small>
+          </span>
+          <ReaderIcon name="chevron-right" size={18} />
+        </button>
+      ) : null}
+
       <fieldset className="reader-setting-group">
         <legend>主题</legend>
         <div className="reader-theme-grid" role="group" aria-label="主题">
@@ -194,6 +209,8 @@ export function SettingsSheet({
   onChange,
   onClose,
   onOpenDiagnostics,
+  onOpenSync,
+  syncSummary,
   keepAwake,
   onKeepAwakeChange,
   className = "",
@@ -203,6 +220,8 @@ export function SettingsSheet({
       settings={settings}
       onChange={onChange}
       onOpenDiagnostics={onOpenDiagnostics}
+      onOpenSync={onOpenSync}
+      syncSummary={syncSummary}
       keepAwake={keepAwake}
       onKeepAwakeChange={onKeepAwakeChange}
     />

@@ -163,13 +163,21 @@ export function useReader(data: ReaderDataAdapter) {
   }, [data]);
 
   const importMarkdown = useCallback(async () => {
-    const files = await pickMarkdownFiles();
-    await importFiles(files);
+    try {
+      const files = await pickMarkdownFiles();
+      await importFiles(files);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "无法打开 Markdown 文件选择器");
+    }
   }, [importFiles]);
 
   const importFolder = useCallback(async () => {
-    const files = await pickMarkdownFolder();
-    await importFiles(files);
+    try {
+      const files = await pickMarkdownFolder();
+      await importFiles(files);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "无法打开文件夹选择器");
+    }
   }, [importFiles]);
 
   const pairDevice = useCallback(async (serverUrl: string, code: string, deviceName: string) => {

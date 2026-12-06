@@ -80,9 +80,9 @@ export function ReaderSyncSheet({
         <header>
           <div>
             <small>{online ? "已联网" : "离线阅读"}</small>
-            <h2 id="reader-sync-title">同步</h2>
+            <h2 id="reader-sync-title">设备与同步</h2>
           </div>
-          <button type="button" className="reader-icon-button" onClick={onClose} aria-label="关闭同步">×</button>
+          <button type="button" className="reader-icon-button" onClick={onClose} aria-label="关闭设备与同步">×</button>
         </header>
 
         {configured ? (
@@ -99,7 +99,8 @@ export function ReaderSyncSheet({
           </>
         ) : (
           <form className="reader-sync-form" onSubmit={(event) => void pair(event)}>
-            <label>服务器地址<input type="url" value={serverUrl} onChange={(event) => setServerUrl(event.currentTarget.value)} placeholder="https://" required /></label>
+            <p className="reader-sync-form-intro">在电脑 Web 设置页生成配对码，然后在此完成配对。</p>
+            <label>电脑地址<input type="url" inputMode="url" autoComplete="url" value={serverUrl} onChange={(event) => setServerUrl(event.currentTarget.value)} placeholder="http://192.168.1.100:8010" required /></label>
             <label>配对码<input value={code} onChange={(event) => setCode(event.currentTarget.value.toUpperCase())} autoCapitalize="characters" autoComplete="one-time-code" required /></label>
             <label>设备名称<input value={deviceName} onChange={(event) => setDeviceName(event.currentTarget.value)} maxLength={120} /></label>
             <button type="submit" className="reader-primary-button" disabled={busy || !online}>{busy ? "配对中" : "配对设备"}</button>
@@ -110,7 +111,7 @@ export function ReaderSyncSheet({
 
         {materials.length ? (
           <div className="reader-sync-materials">
-            <h3>资料</h3>
+            <h3>已同步资料</h3>
             {materials.map((material) => (
               <button key={material.id} type="button" className="reader-sync-material" onClick={() => onMaterialOpen(material)}>
                 <strong>{material.filename}</strong>

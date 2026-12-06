@@ -5,11 +5,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SplashScreen, validateBundledSplashFont } from "../components/SplashScreen";
 
 let failLoad = false;
+let fontLoadGate: Promise<void> | null = null;
 const fontSet = {
   add: vi.fn(),
   check: vi.fn(() => true),
   load: vi.fn(async () => {
     if (failLoad) throw new Error("font failed");
+    if (fontLoadGate) await fontLoadGate;
     return [];
   }),
 };
@@ -36,6 +38,7 @@ function splashSection() {
 describe("SplashScreen", () => {
   beforeEach(() => {
     failLoad = false;
+    fontLoadGate = null;
     fontSet.add.mockClear();
     fontSet.check.mockClear();
     fontSet.load.mockClear();
@@ -78,6 +81,31 @@ describe("SplashScreen", () => {
     view.rerender(<SplashScreen enabled sessionKey={key} durationMs={20} />);
     expect(await screen.findByRole("button", { name: "跳过开屏" })).toBeInTheDocument();
     expect(splashSection()).toBeInTheDocument();
+  });
+
+  it("covers the ready host immediately while the bundled font is loading", async () => {
+    const key = `splash-cover-${crypto.randomUUID()}`;
+    let releaseFont!: () => void;
+    fontLoadGate = new Promise<void>((resolve) => { releaseFont = resolve; });
+    const view = render(<SplashScreen enabled={false} sessionKey={key} durationMs={20} />);
+    expect(splashSection()).toBeNull();
+
+    view.rerender(<SplashScreen enabled sessionKey={key} durationMs={20} />);
+
+    expect(splashSection()).toHaveAttribute("data-phase", "pending");
+    expect(splashSection()).toHaveAttribute("data-font-ready", "false");
+    expect(screen.queryByRole("button", { name: "跳过开屏" })).not.toBeInTheDocument();
+    expect(view.container.querySelector("img[width='84'][height='84']")).not.toBeInTheDocument();
+    expect(screen.queryByText("愿你有天蓝可往")).not.toBeInTheDocument();
+
+    await act(async () => {
+      releaseFont();
+      await fontLoadGate;
+    });
+
+    expect(await screen.findByRole("button", { name: "跳过开屏" })).toBeInTheDocument();
+    expect(splashSection()).toHaveAttribute("data-font-ready", "true");
+    expect(view.container.querySelector("img[width='84'][height='84']")).toBeInTheDocument();
   });
 
   it("skips the splash entirely when font validation fails", async () => {

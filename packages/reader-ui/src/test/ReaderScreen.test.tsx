@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ReaderScreen } from "../components/ReaderScreen";
+import { SettingsSheet } from "../components/SettingsSheet";
 import { DEFAULT_READER_SETTINGS, type ReaderDocument } from "../types";
 
 const documentFixture: ReaderDocument = {
@@ -55,6 +56,25 @@ describe("ReaderScreen", () => {
     await userEvent.click(within(toolbar).getByRole("button", { name: "设置" }));
     expect(screen.getByRole("dialog", { name: "阅读设置" })).toBeInTheDocument();
     expect(screen.getByText("200%")).toBeInTheDocument();
+  });
+
+  it("keeps reading settings and exposes the device sync entry", async () => {
+    const onChange = vi.fn();
+    const onOpenSync = vi.fn();
+    render(
+      <SettingsSheet
+        open
+        settings={{ ...DEFAULT_READER_SETTINGS }}
+        onChange={onChange}
+        onOpenSync={onOpenSync}
+        syncSummary="配对电脑，获取已有教程和资料"
+      />,
+    );
+
+    expect(screen.getByText("主题")).toBeInTheDocument();
+    expect(screen.getByText("配对电脑，获取已有教程和资料")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "设备与同步" }));
+    expect(onOpenSync).toHaveBeenCalledOnce();
   });
 
   it("applies theme changes immediately", async () => {

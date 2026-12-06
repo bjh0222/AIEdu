@@ -88,7 +88,7 @@ function WrittenCharacters({ text, offset = 0, horizontal = false }: { text: str
   ));
 }
 
-type Phase = "pending" | "playing" | "closing" | "done";
+type Phase = "pending" | "loading" | "playing" | "closing" | "done";
 
 export function SplashScreen({
   enabled = true,
@@ -124,17 +124,18 @@ export function SplashScreen({
     let onVisible: () => void = () => undefined;
     async function start() {
       if (cancelled || readPlayedMark(sessionKey)) return;
+      setPhase("loading");
       writePlayedMark(sessionKey);
+      const currentIndex = readRotationIndex();
+      const nextIndex = currentIndex === null ? 0 : (currentIndex + 1) % VARIANTS.length;
+      setVariant(VARIANTS[nextIndex]);
       const fontReady = await loadSplashFont();
       if (cancelled) return;
       if (!fontReady) {
         setPhase("done");
         return;
       }
-      const currentIndex = readRotationIndex();
-      const nextIndex = currentIndex === null ? 0 : (currentIndex + 1) % VARIANTS.length;
       startedAtRef.current = Date.now();
-      setVariant(VARIANTS[nextIndex]);
       setPhase("playing");
       writeRotationIndex(nextIndex);
     }
@@ -201,34 +202,37 @@ export function SplashScreen({
     if (phase === "closing" && event.animationName.includes("splashExit")) setPhase("done");
   }, [phase]);
 
-  if (!enabled || phase === "done" || phase === "pending") return null;
+  if (!enabled || phase === "done" || (phase === "pending" && readPlayedMark(sessionKey))) return null;
+  const fontReady = phase === "playing" || phase === "closing";
   return (
     <section
       className={`aiedu-reader ${styles.splash} ${phase === "closing" ? styles.closing : ""} ${className}`.trim()}
       onAnimationEnd={onAnimationEnd}
       data-phase={phase}
       data-variant={variant}
-      data-font-ready={variant === null ? "false" : "true"}
+      data-font-ready={fontReady ? "true" : "false"}
       aria-label="AI Edu 开屏"
       role="presentation"
     >
-      <button type="button" className={styles.skip} onClick={skip}>跳过开屏</button>
+      {phase === "playing" && <button type="button" className={styles.skip} onClick={skip}>跳过开屏</button>}
       <div className={styles.scene} aria-hidden="true"><SplashArt variant={variant} /></div>
-      <p className={styles.copy}>
-        {variant !== null && COPY_LINES[variant].map((line, lineIndex) => (
-          <span key={line} className={styles.copyLine}>
-            <WrittenCharacters text={line} offset={lineIndex * 8} />
-          </span>
-        ))}
-      </p>
-      <div className={styles.brand}>
-        <img className={styles.logo} src={LOGO_URL} alt="" width={84} height={84} draggable={false} />
-        {variant !== null && (
+      {fontReady && variant !== null && (
+        <p className={styles.copy}>
+          {COPY_LINES[variant].map((line, lineIndex) => (
+            <span key={line} className={styles.copyLine}>
+              <WrittenCharacters text={line} offset={lineIndex * 8} />
+            </span>
+          ))}
+        </p>
+      )}
+      {fontReady && variant !== null && (
+        <div className={styles.brand}>
+          <img className={styles.logo} src={LOGO_URL} alt="" width={84} height={84} draggable={false} />
           <span className={styles.brandName} aria-label="AI Edu">
             <WrittenCharacters text="AI Edu" horizontal />
           </span>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

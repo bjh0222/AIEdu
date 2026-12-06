@@ -163,13 +163,35 @@ export function LibraryScreen({
               </button>
             ) : null}
             {onImport ? (
-              <button type="button" className="reader-primary-button reader-import-button" onClick={onImport} disabled={busy}>
-                <ReaderIcon name="upload" size={18} />
-                {busy ? "正在导入" : "导入 Markdown"}
+              <button
+                type="button"
+                className="reader-primary-button reader-import-button"
+                onClick={onImport}
+                disabled={busy}
+                aria-label={busy ? "正在导入，Markdown 导入暂不可用" : "导入 Markdown"}
+                aria-busy={busy || undefined}
+                data-busy={busy ? "true" : "false"}
+                title={busy ? "正在导入，Markdown 导入暂不可用" : "导入 Markdown"}
+              >
+                <ReaderIcon
+                  name={busy ? "sync" : "upload"}
+                  size={18}
+                  className={busy ? "reader-import-spinner" : undefined}
+                />
+                <span className="reader-import-button-label">{busy ? "正在导入" : "导入 Markdown"}</span>
               </button>
             ) : null}
             {onImportFolder ? (
-              <button type="button" className="reader-icon-button" onClick={onImportFolder} disabled={busy} aria-label="导入文件夹">
+              <button
+                type="button"
+                className="reader-icon-button"
+                onClick={onImportFolder}
+                disabled={busy}
+                aria-label={busy ? "正在导入，文件夹导入暂不可用" : "导入文件夹"}
+                aria-busy={busy || undefined}
+                data-busy={busy ? "true" : "false"}
+                title={busy ? "正在导入，文件夹导入暂不可用" : "导入文件夹"}
+              >
                 <ReaderIcon name="folder" />
               </button>
             ) : null}
@@ -180,7 +202,11 @@ export function LibraryScreen({
             ) : null}
           </div>
         </div>
-        {message ? <div className="reader-library-message" role="status">{message}</div> : null}
+        {busy ? (
+          <div className="reader-library-message reader-library-message-busy" role="status">正在导入，请稍候…</div>
+        ) : message ? (
+          <div className="reader-library-message" role="status">{message}</div>
+        ) : null}
       </header>
 
       <main className="reader-library-main">
@@ -194,15 +220,29 @@ export function LibraryScreen({
               </button>
             ) : null}
             {onImport ? (
-              <button type="button" className="reader-primary-button" onClick={onImport} disabled={busy}>
-                <ReaderIcon name="upload" size={18} />
-                导入 Markdown
+              <button
+                type="button"
+                className="reader-primary-button"
+                onClick={onImport}
+                disabled={busy}
+                aria-label={busy ? "正在导入，Markdown 导入暂不可用" : "导入 Markdown"}
+                aria-busy={busy || undefined}
+              >
+                <ReaderIcon name={busy ? "sync" : "upload"} size={18} className={busy ? "reader-import-spinner" : undefined} />
+                {busy ? "正在导入" : "导入 Markdown"}
               </button>
             ) : null}
             {onImportFolder ? (
-              <button type="button" className="reader-quiet-button" onClick={onImportFolder} disabled={busy}>
+              <button
+                type="button"
+                className="reader-quiet-button"
+                onClick={onImportFolder}
+                disabled={busy}
+                aria-label={busy ? "正在导入，文件夹导入暂不可用" : "导入文件夹"}
+                aria-busy={busy || undefined}
+              >
                 <ReaderIcon name="folder" size={18} />
-                导入文件夹
+                {busy ? "暂不可用" : "导入文件夹"}
               </button>
             ) : null}
           </section>

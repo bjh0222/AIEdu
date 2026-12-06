@@ -38,3 +38,32 @@ test("imports and reads a local Markdown library", async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   expect(overflow).toBe(false);
 });
+
+
+test("opens an opaque full-height settings sheet with device pairing", async ({ page }) => {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+
+  const panel = page.locator(".reader-sheet.reader-app-settings");
+  await expect(panel).toBeVisible();
+  const surface = await panel.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const bounds = element.getBoundingClientRect();
+    return {
+      backgroundColor: style.backgroundColor,
+      height: bounds.height,
+      viewportHeight: window.innerHeight,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  expect(surface.backgroundColor).not.toBe("transparent");
+  expect(surface.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  const minimumCoverage = surface.viewportWidth <= 839 ? 0.94 : 0.85;
+  expect(surface.height).toBeGreaterThanOrEqual(surface.viewportHeight * minimumCoverage);
+
+  await expect(page.getByRole("button", { name: "设备与同步", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "设备与同步", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "设备与同步" })).toBeVisible();
+  await expect(page.getByLabel("电脑地址")).toBeVisible();
+  await expect(page.getByLabel("配对码")).toBeVisible();
+});

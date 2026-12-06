@@ -256,27 +256,34 @@ function App() {
           mermaidRenderer={mermaidRenderer}
         />
       ) : null}
-      <SettingsSheet
-        open={settingsOpen}
-        settings={readerSettings}
-        onChange={handleSettingsChange}
-        onClose={() => setSettingsOpen(false)}
-        onOpenDiagnostics={() => { setSettingsOpen(false); setDiagnosticOpen(true); }}
-        keepAwake={reader.preferences.keepAwake}
-        onKeepAwakeChange={(keepAwake) => reader.updatePreferences({ ...reader.preferences, keepAwake })}
-      />
+      <div className="aiedu-reader reader-app-overlays" data-theme={readerSettings.theme}>
+        <SettingsSheet
+          open={settingsOpen}
+          settings={readerSettings}
+          onChange={handleSettingsChange}
+          onClose={() => setSettingsOpen(false)}
+          onOpenDiagnostics={() => { setSettingsOpen(false); setDiagnosticOpen(true); }}
+          onOpenSync={() => { setSettingsOpen(false); setSyncOpen(true); }}
+          syncSummary={reader.syncState?.status.configured
+            ? `${reader.syncState.status.deviceName || "已配对设备"}${reader.syncState.online ? "" : " · 离线可用"}`
+            : "配对电脑，获取已有教程和资料"}
+          keepAwake={reader.preferences.keepAwake}
+          onKeepAwakeChange={(keepAwake) => reader.updatePreferences({ ...reader.preferences, keepAwake })}
+          className="reader-app-settings"
+        />
+        <ReaderSyncSheet
+          open={syncOpen}
+          state={reader.syncState}
+          materials={reader.materials}
+          syncing={reader.syncing}
+          onClose={() => setSyncOpen(false)}
+          onPair={reader.pairDevice}
+          onSync={reader.syncNow}
+          onLogout={reader.logoutDevice}
+          onMaterialOpen={(material) => { setSyncOpen(false); setActiveMaterial(material); }}
+        />
+      </div>
       <DiagnosticPanel open={diagnosticOpen} onClose={() => setDiagnosticOpen(false)} theme={themeFor(reader.preferences)} />
-      <ReaderSyncSheet
-        open={syncOpen}
-        state={reader.syncState}
-        materials={reader.materials}
-        syncing={reader.syncing}
-        onClose={() => setSyncOpen(false)}
-        onPair={reader.pairDevice}
-        onSync={reader.syncNow}
-        onLogout={reader.logoutDevice}
-        onMaterialOpen={(material) => { setSyncOpen(false); setActiveMaterial(material); }}
-      />
       {activeMaterial ? (
         <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setActiveMaterial(null)}>
           <section className="reader-material-view" role="dialog" aria-modal="true" aria-labelledby="reader-material-title" onMouseDown={(event) => event.stopPropagation()}>
