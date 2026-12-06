@@ -113,7 +113,7 @@ test("运行结束、草稿和未校准提示不冒充通过", async ({ page }) 
   await expect(page.getByText("已通过", { exact: true })).toHaveCount(0);
 });
 
-test("导出出口区分用户确认、最终交付与专业认证", async ({ page }) => {
+test("最终版本导出保持状态诚实但不增加确认步骤", async ({ page }) => {
   const base = versionRead(IDS.v2, 2, SAMPLE, []);
   const bound = {
     ...base,
@@ -132,23 +132,23 @@ test("导出出口区分用户确认、最终交付与专业认证", async ({ pa
     },
   };
   const manifest = {
-    bundle_id: "bundle-stage6",
+    bundle_id: "99999999-9999-4999-8999-999999999999",
     version_id: IDS.v2,
     kind: "complete",
-    renderer_version: "test",
+    renderer_version: "markdown.safe.merged.v11",
     bundle_hash: "e".repeat(64),
     demo: false,
     delivery_status: "final",
     profile_binding: { status: "current", stale_refs: [] },
     quality_gate: { method: "test", tqi_verdict_required: "pass", calibration_required: "calibrated", profile_binding_required: "current", passed: true },
     legacy_role_projections: [],
-    files: [],
+    files: [{ file_id: "main", name: "main.md", download_name: "最终.md", sha256: "a".repeat(64), size: 120 }],
     missing_required: [],
     original_required: ["tutorial"],
-    quality: { tqi_verdict: "pass", quality_status: "passed", calibration_status: "calibrated", professional_certification: true },
+    quality: { tqi_verdict: "pass", quality_status: "passed", calibration_status: "calibrated" },
   };
   await mockBackend(page, {
-    snapshot: () => runSnapshot({ delivery_decision: { waiver_status: "active" } }),
+    snapshot: () => runSnapshot({ delivery_decision: { state: "eligible", final_allowed: true, waiver_status: "active", hard_blockers: [], soft_item_ids: [] } }),
     versions: { [IDS.v2]: bound },
     onWrite: async (route, path, method) => {
       if (method === "POST" && path.endsWith("/export-sets")) {
@@ -161,10 +161,15 @@ test("导出出口区分用户确认、最终交付与专业认证", async ({ pa
   await page.goto(`/tasks/${IDS.task}`);
   await page.getByRole("button", { name: "下载", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.locator('[data-evidence-kind="user_confirmed"]')).toContainText("不等于专业认证");
-  await dialog.getByRole("button", { name: "生成下载包" }).click();
-  await expect(dialog.locator('[data-evidence-kind="final_delivery"]')).toContainText("不等于专业认证");
-  await expect(dialog.locator('[data-evidence-kind="professional_certified"]')).toContainText("仅覆盖专业认证回执明确声明的范围");
+  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
+  await expect(dialog).toContainText("当前版本可作最终交付");
+  await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "撤销交付放行" })).toHaveCount(0);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "确认并下载" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("最终.md");
 });
 
 test("状态文案明确区分完成、草稿、候选、用户确认和专业认证", () => {

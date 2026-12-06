@@ -114,7 +114,7 @@ export function versionRead(versionId: string, version: number, body: string, fi
 }
 
 /** 注入后端基础路由：会话、能力、snapshot（含 ETag）、版本。 */
-export async function mockBackend(page: Page, opts: { snapshot?: () => unknown; versions?: Record<string, unknown>; onWrite?: (route: Route, url: string, method: string) => Promise<boolean> | boolean } = {}) {
+export async function mockBackend(page: Page, opts: { snapshot?: () => unknown; versions?: Record<string, unknown>; exportFiles?: Record<string, string>; onWrite?: (route: Route, url: string, method: string) => Promise<boolean> | boolean } = {}) {
   const calls: { method: string; url: string; headers: Record<string, string> }[] = [];
   await page.route("**/api/v2/**", async (route) => {
     const req = route.request();
@@ -123,6 +123,17 @@ export async function mockBackend(page: Page, opts: { snapshot?: () => unknown; 
     calls.push({ method: req.method(), url: p + url.search, headers: req.headers() });
     const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
     if (p === "/session") return json({ csrf_token: "test-csrf", owner: "task_owner", expires_in: 28800 });
+    const exportFile = /^\/export-sets\/([^/]+)\/files\/([^/]+)$/.exec(p);
+    if (exportFile && req.method() === "GET") {
+      const fileId = exportFile[2];
+      const body = opts.exportFiles?.[fileId] ?? "# test export\n";
+      return route.fulfill({
+        status: 200,
+        contentType: "text/markdown; charset=utf-8",
+        headers: { "Content-Disposition": `attachment; filename="${fileId}.md"` },
+        body,
+      });
+    }
     if (opts.onWrite && req.method() !== "GET" && (await opts.onWrite(route, p, req.method()))) return;
     if (p === "/capabilities") return json({ scenes: ["default_tutorial", "exercise", "exam_paper", "knowledge_tutorial", "practical_tutorial", "reading_guide"], paid_calls_enabled: false, obsidian_delivery: false, calibration_status: "not_calibrated", ps51_sandbox: "not_run", verifiers: {}, taxonomy: [{ domain_key: "math_logic", display_name: "数学、逻辑与统计" }], repair_policy: {}, role_configuration: {}, generation: { available: true, requires_paid_permit: true }, materials: { supported: [], unsupported: [], resource_policy_required: true } });
     if (p.endsWith("/knowledge-graph")) {

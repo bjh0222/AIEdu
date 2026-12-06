@@ -74,7 +74,8 @@ def test_final_export_merges_units_without_chapter_files(client):
     body_bytes = main_response.content
     body = body_bytes.decode("utf-8")
     assert first in body and second in body
-    assert "交付状态：最终交付" in body and "质量：pass / passed" in body
+    assert body.strip() == f"{first}\n\n{second}"
+    assert "交付状态：" not in body and "质量：" not in body and "demo：" not in body
     main_file = manifest["files"][0]
     assert main_file["size"] == len(body_bytes)
     assert main_file["sha256"] == sha(body_bytes)
@@ -153,8 +154,8 @@ def test_draft_export_uses_draft_filenames_with_compatible_file_ids(client):
         ("main", "演示.md"), ("answers", "演示-参考答案.md"), ("bundle", "演示.zip"),
     ]
     body = client.get(f"/api/v2/export-sets/{manifest['bundle_id']}/files/main").text
-    assert "交付状态：草稿" in body and "第1章正文。" in body
-    assert "[答案](draft-answers.md)" in body
+    assert body == "## 一、第一章\n\n第1章正文。 [答案](draft-answers.md)"
+    assert "交付状态：" not in body and "请勿当作已完成教程使用" not in body
     bundle = zipfile.ZipFile(io.BytesIO(client.get(
         f"/api/v2/export-sets/{manifest['bundle_id']}/files/bundle").content))
     assert bundle.namelist() == ["draft-main.md", "draft-answers.md"]

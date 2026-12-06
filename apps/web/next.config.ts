@@ -11,6 +11,7 @@ const legacyRedirects = [
 ];
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["playwright-core"],
   distDir: process.env.AIEDU_NEXT_DIST_DIR || ".next",
   cacheComponents: true,
   partialPrefetching: true,

@@ -56,16 +56,21 @@ test("真实隔离代理：中文上传→完成→固定合并草稿下载，�
   await expect(page.locator(".prose")).toBeVisible();
   await page.getByRole("button", { name: /^下载 v/ }).click();
   const dialog = page.getByRole("dialog");
-  const generate = dialog.getByRole("button", { name: "生成下载包" });
-  await generate.click();
-  await expect(dialog).toContainText("不能作为最终交付");
-  await dialog.getByRole("button", { name: "下载已有草稿" }).click();
-  const downloadButton = dialog.getByRole("button", { name: "下载", exact: true }).first();
-  await expect(downloadButton).toBeVisible();
-  const [first] = await Promise.all([page.waitForEvent("download"), downloadButton.click()]);
+  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
+  const [first] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "确认并下载" }).click(),
+  ]);
+  expect(first.suggestedFilename()).toMatch(/\.md$/);
   const bytes = readFileSync((await first.path())!);
-  expect(first.suggestedFilename()).toMatch(/^draft-/);
-  const [again] = await Promise.all([page.waitForEvent("download"), downloadButton.click()]);
+  expect(bytes.toString("utf8")).not.toContain("交付状态：");
+  await page.getByRole("button", { name: /^下载 v/ }).click();
+  const againDialog = page.getByRole("dialog");
+  await againDialog.getByRole("button", { name: "导出为 Markdown" }).click();
+  const [again] = await Promise.all([
+    page.waitForEvent("download"),
+    againDialog.getByRole("button", { name: "确认并下载" }).click(),
+  ]);
   expect(createHash("sha256").update(readFileSync((await again.path())!)).digest("hex"))
     .toBe(createHash("sha256").update(bytes).digest("hex"));
   expect(submitted.filter((p) => p.endsWith("/runs"))).toHaveLength(0); // UI 不再提供演示启动入口

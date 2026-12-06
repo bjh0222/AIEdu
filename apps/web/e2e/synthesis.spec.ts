@@ -135,15 +135,25 @@ test("合并导出明确选择整合revision/hash，候选只能草稿且不调�
   await page.route("**/api/v2/artifacts/*/export-sets", (route) => {
     exports.push(route.request().postDataJSON());
     return route.fulfill({ json: { bundle_id: "bundle", version_id: IDS.v2, delivery_status: "draft", demo: false,
-      profile_binding: { status: "current" }, missing_required: [], quality: fixed.quality, files: [] } });
+      profile_binding: { status: "current" }, missing_required: [], quality: fixed.quality,
+      files: [{ file_id: "main", name: "main.md", download_name: "整合草稿.md", sha256: "a".repeat(64), size: 20 }] } });
   });
+  await page.route("**/api/v2/export-sets/*/files/main", (route) => route.fulfill({
+    contentType: "text/markdown; charset=utf-8",
+    headers: { "Content-Disposition": 'attachment; filename="整合草稿.md"' },
+    body: "# 原文\n\n整合正文。",
+  }));
   await page.getByRole("button", { name: "下载 v2", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("checkbox", { name: "将此版本的知识与方法整合并入同一文件（未校准，仅草稿）" }).check();
-  await dialog.getByRole("button", { name: "下载已有草稿", exact: true }).click();
-  await expect(dialog.locator('[data-evidence-kind="draft"]')).toContainText("不是质量通过的最终版本");
+  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
+  await dialog.getByRole("checkbox", { name: "并入跨章整合（按草稿导出）" }).check();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "确认并下载", exact: true }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("整合草稿.md");
   expect(exports).toEqual([{ expected_revision: 5, version_id: IDS.v2, kind: "available_draft",
-    options: { synthesis: { revision: 2, result_hash: "c".repeat(64) } } }]);
+    options: { wikilinks: "relative", synthesis: { revision: 2, result_hash: "c".repeat(64) } } }]);
   expect(calls.filter((c) => c.method !== "GET").every((c) => c.url === "/session")).toBe(true);
 });
 

@@ -72,6 +72,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const path = usePathname();
   // 2026-11-27 阅读优先（D1）：阅读页路由隐藏全局底栏与侧栏（手机档），由 CSS 按 .reader-route 生效。
   const isReaderRoute = /^\/tasks\/[^/]+\/read/.test(path);
+  const isPrintRoute = path.startsWith("/print/");
   const external = useRef<HTMLElement>(null);
   const navOpen = useSyncExternalStore(subscribeNav, navClientSnapshot, navServerSnapshot);
   const [navWidth, startNavResize] = useNavWidth();
@@ -107,6 +108,9 @@ export default function Shell({ children }: { children: ReactNode }) {
       window.removeEventListener("aiedu-prefs", sync);
     };
   }, []);
+  if (isPrintRoute) {
+    return <ToastProvider>{children}</ToastProvider>;
+  }
   return (
     <ToastProvider>
       <a className="skip" href="#main">跳到正文</a>

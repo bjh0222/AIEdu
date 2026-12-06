@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 // 方法标签：live-demo。打真实的隔离后端（演示模式，不调用模型、不付费），
@@ -106,19 +108,96 @@ test.describe("真实后端（演示模式，内部验证）", () => {
 
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.getByRole("button", { name: "生成下载包", exact: true }).click();
-    await expect(dialog.getByText(/不能作为最终交付|原请求尚未完整/).first()).toBeVisible();
-    await dialog.getByRole("button", { name: "下载已有草稿", exact: true }).click();
-    await expect(page.getByRole("dialog").getByText("演示")).toBeVisible();
-
-    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("dialog").getByRole("button", { name: "下载" }).first().click()]);
+    await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeVisible();
+    await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
+    await expect(dialog).toContainText("当前按草稿导出");
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByRole("button", { name: "确认并下载" }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.md$/);
     const path = await download.path();
     const bytes = (await import("node:fs")).readFileSync(path!);
     expect(bytes.length).toBeGreaterThan(0);
-    // 同一文件再次下载，字节必须完全一致（固定版本，零模型调用）。
-    const [again] = await Promise.all([page.waitForEvent("download"), page.getByRole("dialog").getByRole("button", { name: "下载" }).first().click()]);
+    expect(bytes.toString("utf8")).not.toContain("交付状态：");
+    // 同一固定版本再次导出，字节必须完全一致（零模型调用、零新版本）。
+    await page.getByRole("button", { name: /^下载 v/ }).click();
+    const againDialog = page.getByRole("dialog");
+    await againDialog.getByRole("button", { name: "导出为 Markdown" }).click();
+    const [again] = await Promise.all([
+      page.waitForEvent("download"),
+      againDialog.getByRole("button", { name: "确认并下载" }).click(),
+    ]);
     const bytes2 = (await import("node:fs")).readFileSync((await again.path())!);
     expect(createHash("sha256").update(bytes2).digest("hex")).toBe(createHash("sha256").update(bytes).digest("hex"));
+  });
+
+  test("内部验证：PDF 导出是 Reader 版式的文字型 PDF", async ({ page }, testInfo) => {
+    const created = await startDemoTask(page, "给我一份定积分入门教程，用于验证 PDF 导出 " + Date.now());
+    await page.goto(`/tasks/${created.task_id}`);
+    await expect(page.getByRole("heading", { name: "运行已结束" })).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("link", { name: "阅读草稿" }).click();
+    await page.getByRole("button", { name: /^下载 v/ }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "导出为 PDF" }).click();
+    await expect(dialog.getByText("文字型 PDF", { exact: true })).toBeVisible();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByRole("button", { name: "确认并下载" }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.pdf$/);
+    const path = (await download.path())!;
+    await download.saveAs(testInfo.outputPath("aiedu-reader-export.pdf"));
+    const bytes = (await import("node:fs")).readFileSync(path);
+    expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
+    const raw = bytes.toString("latin1");
+    expect(raw).toContain("/Font");
+    expect(raw).toContain("/ToUnicode");
+  });
+
+  test("内部验证：复杂 Markdown PDF 使用 Reader 版式且可检索", async ({ page }, testInfo) => {
+    const csrf = await pair(page);
+    const source = readFileSync(path.join(__dirname, "fixtures/pdf-layout.md"), "utf8");
+    const imported = await page.request.post(`${ORIGIN}/api/v2/external-imports`, {
+      headers: { Origin: ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+      multipart: {
+        ai_assist: "false",
+        files: { name: "PDF排版验证.md", mimeType: "text/markdown", buffer: Buffer.from(source, "utf8") },
+      },
+    });
+    expect(imported.status()).toBe(201);
+    const { task_id } = (await imported.json()) as { task_id: string };
+    await page.goto(`/tasks/${task_id}/read`);
+    await expect(page.locator(".prose h1").first()).toBeVisible();
+    await page.getByRole("button", { name: /^下载 v/ }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "导出为 PDF" }).click();
+    const pdfRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/export/pdf");
+    const [download, , request] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByRole("button", { name: "确认并下载" }).click(),
+      pdfRequest,
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.pdf$/);
+    await download.saveAs(testInfo.outputPath("aiedu-rich-layout-export.pdf"));
+
+    const binding = request.postDataJSON() as {
+      bundle_id: string; file_id: string; artifact_id: string; version_id: string;
+    };
+    const printUrl = new URL(`/print/export`, ORIGIN);
+    printUrl.searchParams.set("bundle", binding.bundle_id);
+    printUrl.searchParams.set("file", binding.file_id);
+    printUrl.searchParams.set("artifact", binding.artifact_id);
+    printUrl.searchParams.set("version", binding.version_id);
+    await page.goto(printUrl.toString());
+    await page.waitForFunction(() => document.documentElement.dataset.pdfReady === "true");
+    await page.emulateMedia({ media: "print" });
+    await expect(page.locator(".pdf-export-document .prose blockquote")).toHaveCount(1);
+    await expect(page.locator(".pdf-export-document .prose table")).toHaveCount(1);
+    await expect(page.locator(".pdf-export-document .prose .katex-display").first()).toBeVisible();
+    const widths = await page.locator(".pdf-export-document").evaluate((node) => ({ scroll: node.scrollWidth, client: node.clientWidth }));
+    expect(widths.scroll).toBeLessThanOrEqual(widths.client + 1);
+    await page.screenshot({ path: testInfo.outputPath("aiedu-rich-layout-print-page.png"), fullPage: true });
   });
 
   test("任务出现在列表中；列表请求不逐行读取 snapshot", async ({ page }) => {

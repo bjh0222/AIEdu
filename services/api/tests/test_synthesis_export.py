@@ -24,14 +24,14 @@ def test_fixed_synthesis_is_inside_single_main_document_with_hashes_and_sources(
     response = export(client, snap, selected)
     assert response.status_code == 201, response.text
     manifest = response.json()
-    assert manifest["renderer_version"] == "markdown.safe.merged.v10"
+    assert manifest["renderer_version"] == "markdown.safe.merged.v11"
     assert manifest["synthesis_binding"]["result_hash"] == selected["result_hash"]
     assert manifest["synthesis_binding"]["source_content_hash"] == snap["content_hash"]
     assert manifest["synthesis_binding"]["proposal_hash"] == result["latest_proposal_hash"]
     assert manifest["synthesis_binding"]["calibration_status"] == "not_calibrated"
     body = client.get(f"/api/v2/export-sets/{manifest['bundle_id']}/files/main").content
     assert "模型生成的有界整合内容。" in body.decode()
-    assert "未专业校准" in body.decode() and "交付状态：草稿" in body.decode()
+    assert "交付状态：" not in body.decode()
     with SessionLocal() as db:
         units = materialize(db.get(TutorialVersion, snap["version_id"]))["units"]
     assert all(safe_markdown(u["body"], {}, "text")[0] in body.decode() for u in units)

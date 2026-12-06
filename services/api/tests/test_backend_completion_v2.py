@@ -95,7 +95,7 @@ def test_portable_export_links_and_active_content_are_transformed():
     body,changes = safe_markdown(source,{"一章":"u.md"})
     assert "[阅读](u.md)" in body and "[[" not in body
     assert "javascript:" not in body and "![远图]" not in body
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+    assert "&lt;script>alert(1)&lt;/script>" in body
     assert "<script>literal</script>" in body
     assert changes
 
