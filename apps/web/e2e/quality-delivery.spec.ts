@@ -61,12 +61,12 @@ test("未通过质量门时直接导出草稿 Markdown，不再二次确认", as
   await page.getByRole("button", { name: "下载" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeVisible();
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
   await expect(dialog).toContainText("当前按草稿导出");
+  await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("正文.md");
   const writes = calls.filter((call) => call.method === "POST" && call.url.endsWith("/export-sets"));
@@ -109,15 +109,14 @@ test("未校准软阻塞不追加授权步骤，直接生成文字型 PDF", asyn
   await page.goto(`/tasks/${IDS.task}`);
   await page.getByRole("button", { name: "下载" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "导出为 PDF" }).click();
-  await expect(dialog.getByText("确认 PDF 导出")).toBeVisible();
-  await expect(dialog.getByText("文字型 PDF", { exact: true })).toBeVisible();
+  await expect(dialog).toContainText("A4 文字型 PDF");
+  await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 PDF" }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("正文.pdf");
-  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "relative" } }]);
+  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "text" } }]);
   expect(pdfRequests).toEqual([{ bundle_id: BUNDLE, file_id: "main", artifact_id: IDS.artifact, version_id: IDS.v2, title: "定积分入门" }]);
 });
 test("答案角色作为固定投影随主文档导出，不变成章节文件", async ({ page }) => {
@@ -149,10 +148,9 @@ test("答案角色作为固定投影随主文档导出，不变成章节文件",
   await page.goto(`/tasks/${IDS.task}`);
   await page.getByRole("button", { name: "下载" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("练习.md");
   expect(calls.some((call) => call.url === `/export-sets/${BUNDLE}/files/main`)).toBe(true);

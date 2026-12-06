@@ -55,10 +55,9 @@ async function openExport(page: Page, label: string) {
 }
 
 async function downloadMarkdown(page: Page, dialog = page.getByRole("dialog")) {
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   return download;
 }
@@ -91,13 +90,12 @@ for (const tamper of [null, "artifact_id", "quality_hash"] as const) {
     const dialog = page.getByRole("dialog");
     if (tamper) {
       await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
-      await dialog.getByRole("button", { name: "确认并下载" }).click();
       await expect(dialog.getByRole("alert")).toContainText("固定版本的导出绑定无效");
       expect(posted).toHaveLength(0);
     } else {
       const download = await downloadMarkdown(page, dialog);
       expect(download.suggestedFilename()).toBe("正文.md");
-      expect(posted).toEqual([{ expected_revision: 8, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "relative" } }]);
+      expect(posted).toEqual([{ expected_revision: 8, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "text" } }]);
     }
     expect(entry.export_binding.artifact_id).not.toBe(entry.export_binding.version_id);
   });
@@ -120,7 +118,7 @@ test("任务页先读取服务端固定绑定再打开导出", async ({ page }) 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeVisible();
   await downloadMarkdown(page, dialog);
-  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "relative" } }]);
+  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "text" } }]);
 });
 
 test("历史版本直接按草稿导出，不显示放行或最终交付动作", async ({ page }) => {
@@ -139,16 +137,16 @@ test("历史版本直接按草稿导出，不显示放行或最终交付动作",
   await page.goto(`/tasks/${IDS.task}/read?version=${IDS.v1}`);
   await openExport(page, "v1");
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
   await expect(dialog).toContainText("当前按草稿导出");
+  await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "生成下载包" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("正文.md");
-  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v1, kind: "available_draft", options: { wikilinks: "relative" } }]);
+  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v1, kind: "available_draft", options: { wikilinks: "text" } }]);
 });
 test("未知导出结果保留原幂等键，查询回执后消费完成结果且不第二次 POST", async ({ page }) => {
   const fixed = boundVersion(IDS.v2, 2, SAMPLE);
@@ -175,7 +173,6 @@ test("未知导出结果保留原幂等键，查询回执后消费完成结果�
   await openExport(page, "v2");
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
-  await dialog.getByRole("button", { name: "确认并下载" }).click();
   await expect(dialog.getByRole("button", { name: "查询回执" })).toBeVisible();
   expect(posts).toBe(1);
   expect(sentKey).not.toBe("");

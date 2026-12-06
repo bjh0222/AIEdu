@@ -56,20 +56,18 @@ test("真实隔离代理：中文上传→完成→固定合并草稿下载，�
   await expect(page.locator(".prose")).toBeVisible();
   await page.getByRole("button", { name: /^下载 v/ }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
   const [first] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(first.suggestedFilename()).toMatch(/\.md$/);
   const bytes = readFileSync((await first.path())!);
   expect(bytes.toString("utf8")).not.toContain("交付状态：");
   await page.getByRole("button", { name: /^下载 v/ }).click();
   const againDialog = page.getByRole("dialog");
-  await againDialog.getByRole("button", { name: "导出为 Markdown" }).click();
   const [again] = await Promise.all([
     page.waitForEvent("download"),
-    againDialog.getByRole("button", { name: "确认并下载" }).click(),
+    againDialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(createHash("sha256").update(readFileSync((await again.path())!)).digest("hex"))
     .toBe(createHash("sha256").update(bytes).digest("hex"));

@@ -161,13 +161,13 @@ test("最终版本导出保持状态诚实但不增加确认步骤", async ({ pa
   await page.goto(`/tasks/${IDS.task}`);
   await page.getByRole("button", { name: "下载", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
-  await expect(dialog).toContainText("当前版本可作最终交付");
+  await expect(dialog).toContainText("文件只包含原文；质量与校准记录保留在应用内。");
+  await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "撤销交付放行" })).toHaveCount(0);
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载" }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("最终.md");
 });

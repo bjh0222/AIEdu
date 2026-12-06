@@ -27,7 +27,6 @@ type CommonProps = {
 
 type Props = CommonProps & { binding: VersionBinding };
 type ExportFormat = "markdown" | "pdf";
-type Step = "format" | "confirm";
 
 const STABLE_FIELDS = [
   "task_id",
@@ -127,9 +126,7 @@ export default function ExportDialog(props: Props) {
 }
 function FixedExportDialog({ open, onClose, binding, versionLabel, title, deliveryDecision }: CommonProps & { binding: VersionBinding }) {
   const toast = useToast();
-  const [step, setStep] = useState<Step>("format");
   const [format, setFormat] = useState<ExportFormat | null>(null);
-  const [wikilinks, setWikilinks] = useState<"relative" | "text">("relative");
   const [manifest, setManifest] = useState<ExportManifest | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -141,7 +138,6 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
 
   useEffect(() => {
     if (!open) return;
-    setStep("format");
     setFormat(null);
     setManifest(null);
     setError("");
@@ -165,14 +161,6 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
   const integrationCandidate = Boolean(integration?.status === "candidate" && integration.source_is_current);
   const locked = busy || Boolean(pendingKey);
 
-  function choose(next: ExportFormat) {
-    if (locked) return;
-    setFormat(next);
-    setStep("confirm");
-    setManifest(null);
-    setError("");
-  }
-
   async function createExportSet(read: VersionRead): Promise<ExportManifest> {
     const selected = exportSelection(integration, read);
     if (includeIntegration && !selected) throw new Error("整合与当前固定版本不匹配，请重新读取后选择。");
@@ -182,7 +170,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
       version_id: read.export_binding.version_id,
       kind: requestedKind,
       options: {
-        wikilinks,
+        wikilinks: "text",
         ...(includeIntegration && selected ? { synthesis: selected } : {}),
       },
     }, key, read.export_binding.task_id);
@@ -222,21 +210,22 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
     onClose();
   }
 
-  async function confirmDownload() {
-    if (!format || locked) return;
+  async function startExport(nextFormat: ExportFormat) {
+    if (locked) return;
+    setFormat(nextFormat);
     setBusy(true);
     setError("");
+    let current = manifest;
     try {
-      let current = manifest;
       if (!current) {
         const read = await api.version(binding.artifact_id, binding.version_id);
         const fresh = await freshBinding(read, binding);
         current = await createExportSet({ ...read, export_binding: fresh });
         setManifest(current);
       }
-      await finishDownload(current, format);
+      await finishDownload(current, nextFormat);
     } catch (e) {
-      if (isUnknownExportOutcome(e) && !manifest) {
+      if (isUnknownExportOutcome(e) && !current) {
         setPendingKey(key);
       } else if (isDefinite4xx(e)) {
         setKey(newKey());
@@ -281,64 +270,65 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
 
   return (
     <Dialog open={open} onClose={() => { if (!locked) onClose(); }} title={`下载 ${versionLabel}`}>
-      {step === "format" ? (
-        <>
-          <p className="muted">选择导出格式；文件只包含当前固定版本的原文。</p>
-          <div className="export-format-grid">
-            <button type="button" className="export-format-card" onClick={() => choose("markdown")} disabled={locked}>
-              <span className="export-format-kicker">MARKDOWN</span>
-              <span className="export-format-title">导出为 Markdown</span>
-              <span className="export-format-note">保留标题、表格、公式和链接，适合 Obsidian 或其他 Markdown 编辑器。</span>
-            </button>
-            <button type="button" className="export-format-card" onClick={() => choose("pdf")} disabled={locked}>
-              <span className="export-format-kicker">PDF</span>
-              <span className="export-format-title">导出为 PDF</span>
-              <span className="export-format-note">按 Reader 阅读版式排版，A4 文字型 PDF，可搜索和复制。</span>
-            </button>
-          </div>
-          {error && <div className="banner banner-danger" role="alert"><div>{error}</div></div>}
-          <div className="dlg-actions"><button className="btn" onClick={onClose} disabled={locked}>取消</button></div>
-        </>
-      ) : (
-        <>
-          <div className="export-confirm-box">
-            <div className="export-confirm-title">{format === "pdf" ? "确认 PDF 导出" : "确认 Markdown 导出"}</div>
-            {format === "pdf" ? (
-              <>
-                <p>使用 Reader 的正文排版生成 PDF；文件只包含原文，不附加状态说明。</p>
-                <div className="export-pdf-spec" aria-label="PDF 导出规格">
-                  <span>A4</span><span>文字型 PDF</span><span>可搜索</span><span>Reader 版式</span>
-                </div>
-              </>
-            ) : (
-              <div className="export-choice-row" role="radiogroup" aria-label="Markdown 链接方式">
-                <label><input type="radio" name="wiki-links" checked={wikilinks === "relative"} onChange={() => setWikilinks("relative")} />保留相对链接</label>
-                <label><input type="radio" name="wiki-links" checked={wikilinks === "text"} onChange={() => setWikilinks("text")} />仅保留文字</label>
-              </div>
-            )}
-            {integrationCandidate && (
-              <label className="export-choice-row">
-                <input type="checkbox" checked={includeIntegration} onChange={(event) => setIncludeIntegration(event.target.checked)} />
-                并入跨章整合（按草稿导出）
-              </label>
-            )}
-            <p className="hint">{draftOnly || includeIntegration ? "当前按草稿导出；文件本身不附加质量或状态说明。" : "当前版本可作最终交付；文件本身只包含原文。"}</p>
-          </div>
-          {pendingKey && (
-            <div className="banner banner-warn" role="alert">
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <span>导出结果未知，可能已经生效；请先查询回执。</span>
-                <button className="btn btn-sm" type="button" aria-busy={receiptBusy} disabled={receiptBusy} onClick={() => void queryReceipt()}>查询回执</button>
-              </div>
-            </div>
-          )}
-          {error && <div className="banner banner-danger" role="alert"><div>{error}</div></div>}
-          <div className="dlg-actions">
-            <button className="btn" onClick={() => { setStep("format"); setError(""); }} disabled={locked}>返回</button>
-            <button className="btn btn-primary" aria-busy={busy} disabled={locked} onClick={() => void confirmDownload()}>{busy ? "正在导出…" : manifest ? "重试下载" : "确认并下载"}</button>
-          </div>
-        </>
+      <p className="muted">选择后立即导出；文件只包含当前固定版本的原文。</p>
+      <p className="hint" style={{ marginTop: 6 }}>
+        {draftOnly || includeIntegration ? "当前按草稿导出；质量范围只在本面板展示，不写入文件。" : "文件只包含原文；质量与校准记录保留在应用内。"}
+      </p>
+      {integrationCandidate && (
+        <label className="export-choice-row" style={{ marginTop: 12 }}>
+          <input
+            type="checkbox"
+            checked={includeIntegration}
+            disabled={locked}
+            onChange={(event) => {
+              setIncludeIntegration(event.target.checked);
+              setManifest(null);
+              setKey(newKey());
+              setError("");
+            }}
+          />
+          并入跨章整合（按草稿导出）
+        </label>
       )}
+      <div className="export-format-grid">
+        <button
+          type="button"
+          className="export-format-card"
+          aria-busy={busy && format === "markdown"}
+          onClick={() => void startExport("markdown")}
+          disabled={locked}
+        >
+          <span className="export-format-kicker">MARKDOWN</span>
+          <span className="export-format-title">{busy && format === "markdown" ? "正在导出…" : "导出为 Markdown"}</span>
+          <span className="export-format-note">仅保留文字；标题、表格、公式和代码按 Markdown 保存。</span>
+        </button>
+        <button
+          type="button"
+          className="export-format-card"
+          aria-busy={busy && format === "pdf"}
+          onClick={() => void startExport("pdf")}
+          disabled={locked}
+        >
+          <span className="export-format-kicker">PDF</span>
+          <span className="export-format-title">{busy && format === "pdf" ? "正在生成 PDF…" : "导出为 PDF"}</span>
+          <span className="export-format-note">按 Reader 阅读版式排版，A4 文字型 PDF，可搜索和复制。</span>
+        </button>
+      </div>
+      {manifest && !pendingKey && !busy && error && (
+        <div className="dlg-actions">
+          <button className="btn btn-primary" onClick={() => void startExport(format ?? "markdown")}>重试下载</button>
+        </div>
+      )}
+      {pendingKey && (
+        <div className="banner banner-warn" role="alert">
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span>导出结果未知，可能已经生效；请先查询回执。</span>
+            <button className="btn btn-sm" type="button" aria-busy={receiptBusy} disabled={receiptBusy} onClick={() => void queryReceipt()}>查询回执</button>
+          </div>
+        </div>
+      )}
+      {error && <div className="banner banner-danger" role="alert"><div>{error}</div></div>}
+      <div className="dlg-actions"><button className="btn" onClick={onClose} disabled={locked}>取消</button></div>
     </Dialog>
   );
 }

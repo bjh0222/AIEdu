@@ -145,15 +145,14 @@ test("合并导出明确选择整合revision/hash，候选只能草稿且不调�
   }));
   await page.getByRole("button", { name: "下载 v2", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
   await dialog.getByRole("checkbox", { name: "并入跨章整合（按草稿导出）" }).check();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    dialog.getByRole("button", { name: "确认并下载", exact: true }).click(),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("整合草稿.md");
   expect(exports).toEqual([{ expected_revision: 5, version_id: IDS.v2, kind: "available_draft",
-    options: { wikilinks: "relative", synthesis: { revision: 2, result_hash: "c".repeat(64) } } }]);
+    options: { wikilinks: "text", synthesis: { revision: 2, result_hash: "c".repeat(64) } } }]);
   expect(calls.filter((c) => c.method !== "GET").every((c) => c.url === "/session")).toBe(true);
 });
 

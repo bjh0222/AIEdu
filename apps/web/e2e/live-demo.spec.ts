@@ -109,11 +109,11 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeVisible();
-    await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
     await expect(dialog).toContainText("当前按草稿导出");
+    await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      dialog.getByRole("button", { name: "确认并下载" }).click(),
+      dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
     ]);
     expect(download.suggestedFilename()).toMatch(/\.md$/);
     const path = await download.path();
@@ -123,10 +123,9 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     // 同一固定版本再次导出，字节必须完全一致（零模型调用、零新版本）。
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const againDialog = page.getByRole("dialog");
-    await againDialog.getByRole("button", { name: "导出为 Markdown" }).click();
     const [again] = await Promise.all([
       page.waitForEvent("download"),
-      againDialog.getByRole("button", { name: "确认并下载" }).click(),
+      againDialog.getByRole("button", { name: "导出为 Markdown" }).click(),
     ]);
     const bytes2 = (await import("node:fs")).readFileSync((await again.path())!);
     expect(createHash("sha256").update(bytes2).digest("hex")).toBe(createHash("sha256").update(bytes).digest("hex"));
@@ -139,11 +138,11 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     await page.getByRole("link", { name: "阅读草稿" }).click();
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.getByRole("button", { name: "导出为 PDF" }).click();
-    await expect(dialog.getByText("文字型 PDF", { exact: true })).toBeVisible();
+    await expect(dialog).toContainText("A4 文字型 PDF");
+    await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      dialog.getByRole("button", { name: "确认并下载" }).click(),
+      dialog.getByRole("button", { name: "导出为 PDF" }).click(),
     ]);
     expect(download.suggestedFilename()).toMatch(/\.pdf$/);
     const path = (await download.path())!;
@@ -171,11 +170,10 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     await expect(page.locator(".prose h1").first()).toBeVisible();
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.getByRole("button", { name: "导出为 PDF" }).click();
     const pdfRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/export/pdf");
     const [download, , request] = await Promise.all([
       page.waitForEvent("download"),
-      dialog.getByRole("button", { name: "确认并下载" }).click(),
+      dialog.getByRole("button", { name: "导出为 PDF" }).click(),
       pdfRequest,
     ]);
     expect(download.suggestedFilename()).toMatch(/\.pdf$/);
