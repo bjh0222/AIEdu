@@ -64,8 +64,19 @@ def safe_markdown(body, targets, wiki_mode="relative"):
         # Escape the tag opener, not Markdown blockquote markers such as
         # line-leading ">" (including callout syntax).
         return text.replace("<", "&lt;")
-    # Preserve literal fenced and inline code, where escaping would change examples.
-    pieces = re.split(r"(^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$|^\s*~{3,}[^\n]*\n.*?^\s*~{3,}\s*$|`[^`\n]+`)", body, flags=re.M|re.S)
+    # Preserve literal code and math spans. KaTeX treats ``<``/``>`` as math
+    # syntax; HTML-escaping them here would change the source and force a
+    # visible math fallback in exported Markdown and PDF.
+    protected = (
+        r"(^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$"
+        r"|^\s*~{3,}[^\n]*\n.*?^\s*~{3,}\s*$"
+        r"|`[^`\n]+`"
+        r"|\$\$[\s\S]*?\$\$"
+        r"|\\\[[\s\S]*?\\\]"
+        r"|\\\([\s\S]*?\\\)"
+        r"|(?<!\\)\$(?!\$)[^\n$]+?(?<!\\)\$(?!\$))"
+    )
+    pieces = re.split(protected, body, flags=re.M|re.S)
     return "".join(piece if index%2 else part(piece) for index,piece in enumerate(pieces)), changes
 
 

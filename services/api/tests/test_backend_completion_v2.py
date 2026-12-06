@@ -100,6 +100,15 @@ def test_portable_export_links_and_active_content_are_transformed():
     assert changes
 
 
+def test_portable_export_preserves_math_relational_operators():
+    from app.v2.exports import safe_markdown
+    source = "行内 $a<b$，块级 $$x<y$$，原始 HTML <b> 仍安全降级。"
+    body, _ = safe_markdown(source, {})
+    assert "$a<b$" in body
+    assert "$$x<y$$" in body
+    assert "原始 HTML &lt;b> 仍安全降级。" in body
+
+
 def test_portable_export_preserves_the_wrapper_judgement_checkbox_only():
     from app.v2.exports import safe_markdown
     from app.v2.format_runtime import JUDGEMENT_CHECKBOX
