@@ -1,0 +1,124 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { ReaderScreen } from "../components/ReaderScreen";
+import { DEFAULT_READER_SETTINGS, type ReaderDocument } from "../types";
+
+const documentFixture: ReaderDocument = {
+  id: "buoyancy",
+  title: "浮力：从生活现象到物理模型",
+  collection: "物理",
+  versionLabel: "版本 v3",
+  markdown: "# 浮力\n\n浮力来自排开的液体。\n\n## 公式\n\n阿基米德原理为 $F=ρgV$。\n\n## 练习\n\n计算物体受到的浮力。",
+};
+
+function setViewport(width: number, height: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+}
+
+describe("ReaderScreen", () => {
+  it("renders the mobile toolbar, opens the toc and toggles chrome from body taps", async () => {
+    setViewport(390, 844);
+    const { container } = render(<ReaderScreen document={documentFixture} />);
+    const root = container.querySelector<HTMLElement>(".reader-screen");
+    expect(root).toHaveAttribute("data-layout", "mobile");
+    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
+    await userEvent.click(within(toolbar).getByRole("button", { name: "目录" }));
+    expect(screen.getByRole("dialog", { name: "目录" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    const bodyText = screen.getByText("浮力来自排开的液体。");
+    await userEvent.click(bodyText);
+    expect(root).toHaveAttribute("data-chrome", "hidden");
+    await userEvent.click(bodyText);
+    expect(root).toHaveAttribute("data-chrome", "visible");
+  });
+
+  it("does not toggle chrome while text is selected", async () => {
+    setViewport(390, 844);
+    const selection = { isCollapsed: false, toString: () => "浮力来自排开的液体。" } as Selection;
+    vi.spyOn(window, "getSelection").mockReturnValue(selection);
+    const { container } = render(<ReaderScreen document={documentFixture} />);
+    await userEvent.click(screen.getByText("浮力来自排开的液体。"));
+    expect(container.querySelector(".reader-screen")).toHaveAttribute("data-chrome", "visible");
+  });
+
+  it("applies settings immediately and preserves 200 percent font size", async () => {
+    setViewport(390, 844);
+    const { container } = render(
+      <ReaderScreen document={documentFixture} settings={{ ...DEFAULT_READER_SETTINGS, fontSize: 36 }} />,
+    );
+    const root = container.querySelector<HTMLElement>(".reader-screen");
+    expect(root?.style.getPropertyValue("--reader-font-size")).toBe("36px");
+    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
+    await userEvent.click(within(toolbar).getByRole("button", { name: "设置" }));
+    expect(screen.getByRole("dialog", { name: "阅读设置" })).toBeInTheDocument();
+    expect(screen.getByText("200%")).toBeInTheDocument();
+  });
+
+  it("applies theme changes immediately", async () => {
+    setViewport(390, 844);
+    const { container } = render(<ReaderScreen document={documentFixture} defaultSettings={{ ...DEFAULT_READER_SETTINGS }} />);
+    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
+    await userEvent.click(within(toolbar).getByRole("button", { name: "设置" }));
+    await userEvent.click(screen.getByRole("button", { name: "夜墨" }));
+    expect(container.querySelector(".reader-screen")).toHaveAttribute("data-theme", "night");
+  });
+
+  it.each([
+    { width: 1280, height: 800, layout: "expanded", rail: true, toolbar: false },
+    { width: 768, height: 1024, layout: "tablet", rail: true, toolbar: false },
+    { width: 844, height: 390, layout: "mobile", rail: false, toolbar: true },
+  ])("selects $layout layout at $width x $height", ({ width, height, layout, rail, toolbar }) => {
+    setViewport(width, height);
+    const { container } = render(<ReaderScreen document={documentFixture} />);
+    expect(container.querySelector(".reader-screen")).toHaveAttribute("data-layout", layout);
+    expect(Boolean(container.querySelector(".reader-rail"))).toBe(rail);
+    expect(Boolean(screen.queryByRole("navigation", { name: "阅读工具" }))).toBe(toolbar);
+  });
+
+  it("adds a bookmark at the current heading", async () => {
+    setViewport(390, 844);
+    const onAddBookmark = vi.fn();
+    render(<ReaderScreen document={documentFixture} onAddBookmark={onAddBookmark} />);
+    await userEvent.click(screen.getByRole("button", { name: "添加当前书签" }));
+    expect(onAddBookmark).toHaveBeenCalledWith(expect.objectContaining({
+      headingId: "浮力",
+      label: "浮力",
+    }));
+  });
+
+  it("searches within the document and navigates to the result", async () => {
+    setViewport(390, 844);
+    const { container } = render(<ReaderScreen document={documentFixture} />);
+    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
+    await userEvent.click(within(toolbar).getByRole("button", { name: "搜索" }));
+    const input = screen.getByRole("searchbox", { name: "搜索本书" });
+    await userEvent.type(input, "浮力");
+    const result = screen.getAllByRole("button", { name: /浮力/ }).find((button) => button.classList.contains("reader-search-result"));
+    expect(result).toBeDefined();
+    await userEvent.click(result!);
+    await waitFor(() => {
+      expect(container.querySelector("mark.reader-search-hit")).not.toBeNull();
+    });
+    await waitFor(() => expect(HTMLElement.prototype.scrollTo).toHaveBeenCalled());
+  });
+
+  it("moves to the next chapter inside a multi-chapter document", async () => {
+    setViewport(390, 844);
+    vi.mocked(HTMLElement.prototype.scrollTo).mockClear();
+    render(
+      <ReaderScreen
+        document={{
+          id: "chapters",
+          title: "章节测试",
+          markdown: "# 第一章\n\n开始。\n\n# 第二章\n\n继续。",
+        }}
+      />,
+    );
+    const next = screen.getByRole("button", { name: /下一章/ });
+    fireEvent.click(next);
+    await waitFor(() => expect(HTMLElement.prototype.scrollTo).toHaveBeenCalled());
+  });
+});

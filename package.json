@@ -1,0 +1,13 @@
+{
+  "name": "aiedu-reader-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.4.2",
+  "scripts": {
+    "reader:dev": "pnpm --filter @aiedu/reader dev",
+    "reader:build": "pnpm --filter @aiedu/reader build",
+    "reader:test": "pnpm --filter @aiedu/reader test",
+    "reader:types": "pnpm --filter @aiedu/reader types",
+    "reader:data:test": "pnpm --filter @aiedu/reader-data test",
+    "reader:ui:test": "pnpm --filter @aiedu/reader-ui test"
+  }
+}

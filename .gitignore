@@ -25,3 +25,19 @@ apps/web/playwright-report*/
 apps/web/package-lock.json
 **/.next-workflow/
 **/.next-render-fix/
+
+# Reader / Vite / Tauri
+**/dist/
+**/.vite/
+**/.turbo/
+**/src-tauri/target/
+**/src-tauri/.inspect/
+**/src-tauri/gen/android/.gradle/
+**/src-tauri/gen/android/build/
+**/src-tauri/gen/android/app/build/
+**/src-tauri/gen/apple/build/
+.github-toolchains/
+apps/reader/e2e-artifacts/
+apps/reader/test-results/
+apps/reader/playwright-report/
+apps/reader/src-tauri/gen/schemas/

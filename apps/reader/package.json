@@ -1,0 +1,42 @@
+{
+  "name": "@aiedu/reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 1420",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "types": "tsc -b --pretty false",
+    "tauri": "tauri",
+    "verify:bundle": "node scripts/check-bundle.mjs",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@aiedu/reader-data": "workspace:*",
+    "@aiedu/reader-ui": "workspace:*",
+    "@tauri-apps/api": "^2.9.0",
+    "dompurify": "^3.5.1",
+    "mermaid": "^12.4.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@tauri-apps/cli": "^2.9.0",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.2",
+    "fake-indexeddb": "^6.2.4",
+    "jsdom": "^27.3.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.7",
+    "vitest": "^4.0.16"
+  }
+}

@@ -1,0 +1,51 @@
+$ErrorActionPreference = "Stop"
+
+$readerRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+$generatedRoot = [System.IO.Path]::GetFullPath((Join-Path $readerRoot "gen/android"))
+$overlayRoot = [System.IO.Path]::GetFullPath((Join-Path $readerRoot "gen/android-overlay"))
+$generatedPrefix = $generatedRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+
+if (-not (Test-Path -LiteralPath $generatedRoot -PathType Container)) {
+    throw "Run 'pnpm tauri android init' first. Generated project not found at $generatedRoot"
+}
+if (-not (Test-Path -LiteralPath $overlayRoot -PathType Container)) {
+    throw "Android overlay not found at $overlayRoot"
+}
+
+Get-ChildItem -LiteralPath $overlayRoot -Recurse -File | ForEach-Object {
+    $relative = [System.IO.Path]::GetRelativePath($overlayRoot, $_.FullName)
+    $target = [System.IO.Path]::GetFullPath((Join-Path $generatedRoot $relative))
+    if (-not ($target.StartsWith($generatedPrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
+        throw "Overlay target escaped generated project: $target"
+    }
+    $parent = [System.IO.Path]::GetDirectoryName($target)
+    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+}
+
+$gradlePath = Join-Path $generatedRoot "app/build.gradle.kts"
+if (-not (Test-Path -LiteralPath $gradlePath -PathType Leaf)) {
+    throw "Generated Android app Gradle file not found: $gradlePath"
+}
+$gradle = Get-Content -LiteralPath $gradlePath -Raw
+if ($gradle -notmatch 'compileSdk\s*=' -or $gradle -notmatch 'targetSdk\s*=' -or $gradle -notmatch 'minSdk\s*=') {
+    throw "Generated Gradle file does not expose the expected SDK declarations"
+}
+$gradle = $gradle -replace 'compileSdk\s*=\s*\d+', 'compileSdk = 36'
+$gradle = $gradle -replace 'targetSdk\s*=\s*\d+', 'targetSdk = 36'
+$gradle = $gradle -replace 'minSdk\s*=\s*\d+', 'minSdk = 26'
+if ($gradle -notmatch 'androidx\.documentfile:documentfile') {
+    $replacement = '$1    implementation("androidx.documentfile:documentfile:1.0.1")' + "`r`n"
+    $gradle = $gradle -replace '(?m)(^dependencies \{\r?\n)', $replacement
+}
+$proguardPath = Join-Path $generatedRoot "app/proguard-rules.pro"
+if (Test-Path -LiteralPath $proguardPath -PathType Leaf) {
+    $proguard = Get-Content -LiteralPath $proguardPath -Raw
+    if ($proguard -notmatch 'ai\.edu\.reader\.mobile') {
+        Add-Content -LiteralPath $proguardPath -Value "`r`n-keep class ai.edu.reader.mobile.** { *; }`r`n" -Encoding utf8NoBOM
+    }
+}
+Set-Content -LiteralPath $gradlePath -Value $gradle -Encoding utf8NoBOM
+
+Write-Output "Android overlay applied. minSdk=26 targetSdk=36 compileSdk=36; manifest has no INTERNET or storage permission."
+Write-Output "Next: pnpm --filter @aiedu/reader tauri android build --debug"

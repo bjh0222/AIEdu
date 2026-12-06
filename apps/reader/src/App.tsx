@@ -1,0 +1,288 @@
+import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  DiagnosticPanel,
+  LibraryScreen,
+  ReaderScreen,
+  SettingsSheet,
+  SplashScreen,
+  type LibraryItem,
+  type ReaderBookmark,
+  type ReaderBookmarkDraft,
+  type ReaderDocument,
+  type ReaderPosition,
+  type ReaderSettings,
+  type ReaderTheme,
+} from "@aiedu/reader-ui";
+import { useReader } from "./app/useReader";
+import { ReaderAssetUrls, type ReaderAsset } from "./lib/assets";
+import { parseImportedLibrary, searchImportedLibrary } from "./lib/data-adapter";
+import type { ReaderBook, ReaderBookmark as StoredBookmark } from "./lib/model";
+import { onSystemBack } from "./lib/platform";
+import type { ReaderPreferences } from "./lib/reader-state";
+
+const dataAdapter = { parse: parseImportedLibrary, search: searchImportedLibrary };
+let mermaidQueue: Promise<typeof import("mermaid")> | null = null;
+
+function themeFor(preferences: ReaderPreferences): ReaderTheme {
+  if (preferences.theme === "ink") return "night";
+  return preferences.theme as ReaderTheme;
+}
+
+function uiSettings(preferences: ReaderPreferences): ReaderSettings {
+  return {
+    fontSize: preferences.fontSize,
+    lineHeight: preferences.lineHeight,
+    paragraphSpacing: preferences.paragraphSpacing,
+    pageMargin: preferences.horizontalMargin,
+    fontFamily: preferences.font,
+    theme: themeFor(preferences),
+  };
+}
+
+async function renderMermaid(source: string, theme: ReaderTheme) {
+  const [{ default: mermaid }, { default: DOMPurify }] = await Promise.all([
+    mermaidQueue ??= import("mermaid"),
+    import("dompurify"),
+  ]);
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    htmlLabels: false,
+    theme: theme === "night" ? "dark" : "neutral",
+    fontFamily: "Noto Serif SC, Source Han Serif SC, serif",
+  });
+  const id = `reader-mermaid-${crypto.randomUUID()}`;
+  const { svg } = await mermaid.render(id, source);
+  const clean = DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ["style"],
+  });
+  return createElement("div", {
+    className: "reader-mermaid-diagram",
+    dangerouslySetInnerHTML: { __html: clean },
+  });
+}
+
+function toReaderDocument(book: ReaderBook, unitId: string | undefined): ReaderDocument {
+  const unit = book.units.find((item) => item.id === unitId) ?? book.units[0];
+  const status = book.version?.deliveryStatus;
+  const version = book.version?.version;
+  return {
+    id: unit?.id ?? book.id,
+    title: unit?.title ?? book.title,
+    subtitle: unit?.title,
+    markdown: unit?.markdown ?? "",
+    collection: book.rootName,
+    versionLabel: version ? `v${version}` : undefined,
+    statusLabel: book.version?.history ? "历史版本" : status === "draft" ? "草稿" : status === "final" ? "当前版本" : undefined,
+    qualityLabel: book.version?.qualityScope === "correctness_only.v1" ? "题答检查 · 未校准" : book.version?.qualityScope ? `质量范围 · ${book.version.qualityScope}` : undefined,
+  };
+}
+
+function unitBookmarkToUi(bookmark: StoredBookmark): ReaderBookmark {
+  return {
+    id: bookmark.id,
+    headingId: bookmark.headingId ?? "",
+    label: bookmark.label,
+    progress: bookmark.scrollRatio,
+    createdAt: bookmark.createdAt,
+  };
+}
+
+function App() {
+  const reader = useReader(dataAdapter);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const assetRegistry = useRef(new ReaderAssetUrls());
+  const activeAssetKey = useRef("");
+  const [readerPosition, setReaderPosition] = useState<ReaderPosition>({ progress: 0, headingId: null, scrollTop: 0 });
+  const [externalLink, setExternalLink] = useState("");
+  const [pendingRemove, setPendingRemove] = useState<LibraryItem | null>(null);
+  const readerBackHandler = useRef<(() => boolean) | null>(null);
+
+  const readerSettings = useMemo(() => uiSettings(reader.preferences), [reader.preferences]);
+  const mermaidRenderer = useMemo(
+    () => (source: string) => renderMermaid(source, readerSettings.theme),
+    [readerSettings.theme],
+  );
+
+  useEffect(() => () => assetRegistry.current.clear(), []);
+
+  useEffect(() => {
+    const assets = reader.activeBook?.assets ?? [];
+    if (!reader.activeBook || !assets.length) {
+      assetRegistry.current.clear();
+      activeAssetKey.current = "";
+      return;
+    }
+    const key = `${reader.activeBook.id}:${reader.activeUnit?.id ?? ""}`;
+    if (key === activeAssetKey.current) return;
+    activeAssetKey.current = key;
+    assetRegistry.current.register(assets as ReaderAsset[]);
+  }, [reader.activeBook, reader.activeUnit?.id]);
+
+  useEffect(() => {
+    if (!reader.activeBook) return;
+    const saved = reader.progress;
+    const savedRatio = saved && saved.unitId === reader.activeUnit?.id ? saved.scrollRatio : 0;
+    setReaderPosition({ progress: savedRatio, headingId: null, scrollTop: savedRatio });
+  }, [reader.activeBook?.id, reader.activeUnit?.id]);
+
+  useEffect(() => {
+    let dispose = () => {};
+    void onSystemBack(() => {
+      if (settingsOpen) { setSettingsOpen(false); return true; }
+      if (diagnosticOpen) { setDiagnosticOpen(false); return true; }
+      if (reader.screen === "reader" && readerBackHandler.current?.()) return true;
+      if (reader.screen === "reader") { reader.closeReader(); return true; }
+      return false;
+    }).then((cleanup) => { dispose = cleanup; });
+    return () => dispose();
+  }, [diagnosticOpen, reader, settingsOpen]);
+
+  useEffect(() => {
+    if (!reader.message) return;
+    const timer = window.setTimeout(reader.clearMessage, 2600);
+    return () => window.clearTimeout(timer);
+  }, [reader.message, reader.clearMessage]);
+
+  const handleReaderBackHandlerReady = useCallback((handler: (() => boolean) | null) => {
+    readerBackHandler.current = handler;
+  }, []);
+
+  const libraryItems = useMemo<LibraryItem[]>(() => reader.books.map((book) => ({
+    id: book.id,
+    title: book.title,
+    subtitle: `${book.units.length} 章`,
+    excerpt: book.units[0]?.title,
+    progress: reader.progressByBook[book.id]?.scrollRatio,
+    lastOpenedAt: reader.progressByBook[book.id]?.updatedAt,
+    updatedAt: book.importedAt,
+    versionLabel: book.version?.version ? `v${book.version.version}` : undefined,
+    status: book.version?.deliveryStatus === "draft" ? "draft" : "ready",
+  })), [reader.books, reader.progressByBook]);
+
+  const handleOpen = useCallback((item: LibraryItem) => {
+    const book = reader.books.find((candidate) => candidate.id === item.id);
+    if (book) setReaderPosition({ progress: 0, headingId: null, scrollTop: 0 });
+    void reader.openBook(item.id);
+  }, [reader]);
+
+  const handleSettingsChange = useCallback((next: ReaderSettings) => {
+    reader.updatePreferences({
+      ...reader.preferences,
+      fontSize: next.fontSize,
+      lineHeight: next.lineHeight,
+      paragraphSpacing: next.paragraphSpacing,
+      horizontalMargin: next.pageMargin,
+      font: next.fontFamily,
+      theme: next.theme === "night" ? "ink" : next.theme,
+    });
+  }, [reader]);
+
+  const handlePositionChange = useCallback((position: ReaderPosition) => {
+    setReaderPosition(position);
+    if (reader.activeUnit) reader.persistProgress(reader.activeUnit.id, position.progress);
+  }, [reader]);
+
+  const handleAddBookmark = useCallback((draft: ReaderBookmarkDraft) => {
+    void reader.addCurrentBookmark(draft.label, draft.progress, draft.headingId || undefined);
+  }, [reader]);
+
+  const handleBookmarkOpen = useCallback((bookmark: ReaderBookmark) => {
+    const stored = reader.bookmarks.find((item) => item.id === bookmark.id);
+    if (stored && stored.unitId !== reader.activeUnit?.id) reader.selectUnit(stored.unitId);
+    setReaderPosition({
+      progress: stored?.scrollRatio ?? bookmark.progress,
+      headingId: stored?.headingId ?? bookmark.headingId ?? null,
+      scrollTop: stored?.scrollRatio ?? bookmark.progress,
+    });
+  }, [reader.activeUnit?.id, reader.bookmarks, reader.selectUnit]);
+
+  const handleBookmarkRemove = useCallback((bookmark: ReaderBookmark) => {
+    void reader.deleteBookmark(bookmark.id);
+  }, [reader]);
+
+  if (reader.fatalError) {
+    return <main className="reader-fatal" role="alert"><h1>Reader</h1><p>{reader.fatalError}</p><button type="button" onClick={() => location.reload()}>重新打开</button></main>;
+  }
+
+  return (
+    <>
+      <SplashScreen enabled={reader.ready} />
+      {!reader.ready ? <div className="reader-boot" /> : reader.screen === "library" ? (
+        <LibraryScreen
+          items={libraryItems}
+          search={searchInput}
+          onSearchChange={setSearchInput}
+          onOpen={handleOpen}
+          onImport={() => void reader.importMarkdown()}
+          onImportFolder={() => void reader.importFolder()}
+          onExport={(item) => void reader.exportBook(item.id)}
+          onRemove={setPendingRemove}
+          onSettings={() => setSettingsOpen(true)}
+          busy={reader.importing}
+          message={reader.message}
+          theme={themeFor(reader.preferences)}
+        />
+      ) : reader.activeBook ? (
+        <ReaderScreen
+          document={toReaderDocument(reader.activeBook, reader.activeUnit?.id)}
+          settings={readerSettings}
+          onSettingsChange={handleSettingsChange}
+          keepAwake={reader.preferences.keepAwake}
+          onKeepAwakeChange={(keepAwake) => reader.updatePreferences({ ...reader.preferences, keepAwake })}
+          initialPosition={readerPosition}
+          onPositionChange={handlePositionChange}
+          onBack={reader.closeReader}
+          bookmarks={reader.bookmarks.map(unitBookmarkToUi)}
+          onAddBookmark={handleAddBookmark}
+          onRemoveBookmark={handleBookmarkRemove}
+          onBookmarkOpen={handleBookmarkOpen}
+          onPreviousChapter={reader.previousUnit}
+          onNextChapter={reader.nextUnit}
+          previousChapterLabel={reader.activeUnitIndex > 0 ? reader.activeBook.units[reader.activeUnitIndex - 1]?.title : undefined}
+          nextChapterLabel={reader.activeUnitIndex >= 0 && reader.activeUnitIndex < reader.activeBook.units.length - 1 ? reader.activeBook.units[reader.activeUnitIndex + 1]?.title : undefined}
+          resolveAssetUrl={(source) => assetRegistry.current.resolve(source)}
+          onExternalLink={setExternalLink}
+          onBackHandlerReady={handleReaderBackHandlerReady}
+          mermaidRenderer={mermaidRenderer}
+        />
+      ) : null}
+      <SettingsSheet
+        open={settingsOpen}
+        settings={readerSettings}
+        onChange={handleSettingsChange}
+        onClose={() => setSettingsOpen(false)}
+        onOpenDiagnostics={() => { setSettingsOpen(false); setDiagnosticOpen(true); }}
+        keepAwake={reader.preferences.keepAwake}
+        onKeepAwakeChange={(keepAwake) => reader.updatePreferences({ ...reader.preferences, keepAwake })}
+      />
+      <DiagnosticPanel open={diagnosticOpen} onClose={() => setDiagnosticOpen(false)} theme={themeFor(reader.preferences)} />
+      {pendingRemove ? (
+        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setPendingRemove(null)}>
+          <div className="reader-link-dialog" role="alertdialog" aria-modal="true" aria-labelledby="reader-remove-title" onMouseDown={(event) => event.stopPropagation()}>
+            <p id="reader-remove-title">删除《{pendingRemove.title}》？</p>
+            <p>书签和阅读进度也会删除。</p>
+            <div>
+              <button type="button" onClick={() => setPendingRemove(null)}>取消</button>
+              <button type="button" onClick={() => { const id = pendingRemove.id; setPendingRemove(null); void reader.removeBook(id); }}>删除</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {externalLink ? (
+        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setExternalLink("")}>
+          <div className="reader-link-dialog" role="dialog" aria-modal="true" aria-label="打开外部链接" onMouseDown={(event) => event.stopPropagation()}>
+            <p>是否打开此链接？</p>
+            <code>{externalLink}</code>
+            <div><button type="button" onClick={() => setExternalLink("")}>取消</button><a href={externalLink} target="_blank" rel="noreferrer" onClick={() => setExternalLink("")}>打开</a></div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export default App;
