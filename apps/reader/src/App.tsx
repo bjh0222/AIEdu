@@ -16,9 +16,11 @@ import {
 import { useReader } from "./app/useReader";
 import { ReaderAssetUrls, type ReaderAsset } from "./lib/assets";
 import { parseImportedLibrary, searchImportedLibrary } from "./lib/data-adapter";
-import type { ReaderBook, ReaderBookmark as StoredBookmark } from "./lib/model";
+import type { ReaderBook, ReaderBookmark as StoredBookmark, ReaderMaterial } from "./lib/model";
 import { onSystemBack } from "./lib/platform";
 import type { ReaderPreferences } from "./lib/reader-state";
+import { qualityLabel } from "./lib/sync";
+import { ReaderSyncSheet } from "./ReaderSyncSheet";
 
 const dataAdapter = { parse: parseImportedLibrary, search: searchImportedLibrary };
 let mermaidQueue: Promise<typeof import("mermaid")> | null = null;
@@ -75,7 +77,7 @@ function toReaderDocument(book: ReaderBook, unitId: string | undefined): ReaderD
     collection: book.rootName,
     versionLabel: version ? `v${version}` : undefined,
     statusLabel: book.version?.history ? "历史版本" : status === "draft" ? "草稿" : status === "final" ? "当前版本" : undefined,
-    qualityLabel: book.version?.qualityScope === "correctness_only.v1" ? "题答检查 · 未校准" : book.version?.qualityScope ? `质量范围 · ${book.version.qualityScope}` : undefined,
+    qualityLabel: qualityLabel(book.version?.qualityScope, book.version?.calibrationStatus, book.version?.professionalCertification),
   };
 }
 
@@ -99,6 +101,8 @@ function App() {
   const [readerPosition, setReaderPosition] = useState<ReaderPosition>({ progress: 0, headingId: null, scrollTop: 0 });
   const [externalLink, setExternalLink] = useState("");
   const [pendingRemove, setPendingRemove] = useState<LibraryItem | null>(null);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [activeMaterial, setActiveMaterial] = useState<ReaderMaterial | null>(null);
   const readerBackHandler = useRef<(() => boolean) | null>(null);
 
   const readerSettings = useMemo(() => uiSettings(reader.preferences), [reader.preferences]);
@@ -132,6 +136,8 @@ function App() {
   useEffect(() => {
     let dispose = () => {};
     void onSystemBack(() => {
+      if (activeMaterial) { setActiveMaterial(null); return true; }
+      if (syncOpen) { setSyncOpen(false); return true; }
       if (settingsOpen) { setSettingsOpen(false); return true; }
       if (diagnosticOpen) { setDiagnosticOpen(false); return true; }
       if (reader.screen === "reader" && readerBackHandler.current?.()) return true;
@@ -139,7 +145,7 @@ function App() {
       return false;
     }).then((cleanup) => { dispose = cleanup; });
     return () => dispose();
-  }, [diagnosticOpen, reader, settingsOpen]);
+  }, [activeMaterial, diagnosticOpen, reader, settingsOpen, syncOpen]);
 
   useEffect(() => {
     if (!reader.message) return;
@@ -260,6 +266,26 @@ function App() {
         onKeepAwakeChange={(keepAwake) => reader.updatePreferences({ ...reader.preferences, keepAwake })}
       />
       <DiagnosticPanel open={diagnosticOpen} onClose={() => setDiagnosticOpen(false)} theme={themeFor(reader.preferences)} />
+      <ReaderSyncSheet
+        open={syncOpen}
+        state={reader.syncState}
+        materials={reader.materials}
+        syncing={reader.syncing}
+        onClose={() => setSyncOpen(false)}
+        onPair={reader.pairDevice}
+        onSync={reader.syncNow}
+        onLogout={reader.logoutDevice}
+        onMaterialOpen={(material) => { setSyncOpen(false); setActiveMaterial(material); }}
+      />
+      {activeMaterial ? (
+        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setActiveMaterial(null)}>
+          <section className="reader-material-view" role="dialog" aria-modal="true" aria-labelledby="reader-material-title" onMouseDown={(event) => event.stopPropagation()}>
+            <header><div><small>{activeMaterial.taskTitle}</small><h2 id="reader-material-title">{activeMaterial.filename}</h2></div><button type="button" className="reader-icon-button" onClick={() => setActiveMaterial(null)} aria-label="关闭资料">×</button></header>
+            <p>{activeMaterial.integrity === "verified" ? "内容已校验" : activeMaterial.integrity === "unverified" ? "内容未验证" : "当前显示本地缓存"}</p>
+            <pre>{activeMaterial.text || "暂无可离线读取的文本"}</pre>
+          </section>
+        </div>
+      ) : null}
       {pendingRemove ? (
         <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setPendingRemove(null)}>
           <div className="reader-link-dialog" role="alertdialog" aria-modal="true" aria-labelledby="reader-remove-title" onMouseDown={(event) => event.stopPropagation()}>

@@ -22,7 +22,12 @@ export type ReaderVersionMeta = {
   versionId?: string;
   version?: number;
   contentHash?: string;
+  sourceContentHash?: string;
+  qualityHash?: string;
   qualityScope?: string;
+  qualityStatus?: string;
+  calibrationStatus?: string;
+  professionalCertification?: boolean;
   deliveryStatus?: string;
   history?: boolean;
 };
@@ -43,6 +48,9 @@ export type ReaderBook = {
   units: ReaderUnit[];
   assets: Array<{ path: string; mime: string; bytes: Uint8Array; hash?: string }>;
   version?: ReaderVersionMeta;
+  source?: "local" | "sync";
+  remoteArtifactId?: string;
+  remoteUpdatedAt?: string;
   warnings: ReaderWarning[];
   sourceFiles: string[];
 };
@@ -63,4 +71,30 @@ export type ReaderBookmark = {
   label: string;
   scrollRatio: number;
   createdAt: string;
+};
+
+export type ReaderMaterial = {
+  id: string;
+  goalId: string;
+  taskTitle: string;
+  kind: string;
+  filename: string;
+  ext: string;
+  contentType: string;
+  size: number;
+  status: string;
+  extractStatus: string;
+  errorMessage: string;
+  charCount: number;
+  sourceCharCount: number;
+  sha256: string;
+  extractedSha256: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+  text?: string;
+  integrity?: string;
+  rawBytes?: Uint8Array;
+  rawMime?: string;
+  contentIntegrity?: string;
 };

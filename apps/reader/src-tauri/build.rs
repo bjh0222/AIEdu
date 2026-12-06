@@ -11,6 +11,14 @@ const COMMANDS: &[&str] = &[
     "set_screen_awake",
     "reset_screen_awake",
     "system_back_contract",
+    "reader_sync_logout",
+    "reader_sync_asset",
+    "reader_sync_material_text",
+    "reader_sync_material_content",
+    "reader_sync_snapshot",
+    "reader_sync_login",
+    "reader_sync_status",
+    "reader_sync_forget",
 ];
 
 fn main() {

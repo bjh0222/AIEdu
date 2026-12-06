@@ -244,3 +244,94 @@ export async function onSystemBack(handler: () => boolean): Promise<() => void> 
   }
   return historyBackFallback(handler);
 }
+
+export type NativeSyncStatus = {
+  configured: boolean;
+  serverUrl: string;
+  deviceId: string;
+  deviceName: string;
+  ownerId: string;
+  ownerDisplayName: string;
+  lastSyncAt: string;
+};
+
+export type NativeSyncAsset = {
+  blobHash: string;
+  mime: string;
+  sha256: string;
+  encoding: "base64";
+  content: string;
+};
+
+export type NativeSyncSnapshot = {
+  notModified: boolean;
+  etag: string;
+  snapshot: Record<string, unknown> | null;
+};
+
+export async function readerSyncStatus(): Promise<NativeSyncStatus> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncStatus>("reader_sync_status");
+}
+
+export async function readerSyncLogin(serverUrl: string, code: string, deviceName: string): Promise<NativeSyncStatus> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncStatus>("reader_sync_login", { serverUrl, code, deviceName });
+}
+
+export async function readerSyncSnapshot(etag: string): Promise<NativeSyncSnapshot> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncSnapshot>("reader_sync_snapshot", { etag: etag || null });
+}
+
+export async function readerSyncAsset(blobHash: string): Promise<NativeSyncAsset> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncAsset>("reader_sync_asset", { blobHash });
+}
+
+export type NativeSyncMaterialText = {
+  material_id: string;
+  text: string;
+  integrity: string;
+  extract_status: string;
+  sha256?: string | null;
+  computed_sha256?: string;
+  truncated?: boolean;
+};
+
+export type NativeSyncMaterialContent = {
+  material_id: string;
+  mime: string;
+  sha256: string;
+  integrity: string;
+  encoding: "base64";
+  content: string;
+};
+
+export async function readerSyncMaterialText(materialId: string): Promise<NativeSyncMaterialText> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncMaterialText>("reader_sync_material_text", { materialId });
+}
+
+export async function readerSyncMaterialContent(materialId: string): Promise<NativeSyncMaterialContent> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncMaterialContent>("reader_sync_material_content", { materialId });
+}
+
+export async function readerSyncLogout(): Promise<NativeSyncStatus> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncStatus>("reader_sync_logout");
+}
+
+export async function readerSyncForget(): Promise<NativeSyncStatus> {
+  const invoke = tauriInvoke();
+  if (!invoke) throw new Error("同步仅在 Reader App 内可用");
+  return invoke<NativeSyncStatus>("reader_sync_forget");
+}

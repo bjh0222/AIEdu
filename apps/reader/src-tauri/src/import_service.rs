@@ -423,6 +423,42 @@ pub fn prepare_desktop_folder(app: &AppHandle, folder: PathBuf) -> ReaderResult<
     }
 }
 
+fn make_import_tree(
+    entries: Vec<TreeEntry>,
+    selection_kind: SelectionKind,
+    display_name: String,
+    file_count: u64,
+    markdown_count: u64,
+    image_count: u64,
+    total_bytes: u64,
+) -> ImportTree {
+    let limits = ImportLimits::default();
+    let manifest = serde_json::json!({
+        "schema": IMPORT_SCHEMA,
+        "selection_kind": selection_kind,
+        "display_name": display_name.clone(),
+        "entries": entries.clone(),
+        "file_count": file_count,
+        "markdown_count": markdown_count,
+        "image_count": image_count,
+        "total_bytes": total_bytes,
+        "limits": limits.clone(),
+    });
+    let manifest_sha256 = hex::encode(Sha256::digest(serde_json::to_vec(&manifest).unwrap_or_default()));
+    ImportTree {
+        schema: IMPORT_SCHEMA.to_string(),
+        selection_kind,
+        display_name,
+        entries,
+        file_count,
+        markdown_count,
+        image_count,
+        total_bytes,
+        manifest_sha256,
+        limits,
+    }
+}
+
 struct ScanState {
     entries: Vec<TreeEntry>,
     seen: HashMap<String, SeenPath>,

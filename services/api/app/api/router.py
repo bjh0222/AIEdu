@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 from . import v2,v2_assets,v2_insights,v2_management,v2_storage,v2_import_profiles,v2_optimization,v2_research,v2_synthesis
+from ..v2 import reader_sync
 
 from . import chat, format_specs, goals, health, io, knowledge, materials, practice, proposition, proposition_knowledge, training, tutorials, model_settings
 
@@ -16,6 +17,7 @@ api_router.include_router(v2_import_profiles.router)
 api_router.include_router(v2_optimization.router)
 api_router.include_router(v2_research.router)
 api_router.include_router(v2_synthesis.router)
+api_router.include_router(reader_sync.router)
 
 api_router.include_router(health.router)
 api_router.include_router(format_specs.router)

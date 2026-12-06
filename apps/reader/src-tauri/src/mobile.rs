@@ -7,7 +7,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::marker::PhantomData;
 use tauri::{
     plugin::{Builder, PluginHandle, TauriPlugin},
-    Runtime,
+    Manager, Runtime,
 };
 
 #[cfg(target_os = "ios")]

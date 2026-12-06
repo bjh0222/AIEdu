@@ -89,6 +89,15 @@ export interface LibraryItem {
   versionLabel?: string;
 }
 
+export interface ReaderMaterialItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  status?: string;
+  integrity?: string;
+  updatedAt?: string;
+}
+
 export interface ReaderMermaidRenderer {
   (source: string): ReactNode | Promise<ReactNode>;
 }

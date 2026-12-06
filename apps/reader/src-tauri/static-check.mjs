@@ -33,7 +33,7 @@ async function main() {
   must(config.build?.devUrl === "http://127.0.0.1:1420", "devUrl must use port 1420");
   must(config.build?.frontendDist === "../dist", "frontendDist must be ../dist");
   must(config.app?.withGlobalTauri === false, "withGlobalTauri must be disabled");
-  must(Array.isArray(config.app?.security?.capabilities) && config.app.security.capabilities.length === 5, "five split capabilities must be explicitly enabled");
+  must(Array.isArray(config.app?.security?.capabilities) && config.app.security.capabilities.length === 6, "six split capabilities must be explicitly enabled");
   must(config.bundle?.android?.minSdkVersion === 26, "Android minSdkVersion must be 26");
   must(config.bundle?.iOS?.minimumSystemVersion === "15.0", "iOS minimumSystemVersion must be 15.0");
 
@@ -48,13 +48,14 @@ async function main() {
     must(!/(^|[;\s])(?:https?|wss?):/.test(csp), "CSP must not contain remote schemes");
   }
 
-  const capabilityNames = ["reader-core", "reader-import", "reader-library", "reader-export", "reader-runtime"];
+  const capabilityNames = ["reader-core", "reader-import", "reader-library", "reader-export", "reader-runtime", "reader-sync"];
   const expectedByCapability = {
     "reader-core": ["core:app:default", "core:app:allow-exit"],
     "reader-import": ["allow-pick-markdown-files", "allow-pick-library-folder", "allow-read-import-file-tree", "allow-read-import-file", "allow-commit-import"],
     "reader-library": ["allow-storage-root", "allow-library-tree", "allow-read-library-file"],
     "reader-export": ["allow-write-markdown-export"],
     "reader-runtime": ["allow-set-screen-awake", "allow-reset-screen-awake", "allow-system-back-contract"],
+    "reader-sync": ["allow-reader-sync-status", "allow-reader-sync-login", "allow-reader-sync-snapshot", "allow-reader-sync-material-text", "allow-reader-sync-material-content", "allow-reader-sync-asset", "allow-reader-sync-logout", "allow-reader-sync-forget"],
   };
   const permissions = [];
   for (const name of capabilityNames) {
@@ -72,7 +73,9 @@ async function main() {
     "allow-pick-markdown-files", "allow-pick-library-folder", "allow-read-import-file-tree",
     "allow-read-import-file", "allow-commit-import", "allow-storage-root", "allow-library-tree",
     "allow-read-library-file", "allow-write-markdown-export", "allow-set-screen-awake",
-    "allow-reset-screen-awake", "allow-system-back-contract",
+    "allow-reset-screen-awake", "allow-system-back-contract", "allow-reader-sync-status",
+    "allow-reader-sync-login", "allow-reader-sync-snapshot", "allow-reader-sync-material-text",
+    "allow-reader-sync-material-content", "allow-reader-sync-asset", "allow-reader-sync-logout", "allow-reader-sync-forget",
   ];
   for (const permission of ["shell", "process", "http", "websocket"]) {
     must(!permissions.some((value) => value.startsWith(`${permission}:`)), `capabilities must not grant ${permission}`);
@@ -88,6 +91,8 @@ async function main() {
     "pick_markdown_files", "pick_library_folder", "read_import_file_tree", "read_import_file",
     "commit_import", "storage_root", "library_tree", "read_library_file", "write_markdown_export",
     "set_screen_awake", "reset_screen_awake", "system_back_contract",
+    "reader_sync_status", "reader_sync_login", "reader_sync_snapshot", "reader_sync_material_text",
+    "reader_sync_material_content", "reader_sync_asset", "reader_sync_logout", "reader_sync_forget",
   ];
   for (const command of commandNames) {
     must(buildRs.includes(`\"${command}\"`), `build.rs missing command ${command}`);
@@ -95,29 +100,72 @@ async function main() {
   }
 
   const cargo = await read("Cargo.toml");
-  for (const forbidden of ["tauri-plugin-shell", "tauri-plugin-process", "tauri-plugin-http", "reqwest"]) {
+  for (const forbidden of ["tauri-plugin-shell", "tauri-plugin-process", "tauri-plugin-http", "tauri-plugin-websocket"]) {
     must(!cargo.includes(forbidden), `Cargo.toml must not contain ${forbidden}`);
   }
+  const reqwestLine = cargo.split(/\r?\n/).find((line) => /^\s*reqwest\s*=/.test(line));
+  must(Boolean(reqwestLine), "Cargo.toml must declare reqwest for native HTTPS synchronization");
+  if (reqwestLine) {
+    must(/default-features\s*=\s*false/.test(reqwestLine), "reqwest must disable default features");
+    must(/features\s*=\s*\[[^\]]*"blocking"/.test(reqwestLine), "reqwest must enable blocking");
+    must(/features\s*=\s*\[[^\]]*"json"/.test(reqwestLine), "reqwest must enable json");
+    must(/features\s*=\s*\[[^\]]*"rustls"/.test(reqwestLine), "reqwest must use rustls; reqwest 0.13 does not provide rustls-tls");
+    for (const feature of ["native-tls", "default-tls", "rustls-tls"]) {
+      must(!reqwestLine.includes(`"${feature}"`), `reqwest must not enable ${feature}`);
+    }
+  }
+  const lock = await read("Cargo.lock");
+  const lockPackages = lock.split("[[package]]");
+  const readerPackage = lockPackages.find((block) => /^\s*name = "reader"\s*$/m.test(block));
+  const reqwestPackage = lockPackages.find((block) => /^\s*name = "reqwest"\s*$/m.test(block));
+  must(Boolean(readerPackage) && readerPackage.includes('"reqwest"'), "Cargo.lock reader package must include reqwest");
+  must(Boolean(reqwestPackage) && /^\s*version = "0\.13\./m.test(reqwestPackage), "Cargo.lock must pin reqwest 0.13.x");
   const rustSources = await Promise.all((await readdir(path.join(root, "src")))
     .filter((file) => file.endsWith(".rs"))
     .map((file) => read(`src/${file}`)));
-  must(!rustSources.some((source) => source.includes("std::process") || source.includes("Command::new")), "Rust must not launch shell/process");
+  const rustText = rustSources.join("\n");
+  must(!rustText.includes("std::process") && !rustText.includes("Command::new"), "Rust must not launch shell/process");
+  for (const marker of [
+    "danger_accept_invalid_certs", "danger_accept_invalid_hostnames",
+    "tls_built_in_root_certs(false)", "accept_invalid_certs", "NoVerifier",
+  ]) {
+    must(!rustText.includes(marker), `Rust must not bypass TLS certificate verification: ${marker}`);
+  }
+  const syncSource = await read("src/sync_service.rs");
+  must(syncSource.includes("validate_server_url"), "Native sync URL validation missing");
+  must(syncSource.includes("is_debug_http_host") && syncSource.includes("debug_assertions"), "Native sync must constrain HTTP to debug private networks");
+  must(syncSource.includes("Policy::none()"), "Native sync redirects must be disabled");
+  must(syncSource.includes("bearer_auth"), "Native sync bearer authentication missing");
 
   const manifest = await read("gen/android-overlay/app/src/main/AndroidManifest.xml");
-  must(!manifest.includes("android.permission.INTERNET"), "Android manifest must not mention or request INTERNET");
+  must(manifest.includes("android.permission.INTERNET"), "Android manifest must request INTERNET for owner-scoped synchronization");
   must(!manifest.includes("READ_EXTERNAL_STORAGE") && !manifest.includes("WRITE_EXTERNAL_STORAGE"), "Android manifest must not request external storage");
-  must(!/<uses-permission\b/.test(manifest), "Android manifest must contain no uses-permission declarations");
+  must((manifest.match(/<uses-permission\b/g) ?? []).length === 1, "Android manifest must request only INTERNET");
   must(manifest.includes('android:allowBackup="false"'), "Android backup must be disabled");
-  must(manifest.includes('android:usesCleartextTraffic="false"'), "Android cleartext traffic must be disabled");
-  must(manifest.includes('android:networkSecurityConfig="@xml/network_security_config"'), "Android network security config missing");
+  must(manifest.includes('android:usesCleartextTraffic="false"'), "Release cleartext traffic must be disabled");
+  must(manifest.includes('android:networkSecurityConfig="@xml/network_security_config"'), "Release network security config missing");
   must(manifest.includes('android:enableOnBackInvokedCallback="true"'), "Android back callback must be enabled");
   must(!/android\.intent\.action\.(VIEW|SEND)/.test(manifest), "Android must not declare file associations");
   must(!manifest.includes('<provider'), "Android manifest must not add a file provider");
+
+  const debugManifest = await read("gen/android-overlay/app/src/debug/AndroidManifest.xml");
+  const debugNetwork = await read("gen/android-overlay/app/src/debug/res/xml/network_security_config_debug.xml");
+  must(debugManifest.includes("android.permission.INTERNET"), "Debug manifest must retain INTERNET");
+  must(debugManifest.includes('android:networkSecurityConfig="@xml/network_security_config_debug"'), "Debug network security config missing");
+  must(debugManifest.includes('android:usesCleartextTraffic="true"'), "Debug cleartext fallback missing");
+  must(debugManifest.includes('tools:replace="android:networkSecurityConfig,android:usesCleartextTraffic"'), "Debug network overrides must be explicit");
+  must(!debugManifest.includes("READ_EXTERNAL_STORAGE") && !debugManifest.includes("WRITE_EXTERNAL_STORAGE"), "Debug manifest must not request external storage");
+  must(debugNetwork.includes('<base-config cleartextTrafficPermitted="true">'), "Debug network base must allow private-network HTTP");
+  must(debugNetwork.includes('<certificates src="system" />'), "Debug network must use system trust anchors");
 
   const androidScript = await read("tools/apply-android-overlay.ps1");
   must(androidScript.includes("minSdk = 26"), "Android overlay must enforce minSdk 26");
   must(androidScript.includes("targetSdk = 36"), "Android overlay must enforce targetSdk 36");
   must(androidScript.includes("compileSdk = 36"), "Android overlay must enforce compileSdk 36");
+  must(androidScript.includes("network_security_config_debug.xml"), "Android overlay must install debug network config");
+  must(androidScript.includes("were not normalized to compileSdk=36"), "Android overlay must verify normalized SDK declarations");
+  must(!androidScript.includes("manifest has no INTERNET"), "Android overlay must not claim the manifest lacks INTERNET");
+  must(androidScript.includes("release requests INTERNET only"), "Android overlay output must describe release networking accurately");
   must(androidScript.includes("documentfile"), "Android overlay must add DocumentFile dependency");
   const androidMain = await read("gen/android-overlay/app/src/main/java/ai/edu/reader/MainActivity.kt");
   must(androidMain.includes("WindowCompat.setDecorFitsSystemWindows"), "Android edge-to-edge inset handling missing");
@@ -146,7 +194,9 @@ async function main() {
   must(importSource.includes("InvalidUtf8") || importSource.includes("std::str::from_utf8"), "UTF-8 validation marker missing");
   must(importSource.includes("Symlink"), "symlink rejection marker missing");
   const pathSource = await read("src/path_guard.rs");
-  must((await read("README.md")).includes("未验证编译"), "README must explicitly mark compilation as unverified");
+  const readme = await read("README.md");
+  must(readme.includes("Android arm64 Debug APK 已由 Gradle 组装"), "README must record the assembled Android arm64 Debug APK");
+  must(readme.includes("未安装到真机"), "README must retain the real-device verification gap");
   const icons = await readdir(path.join(root, "icons"));
   for (const icon of ["32x32.png", "128x128.png", "128x128@2x.png", "icon.png", "icon.ico"]) {
     must(icons.includes(icon), `configured icon missing: ${icon}`);

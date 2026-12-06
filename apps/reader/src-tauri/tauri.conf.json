@@ -29,7 +29,8 @@
         "reader-import",
         "reader-library",
         "reader-export",
-        "reader-runtime"
+        "reader-runtime",
+        "reader-sync"
       ]
     }
   },

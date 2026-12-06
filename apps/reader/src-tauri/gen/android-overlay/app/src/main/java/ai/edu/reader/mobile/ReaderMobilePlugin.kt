@@ -173,7 +173,7 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
         val limits = ImportLimits(pendingImportMaxFiles, pendingImportMaxFileBytes, pendingImportMaxTotalBytes)
         io.execute {
             try {
-                val copied = copyDocumentTree(tree, root, limits)
+                val copied = copyDocumentTree(activity, tree, root, limits)
                 val response = JSObject().apply {
                     put("cancelled", false)
                     put("ticketId", root.name.removePrefix("import-"))

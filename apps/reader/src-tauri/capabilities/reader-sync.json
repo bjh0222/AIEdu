@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "reader-sync",
+  "description": "Owner-scoped native HTTPS synchronization for tutorials and materials.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-reader-sync-status",
+    "allow-reader-sync-login",
+    "allow-reader-sync-snapshot",
+    "allow-reader-sync-material-text",
+    "allow-reader-sync-material-content",
+    "allow-reader-sync-asset",
+    "allow-reader-sync-logout",
+    "allow-reader-sync-forget"
+  ]
+}

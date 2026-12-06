@@ -25,6 +25,7 @@ export interface ReaderFrontMatterMetadata {
   readonly versionId: string | null;
   readonly version: number | null;
   readonly contentHash: string | null;
+  readonly sourceContentHash: string | null;
   readonly qualityScope: string | null;
   readonly deliveryStatus: string | null;
 }

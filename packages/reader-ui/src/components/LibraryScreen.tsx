@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { progressPercent, relativeDateLabel } from "../core";
-import type { LibraryItem, ReaderTheme } from "../types";
+import type { LibraryItem, ReaderMaterialItem, ReaderTheme } from "../types";
 import { READER_BRAND_ICON_URL, READER_BRAND_NAME } from "../brand";
 import { ReaderIcon } from "./icons";
 
@@ -16,6 +16,10 @@ export interface LibraryScreenProps {
   onExport?: (item: LibraryItem) => void;
   onRemove?: (item: LibraryItem) => void;
   onSettings?: () => void;
+  onSync?: () => void;
+  syncLabel?: string;
+  materials?: ReaderMaterialItem[];
+  onMaterialOpen?: (item: ReaderMaterialItem) => void;
   busy?: boolean;
   message?: string;
   theme?: ReaderTheme;
@@ -96,6 +100,10 @@ export function LibraryScreen({
   onExport,
   onRemove,
   onSettings,
+  onSync,
+  syncLabel,
+  materials = [],
+  onMaterialOpen,
   busy = false,
   message,
   theme = "paper",
@@ -149,6 +157,11 @@ export function LibraryScreen({
                 </button>
               ) : null}
             </label>
+            {onSync ? (
+              <button type="button" className="reader-icon-button reader-sync-button" onClick={onSync} aria-label={syncLabel ?? "同步"} title={syncLabel ?? "同步"}>
+                <ReaderIcon name="sync" />
+              </button>
+            ) : null}
             {onImport ? (
               <button type="button" className="reader-primary-button reader-import-button" onClick={onImport} disabled={busy}>
                 <ReaderIcon name="upload" size={18} />
@@ -175,6 +188,11 @@ export function LibraryScreen({
           <section className="reader-library-empty">
             <ReaderIcon name="book" size={34} />
             <h2>书架为空</h2>
+            {onSync ? (
+              <button type="button" className="reader-icon-button reader-sync-button" onClick={onSync} aria-label={syncLabel ?? "同步"} title={syncLabel ?? "同步"}>
+                <ReaderIcon name="sync" />
+              </button>
+            ) : null}
             {onImport ? (
               <button type="button" className="reader-primary-button" onClick={onImport} disabled={busy}>
                 <ReaderIcon name="upload" size={18} />
@@ -207,6 +225,20 @@ export function LibraryScreen({
               </section>
             ) : null}
 
+            {!searching && materials.length > 0 ? (
+              <section className="reader-materials-section" aria-labelledby="reader-materials-title">
+                <div className="reader-section-heading"><h2 id="reader-materials-title">资料</h2><span>{materials.length}</span></div>
+                <div className="reader-material-list">
+                  {materials.map((material) => (
+                    <button key={material.id} type="button" className="reader-material-row" onClick={() => onMaterialOpen?.(material)}>
+                      <ReaderIcon name="folder" size={20} />
+                      <span><strong>{material.title}</strong><small>{material.subtitle}</small></span>
+                      {material.integrity ? <span className="reader-material-integrity" data-integrity={material.integrity}>{material.integrity === "verified" ? "已校验" : material.integrity === "unavailable" ? "离线缓存" : "未验证"}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
             {!searching && recentItems.length > 1 ? (
               <section className="reader-recent-section" aria-labelledby="reader-recent-title">
                 <div className="reader-section-heading"><h2 id="reader-recent-title">最近阅读</h2></div>

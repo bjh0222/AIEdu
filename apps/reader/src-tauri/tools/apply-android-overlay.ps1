@@ -46,6 +46,14 @@ if (Test-Path -LiteralPath $proguardPath -PathType Leaf) {
     }
 }
 Set-Content -LiteralPath $gradlePath -Value $gradle -Encoding utf8NoBOM
+if ($gradle -notmatch 'compileSdk\s*=\s*36' -or $gradle -notmatch 'targetSdk\s*=\s*36' -or $gradle -notmatch 'minSdk\s*=\s*26') {
+    throw "Generated Gradle SDK declarations were not normalized to compileSdk=36, targetSdk=36, minSdk=26"
+}
 
-Write-Output "Android overlay applied. minSdk=26 targetSdk=36 compileSdk=36; manifest has no INTERNET or storage permission."
+$debugNetworkConfig = Join-Path $generatedRoot "app/src/debug/res/xml/network_security_config_debug.xml"
+if (-not (Test-Path -LiteralPath $debugNetworkConfig -PathType Leaf)) {
+    throw "Debug network security config was not installed: $debugNetworkConfig"
+}
+
+Write-Output "Android overlay applied. minSdk=26 targetSdk=36 compileSdk=36; release requests INTERNET only; debug cleartext is limited to localhost/127.0.0.1."
 Write-Output "Next: pnpm --filter @aiedu/reader tauri android build --debug"

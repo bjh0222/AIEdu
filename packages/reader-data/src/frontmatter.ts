@@ -428,6 +428,7 @@ function validateReaderMetadata(
   const taskId = stringField("task_id");
   const artifactId = stringField("artifact_id");
   const versionId = stringField("version_id");
+  const sourceContentHashRaw = stringField("source_content_hash");
   const qualityScope = stringField("quality_scope");
   const deliveryStatus = stringField("delivery_status");
 
@@ -473,6 +474,15 @@ function validateReaderMetadata(
     }
   }
 
+  let sourceContentHash: string | null = null;
+  if (sourceContentHashRaw !== null) {
+    try {
+      sourceContentHash = normalizeDeclaredHash(sourceContentHashRaw, diagnostics, limits);
+    } catch {
+      invalid = true;
+    }
+  }
+
   if (invalid) {
     return { metadata: null, status: "invalid" };
   }
@@ -485,6 +495,7 @@ function validateReaderMetadata(
       versionId,
       version,
       contentHash,
+      sourceContentHash,
       qualityScope,
       deliveryStatus,
     }),

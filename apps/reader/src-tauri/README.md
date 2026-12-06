@@ -1,6 +1,6 @@
 # Reader Tauri 2 移动原生壳
 
-状态：**code_ready / 未验证编译**。本目录只包含 Reader 的原生壳、导入导出桥、权限配置和移动工程覆盖模板；没有 APK、iOS 安装包或签名产物。Windows 上的模板修改不能替代 Android/iOS 真机构建。
+状态：**code_ready / Rust host cargo check 通过 / Android arm64 Debug APK 已生成（仓库不托管二进制）**。Reader 支持本地离线阅读，并允许用户显式同步当前用户的教程与资料；同步失败不影响本地阅读。本目录只包含 Reader 的原生壳、导入导出桥、同步命令、权限配置和移动工程覆盖模板；Debug APK 证据见[运行记录](../../../../评测/运行记录/2026-12-06-reader-android/README.md)，其中留有 SHA-256、签名、zipalign 与 manifest 核验输出。Windows 上的模板修改不能替代 Android/iOS 真机构建。
 
 ## 产品标识
 
@@ -34,7 +34,7 @@ src-tauri/
 
 ## 命令接口
 
-所有命令都必须从 Reader 自己的前端入口调用；不提供任意路径写入、shell、process、HTTP 或远程 URL 命令。前端调用使用 `@tauri-apps/api/core` 的 `invoke`。
+所有命令都必须从 Reader 自己的前端入口调用；不提供任意路径写入、shell、process、通用 HTTP/WebSocket 或任意远程 URL 命令。同步只通过下列受控原生命令访问已保存的 HTTPS 服务。前端调用使用 `@tauri-apps/api/core` 的 `invoke`。
 
 | 命令 | 输入 | 输出/用途 |
 |---|---|---|
@@ -50,18 +50,26 @@ src-tauri/
 | `set_screen_awake` | `enabled: boolean` | 设置/清除屏幕常亮；桌面开发返回 unsupported |
 | `reset_screen_awake` | 无 | 恢复屏幕常亮默认关闭 |
 | `system_back_contract` | 无 | 返回 Android 系统返回契约，前端应使用 `onBackButtonPress` |
+| `reader_sync_status` | 无 | 返回当前设备的配对/同步状态；不发起网络请求 |
+| `reader_sync_login` | `serverUrl`, `code`, `deviceName` | 使用后端配对码换取设备令牌；release 只接受 HTTPS，debug 额外接受 loopback、私有局域网地址和 `.local` 的 HTTP |
+| `reader_sync_snapshot` | `etag?` | 获取当前用户的教程/资料快照，支持 ETag；不写入本地资料库 |
+| `reader_sync_material_text` | `materialId` | 获取当前用户资料的文字内容 |
+| `reader_sync_material_content` | `materialId` | 获取当前用户资料内容并校验响应 hash |
+| `reader_sync_asset` | `blobHash` | 获取教程/资料引用的资源并校验响应 hash |
+| `reader_sync_logout` | 无 | 在线撤销当前设备并清理本机配对 |
+| `reader_sync_forget` | 无 | 仅清理本机配对；不声称服务端已撤销 |
 
 `ExportBundle` 的 schema 为 `aiedu.reader.markdown.export.v1`；Markdown entry 使用 `utf8`，图片 entry 使用 `base64`。路径必须是以 `/` 分隔的相对路径。
 
 ## 安全边界
 
-- 不使用 `tauri-plugin-shell`、`tauri-plugin-process`、HTTP/WebSocket 插件或任意命令执行。
-- Tauri CSP：`default-src 'self'`、`connect-src 'none'`；禁止远程脚本、字体、图片、iframe 和表单。
+- 不使用 `tauri-plugin-shell`、`tauri-plugin-process`、HTTP/WebSocket 插件或任意命令执行。原生同步仅使用受控的 Rust `reqwest` blocking + rustls 客户端；不暴露任意 URL 请求命令。
+- Tauri CSP：`default-src 'self'`、`connect-src 'none'`；前端不直接访问网络，远程脚本、字体、图片、iframe 和表单仍禁止。
 - Markdown 严格 UTF-8；图片只接受 PNG/JPEG/GIF/WebP/AVIF，并检查文件头。
 - 相对路径拒绝 `..`、根路径、Windows drive、反斜杠、NUL/控制字符、保留名、尾随点/空格、大小写冲突和文件/目录类型冲突。
 - 所有写入均限制在 `app_data_dir/reader` 或用户刚刚通过系统选择器选中的导出目录；不接收前端传来的任意绝对写入路径。
 - 导入先进入 staging，所有扫描和引用检查完成后才允许 `commit_import`。commit 使用同卷 rename 事务，失败回滚，当前 library 不发布半成品；成功后旧 library 进入 `previous`。
-- Android manifest 不声明任何 `uses-permission`，尤其没有 `INTERNET` 或外部存储权限；release 产物仍需用合并后的 manifest 复核，防止依赖合并引入新权限。
+- Android 应用 manifest 自身请求 `INTERNET`，不申请外部存储权限；targetSdk 36 的平台/依赖合并还会带入 `ACCESS_LOCAL_NETWORK` 和动态接收器权限。release 必须强制 HTTPS，debug 额外允许 loopback、私有局域网地址和 `.local` 的 HTTP。最终 APK 必须以合并后的 manifest 复核实际权限。
 - Android 只保留 Launcher intent，不注册 Markdown 文件关联；导入统一从 Reader 内入口进入。
 - 屏幕常亮使用 Android `FLAG_KEEP_SCREEN_ON` 和 iOS `isIdleTimerDisabled`，不申请存储权限。
 
@@ -79,8 +87,8 @@ pnpm --filter @aiedu/reader tauri android build --debug
 
 1. 只覆盖 `src-tauri/gen/android` 内的模板文件；
 2. 安装 `MainActivity.kt`、SAF 原生桥 `ReaderMobilePlugin.kt`、Manifest、主题、网络配置和屏幕常亮/返回相关配置；
-3. 将 `minSdk` 固定为 26，`targetSdk`/`compileSdk` 固定为 37；
-4. 添加 `androidx.documentfile:documentfile` 依赖。
+3. 将 `minSdk` 固定为 26，`targetSdk`/`compileSdk` 固定为 36，并在写入后再次校验三项声明；
+4. 安装 debug 专用 network security config，并添加 `androidx.documentfile:documentfile` 依赖。
 
 构建后检查合并 manifest：
 
@@ -89,7 +97,7 @@ $manifest = Get-ChildItem -Path ./src-tauri/gen/android/app/build/intermediates/
 Select-String -LiteralPath $manifest.FullName -Pattern 'INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE'
 ```
 
-期望：没有 `uses-permission`，没有 INTERNET/外部存储授权。飞行模式下完成启动、导入、Markdown 阅读、图片、搜索、书签和导出流程。
+期望：没有外部存储授权；release 的 base cleartext 为 `false`，debug 额外允许 loopback、私有局域网地址和 `.local` 的 HTTP；平台/依赖合并项按实际 APK 记录。飞行模式下应完成启动、导入、Markdown 阅读、图片、搜索、书签和导出流程；同步不可用是预期状态。
 
 ## iOS code_ready
 
@@ -147,16 +155,16 @@ node --check ./src-tauri/static-check.mjs
 node ./src-tauri/static-check.mjs
 ```
 
-静态检查覆盖：配置 identifier/CSP、五个 capability 拆分、app 命令权限、Cargo 禁用插件、Android 无 INTERNET/存储授权、Android 无文件关联、路径穿越拒绝规则、iOS ATS/导入声明/选择器/启动屏标记。
+静态检查覆盖：配置 identifier/CSP、六个 capability 拆分、同步命令权限、Cargo 禁用危险插件、Android 不申请存储授权、release 禁止 cleartext、debug 本地/私有局域网 HTTP、Android 无文件关联、路径穿越拒绝规则、iOS ATS/导入声明/选择器/启动屏标记。
 
-有 Rust 工具链时再执行以下命令；当前结果必须标记为**未验证编译**：
+Host `cargo check` 与 Android `aarch64-linux-android` target check 已通过；以下命令仍可复跑。Release/universal APK 与真机结果不能由这些检查替代：
 
 ```powershell
 cargo test --manifest-path ./src-tauri/Cargo.toml
 cargo check --manifest-path ./src-tauri/Cargo.toml
 ```
 
-有 Android SDK/NDK 时还应执行 Gradle assemble、Android merged manifest 检查、真机旋转/安全区/返回/飞行模式验收。当前未构建 APK，不能以模板存在代替构建或真机结果。
+已使用 Android SDK/NDK 执行 Gradle `assembleArm64Debug` 并从实际 APK 完成 merged manifest、签名和 zipalign 核验；真机旋转/安全区/返回/飞行模式验收仍未完成。不能以模板或 Debug APK 代替 Release 与真机结果。
 
 ## 数据目录
 
@@ -191,8 +199,9 @@ const listener = await onBackButtonPress(async ({ canGoBack }) => {
 
 ## 当前未验证清单
 
-- 未安装 Rust，未执行 `cargo test`/`cargo check`。
-- 未安装 Android SDK/NDK，未执行 `tauri android init`、Gradle 构建或 APK 安装。
+- Host GNU `cargo check` 与 Android `aarch64-linux-android` target check 已通过；未宣称完整 `cargo test` 通过。
+- Android arm64 Debug APK 已由 Gradle 组装并通过签名/zipalign 核验；未安装到真机。
+- Release APK、AAB、universal ABI 包和正式签名未验证。
 - 未在 macOS/Xcode 编译 iOS。
 - 未做 Android/iOS 真机、飞行模式、SAF/UIDocumentPicker、旋转、安全区、TalkBack/VoiceOver 验收。
-- Android/iOS 原生桥的实际编译兼容性需要在目标工具链上验证。
+- Android arm64 原生桥已通过编译；其它 ABI 与 iOS 原生桥仍需在目标工具链验证。

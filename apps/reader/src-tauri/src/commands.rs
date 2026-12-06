@@ -57,7 +57,7 @@ async fn desktop_pick_files(app: AppHandle, multiple: bool) -> ReaderResult<Opti
                 .file()
                 .add_filter("Markdown", &["md"])
                 .blocking_pick_file()
-                .map(file_path_to_path)
+                .map(|path| file_path_to_path(path).map(|path| vec![path]))
                 .transpose()?
         };
         Ok(picked)
@@ -375,4 +375,83 @@ pub fn system_back_contract() -> BackContract {
         ],
         listener_takes_over_default: true,
     }
+}
+
+#[tauri::command]
+pub async fn reader_sync_status(
+    app: AppHandle,
+) -> Result<crate::sync_service::SyncStatus, CommandError> {
+    blocking(move || crate::sync_service::status(&app))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_login(
+    app: AppHandle,
+    server_url: String,
+    code: String,
+    device_name: String,
+) -> Result<crate::sync_service::SyncStatus, CommandError> {
+    blocking(move || crate::sync_service::login(&app, &server_url, &code, &device_name))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_snapshot(
+    app: AppHandle,
+    etag: Option<String>,
+) -> Result<crate::sync_service::SnapshotResult, CommandError> {
+    blocking(move || crate::sync_service::snapshot(&app, etag))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_material_text(
+    app: AppHandle,
+    material_id: String,
+) -> Result<serde_json::Value, CommandError> {
+    blocking(move || crate::sync_service::material_text(&app, &material_id))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_material_content(
+    app: AppHandle,
+    material_id: String,
+) -> Result<crate::sync_service::MaterialContentPayload, CommandError> {
+    blocking(move || crate::sync_service::material_content(&app, &material_id))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_asset(
+    app: AppHandle,
+    blob_hash: String,
+) -> Result<crate::sync_service::AssetPayload, CommandError> {
+    blocking(move || crate::sync_service::asset(&app, &blob_hash))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_logout(
+    app: AppHandle,
+) -> Result<crate::sync_service::SyncStatus, CommandError> {
+    blocking(move || crate::sync_service::logout(&app))
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn reader_sync_forget(
+    app: AppHandle,
+) -> Result<crate::sync_service::SyncStatus, CommandError> {
+    blocking(move || crate::sync_service::forget(&app))
+        .await
+        .map_err(CommandError::from)
 }

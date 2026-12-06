@@ -74,4 +74,7 @@ export const api = {
   createExport: (artifactId: string, body: ExportRequest, key: string, taskId?: string) => act<ExportManifest>("POST", `/artifacts/${artifactId}/export-sets`, body, { kind: "export", taskId, expectedRevision: body.expected_revision, key }),
   userReview: (findingId: string, body: UserReview, key: string) => act<Record<string, unknown>>("POST", `/findings/${findingId}/user-reviews`, body, { kind: "user_review", expectedRevision: body.expected_revision, key }),
   repair: (findingId: string, body: RepairRequest, key: string) => act<{ run_id: string; finding_id: string }>("POST", `/findings/${findingId}/repairs`, body, { kind: "repair", expectedRevision: body.expected_revision, key }),
+  readerPairingCode: (key: string) => act<{ code: string; expires_at: string; owner: { id: string; display_name: string } }>("POST", "/reader/pairing-codes", {}, { kind: "reader_pairing", key }),
+  readerDevices: () => get<{ items: Array<{ id: string; name: string; platform: string; paired_at: string; last_seen_at: string; active: boolean }> }>("/reader/devices"),
+  readerRevokeDevice: (deviceId: string, key: string) => act<{ id: string; revoked: boolean }>("POST", `/reader/devices/${encodeURIComponent(deviceId)}/revoke`, {}, { kind: "reader_revoke", key }),
 };

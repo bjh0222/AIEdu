@@ -7,6 +7,7 @@ mod mobile;
 mod models;
 mod path_guard;
 mod state;
+mod sync_service;
 
 use state::AppState;
 
@@ -39,6 +40,14 @@ pub fn run() {
             commands::set_screen_awake,
             commands::reset_screen_awake,
             commands::system_back_contract,
+            commands::reader_sync_status,
+            commands::reader_sync_login,
+            commands::reader_sync_snapshot,
+            commands::reader_sync_material_text,
+            commands::reader_sync_material_content,
+            commands::reader_sync_asset,
+            commands::reader_sync_logout,
+            commands::reader_sync_forget,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Reader");

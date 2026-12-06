@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildBookExport } from "../lib/export-markdown";
 import { importMarkdownLibrary, removeReaderBook, restoreReaderLibrary, type ImportSummary } from "../lib/library";
-import type { ImportedTextFile, ReaderBook } from "../lib/model";
-import { commitPickedImport, exportMarkdownBundle, pickMarkdownFiles, pickMarkdownFolder, setKeepAwake } from "../lib/platform";
+import type { ImportedTextFile, ReaderBook, ReaderMaterial } from "../lib/model";
+import { commitPickedImport, exportMarkdownBundle, pickMarkdownFiles, pickMarkdownFolder, readerSyncForget, readerSyncLogout, setKeepAwake } from "../lib/platform";
 import {
   DEFAULT_PREFERENCES,
   normalizePreferences,
@@ -20,6 +20,7 @@ import {
   saveProgress,
 } from "../lib/reading-state";
 import { ReaderRepository } from "../lib/storage";
+import { commitReaderSync, loadReaderSyncStatus, pairReader, readSyncEtag, syncReaderLibrary, syncTombstones, type ReaderSyncState } from "../lib/sync";
 
 export type SearchHit = {
   bookId: string;
@@ -52,7 +53,7 @@ export function useReader(data: ReaderDataAdapter) {
   const [bookmarks, setBookmarks] = useState<ReaderBookmark[]>([]);
   const [importing, setImporting] = useState(false);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(""); const [materials, setMaterials] = useState<ReaderMaterial[]>([]); const [syncState, setSyncState] = useState<ReaderSyncState | null>(null); const [syncing, setSyncing] = useState(false);
   const progressTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -64,15 +65,20 @@ export function useReader(data: ReaderDataAdapter) {
           return;
         }
         repositoryRef.current = repository;
-        const [library, prefs, savedProgress] = await Promise.all([
+        const [library, prefs, savedProgress, savedMaterials, syncStatus, syncMetadata] = await Promise.all([
           repository.getLibrary<ReaderBook>(),
           loadPreferences(repository),
           repository.getAll<ReadingProgress>("progress"),
+          repository.getAll<ReaderMaterial>("materials"),
+          loadReaderSyncStatus(),
+          repository.getSyncMetadata(),
         ]);
         if (!alive) return;
         setBooks(library?.books ?? []);
         setPreferencesState(prefs);
         setProgressByBook(Object.fromEntries(savedProgress.map((item) => [item.bookId, item])));
+        setMaterials(savedMaterials);
+        setSyncState({ ...syncStatus, lastSyncAt: syncMetadata?.syncedAt || syncStatus.lastSyncAt });
         setReady(true);
       })
       .catch((error: unknown) => {
@@ -166,9 +172,72 @@ export function useReader(data: ReaderDataAdapter) {
     await importFiles(files);
   }, [importFiles]);
 
+  const pairDevice = useCallback(async (serverUrl: string, code: string, deviceName: string) => {
+    const next = await pairReader(serverUrl, code, deviceName);
+    setSyncState(next);
+    setMessage("设备已配对");
+    return next;
+  }, []);
+
+  const syncNow = useCallback(async () => {
+    const repository = repositoryRef.current;
+    if (!repository) return;
+    setSyncing(true);
+    setMessage(navigator.onLine ? "正在同步" : "当前离线，继续使用本地内容");
+    try {
+      const metadata = await repository.getSyncMetadata();
+      const result = await syncReaderLibrary(books, materials, syncTombstones(metadata), metadata?.etag || readSyncEtag());
+      await commitReaderSync(repository, result);
+      setBooks(result.books);
+      setMaterials(result.materials);
+      setSyncState({ status: result.status, lastSyncAt: new Date().toISOString(), lastError: "", online: navigator.onLine });
+      setMessage(result.notModified ? "已是最新" : `同步完成 · ${result.syncedBooks.length} 本`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "同步失败";
+      setSyncState((current) => current ? { ...current, lastError: reason, online: navigator.onLine } : current);
+      setMessage(reason);
+    } finally {
+      setSyncing(false);
+    }
+  }, [books, materials]);
+
+  const logoutDevice = useCallback(async () => {
+    let next: Awaited<ReturnType<typeof readerSyncLogout>>;
+    let warning = "";
+    try {
+      next = await readerSyncLogout();
+    } catch {
+      next = await readerSyncForget();
+      warning = "已在本机解除；服务器端设备记录需联网后从网页撤销";
+    }
+    setSyncState({ status: next, lastSyncAt: "", lastError: warning, online: navigator.onLine });
+    setMessage(warning || "已解除同步；本地内容仍可阅读");
+  }, []);
+
+  useEffect(() => {
+    const update = () => setSyncState((current) => current ? { ...current, online: navigator.onLine } : current);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
   const removeBook = useCallback(async (bookId: string) => {
     const repository = repositoryRef.current;
     if (!repository) return;
+    const target = books.find((book) => book.id === bookId);
+    if (target?.source === "sync" && target.remoteArtifactId) {
+      const next = await repository.removeSyncedBook<ReaderBook>(
+        bookId,
+        target.remoteArtifactId,
+        syncState?.status.ownerId ?? "",
+      );
+      setBooks(next);
+      if (activeBookId === bookId) closeReader();
+      setMessage("已移出本机；后续同步不会自动拉回");
+      return;
+    }
     setBooks(await removeReaderBook(repository, bookId));
     setProgressByBook((current) => {
       const next = { ...current };
@@ -177,7 +246,7 @@ export function useReader(data: ReaderDataAdapter) {
     });
     if (activeBookId === bookId) closeReader();
     setMessage("已删除");
-  }, [activeBookId, closeReader]);
+  }, [activeBookId, books, closeReader, syncState?.status.ownerId]);
 
   const restoreLastLibrary = useCallback(async () => {
     const repository = repositoryRef.current;
@@ -284,6 +353,12 @@ export function useReader(data: ReaderDataAdapter) {
     search,
     nextUnit,
     previousUnit,
+    materials,
+    syncState,
+    syncing,
+    pairDevice,
+    syncNow,
+    logoutDevice,
     clearMessage: () => setMessage(""),
   };
 }

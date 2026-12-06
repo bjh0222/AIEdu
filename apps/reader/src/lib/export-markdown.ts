@@ -39,11 +39,11 @@ function frontMatter(book: ReaderBook, contentHash: string): string {
     version.versionId ? `  version_id: ${escapeYaml(version.versionId)}` : null,
     version.version !== undefined ? `  version: ${version.version}` : null,
     `  content_hash: ${escapeYaml(contentHash)}`,
+    version.sourceContentHash ? `  source_content_hash: ${escapeYaml(version.sourceContentHash)}` : null,
     version.qualityScope ? `  quality_scope: ${escapeYaml(version.qualityScope)}` : null,
     version.deliveryStatus ? `  delivery_status: ${escapeYaml(version.deliveryStatus)}` : null,
     version.history ? "  history: true" : null,
     "---",
-    "",
   ];
   return lines.filter((line): line is string => line !== null).join("\n");
 }
@@ -58,7 +58,7 @@ export function buildBookMarkdown(book: ReaderBook): string {
     .filter(Boolean)
     .join("\n\n---\n\n");
   const contentBody = `# ${book.title}\n\n${body}\n`;
-  return `${frontMatter(book, sha256Text(contentBody))}${contentBody}`;
+  return `${frontMatter(book, sha256Text(contentBody))}\n${contentBody}`;
 }
 
 export function buildBookExport(book: ReaderBook): BuiltExportFile[] {

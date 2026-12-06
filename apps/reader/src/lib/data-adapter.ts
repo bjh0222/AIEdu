@@ -32,6 +32,7 @@ function versionFrom(book: DataBook): ReaderVersionMeta | undefined {
     versionId: metadata.versionId ?? undefined,
     version: metadata.version ?? undefined,
     contentHash: metadata.contentHash ?? undefined,
+    sourceContentHash: metadata.sourceContentHash ?? undefined,
     qualityScope: metadata.qualityScope ?? undefined,
     deliveryStatus: metadata.deliveryStatus ?? undefined,
     history: metadata.deliveryStatus === "history" || metadata.deliveryStatus === "historical",
