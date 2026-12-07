@@ -332,8 +332,8 @@ dialog.dlg::backdrop { background: rgba(10, 16, 22, 0.45); }
 .sheet.historic { border-style: dashed; border-color: var(--control); }
 .sheet-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--ink-3); font-size: 12px; padding-bottom: 12px; margin-bottom: 8px; border-bottom: 1px solid var(--line); font-family: var(--font-ui); }
 .sheet-foot { margin-top: 40px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 12px; font-family: var(--font-ui); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.serif .prose { font-family: var(--font-serif); line-height: 1.95; }
-.prose { font-family: var(--font-ui); line-height: 1.85; font-size: 1em; text-align: justify; text-justify: inter-character; line-break: strict; hanging-punctuation: allow-end; }
+.serif .prose { font-family: var(--font-serif); line-height: 1.95; --prose-line-height: 1.95; }
+.prose { --prose-line-height: 1.85; font-family: var(--font-ui); line-height: var(--prose-line-height); font-size: 1em; text-align: justify; text-justify: inter-character; line-break: strict; hanging-punctuation: allow-end; }
 @supports (text-spacing-trim: space-first) { .prose { text-spacing-trim: space-first; } }
 @supports (text-autospace: normal) { .prose { text-autospace: normal; } }
 .prose > * + * { margin-top: 1em; }
@@ -355,6 +355,7 @@ dialog.dlg::backdrop { background: rgba(10, 16, 22, 0.45); }
 .prose h2 { font-size: 1.45em; line-height: 1.4; font-weight: 700; margin-top: 2.2em; padding-top: 0.7em; position: relative; text-align: left; }
 .prose h2::before { content: ""; position: absolute; top: 0; left: 0; width: 2.5em; height: 3px; background: var(--primary); }
 .prose h3 { font-size: 1.18em; line-height: 1.45; font-weight: 700; margin-top: 1.6em; text-align: left; }
+.prose > :is(h1, h2, h3, h4, h5, h6).answer-heading { margin-top: calc(5 * var(--prose-line-height) * var(--reading-size)); }
 .prose h4, .prose h5, .prose h6 { font-size: 1em; font-weight: 700; margin-top: 1.4em; text-align: left; }
 .prose h1, .prose h2, .prose h3, .prose h4 { scroll-margin-top: 72px; }
 .prose .anchor { margin-left: 0.4em; color: var(--ink-3); text-decoration: none; opacity: 0; font-family: var(--font-ui); font-weight: 400; }
@@ -750,7 +751,7 @@ body:has(.pdf-export-document) { background: #fff; }
   html, body { background: #fff !important; }
   body:has(.pdf-export-document) { color: #1c2430; }
   .pdf-export-document { width: auto; max-width: none; min-height: 0; margin: 0; padding: 0; background: #fff; color: #1c2430; }
-  .pdf-export-document .prose { font-family: var(--font-serif); font-size: 11.5pt; line-height: 1.82; color: #1c2430; text-align: justify; orphans: 3; widows: 3; }
+  .pdf-export-document .prose { --reading-size: 11.5pt; --prose-line-height: 1.82; font-family: var(--font-serif); font-size: var(--reading-size); line-height: var(--prose-line-height); color: #1c2430; text-align: justify; orphans: 3; widows: 3; }
   .pdf-export-document .prose > * + * { margin-top: 0.9em; }
   .pdf-export-document .prose h1 { font-size: 21pt; line-height: 1.35; break-after: avoid-page; page-break-after: avoid; }
   .pdf-export-document .prose h1:not(:first-child) { break-before: page; page-break-before: always; }

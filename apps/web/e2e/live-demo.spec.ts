@@ -211,6 +211,61 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     expect(snapshots).toHaveLength(0);
   });
 
+  test("内部验证：PDF 在首个答案之后的新章节仍保留题间距", async ({ page }, testInfo) => {
+    const csrf = await pair(page);
+    const source = readFileSync(path.join(__dirname, "fixtures/pdf-question-spacing.md"), "utf8");
+    const imported = await page.request.post(`${ORIGIN}/api/v2/external-imports`, {
+      headers: { Origin: REQUEST_ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+      multipart: {
+        ai_assist: "false",
+        files: { name: "PDF题间距回归.md", mimeType: "text/markdown", buffer: Buffer.from(source, "utf8") },
+      },
+    });
+    expect(imported.status()).toBe(201);
+    const { task_id } = (await imported.json()) as { task_id: string };
+    await page.goto(`/tasks/${task_id}/read`);
+    await expect(page.locator(".prose h2").first()).toBeVisible();
+    await page.getByRole("button", { name: /^下载 v/ }).click();
+    const dialog = page.getByRole("dialog");
+    const pdfRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/export/pdf");
+    const [download, , request] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByRole("button", { name: "导出为 PDF" }).click(),
+      pdfRequest,
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.pdf$/);
+    await download.saveAs(testInfo.outputPath("aiedu-question-spacing.pdf"));
+
+    const binding = request.postDataJSON() as {
+      bundle_id: string; file_id: string; artifact_id: string; version_id: string;
+    };
+    const printUrl = new URL(`/print/export`, ORIGIN);
+    printUrl.searchParams.set("bundle", binding.bundle_id);
+    printUrl.searchParams.set("file", binding.file_id);
+    printUrl.searchParams.set("artifact", binding.artifact_id);
+    printUrl.searchParams.set("version", binding.version_id);
+    await page.goto(printUrl.toString());
+    await page.waitForFunction(() => document.documentElement.dataset.pdfReady === "true");
+    await page.emulateMedia({ media: "print" });
+    const metrics = await page.locator(".pdf-export-document .prose").evaluate((root) => {
+      const secondChapter = Array.from(root.querySelectorAll("h2"))
+        .find((heading) => heading.textContent?.includes("第二章"));
+      if (!secondChapter) return null;
+      const questions = Array.from(secondChapter.parentElement?.querySelectorAll(":scope > p") ?? [])
+        .filter((paragraph) => paragraph.textContent?.trim().match(/^[12]\./));
+      const secondQuestion = questions[1];
+      if (!secondQuestion) return null;
+      return {
+        className: secondQuestion.className,
+        marginTop: Number.parseFloat(getComputedStyle(secondQuestion).marginTop),
+      };
+    });
+    expect(metrics).not.toBeNull();
+    expect(metrics!.className).toContain("question-start");
+    expect(metrics!.marginTop).toBeGreaterThan(80);
+    await page.screenshot({ path: testInfo.outputPath("aiedu-question-spacing-print-page.png"), fullPage: true });
+  });
+
   test("内部验证：中文材料上传、选择、生成与服务端版本目录", async ({ page }) => {
     const created = await startDemoTask(page, "只根据所附合成资料生成练习及答案，不计分",
       { name: "基础代数_合成资料.md", content: "# 合成资料\n一元方程 x+1=2。" });

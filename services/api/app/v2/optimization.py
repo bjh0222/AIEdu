@@ -1241,7 +1241,7 @@ def _skill_version_matches(expected, received) -> bool:
     """Compare a dotted version label tolerant of JSON number vs string echo.
 
     The authoritative skill identity is ``(id, prompt hash)``. The ``version``
-    field is a human label the provider sometimes normalizes (e.g. ``"1.6.0"``
+    field is a human label the provider sometimes normalizes (e.g. ``"1.6.1"``
     returned as the JSON number ``1.6``). Accept only numerically equivalent
     dotted versions (trailing zero components ignored) so a genuinely different
     version is still rejected; id and hash are always compared exactly.

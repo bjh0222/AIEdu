@@ -12,6 +12,8 @@ QUESTION_TYPES = ("判断题", "选择题", "基础概念题", "变式题", "拔
 # 它是系统常量而非模型输出，因此不构成"模型写 HTML"；前端 sanitize 放行 p[align]
 # 与 input[type=checkbox]，渲染结果即右对齐复选框（规范 v26 起就是这么要求的）。
 JUDGEMENT_CHECKBOX = '<p align="right"><input type="checkbox"> </p>'
+ANSWER_SEPARATOR_BLANK_LINES = 5
+_ANSWER_HEADING = re.compile(r"^#{1,6}\s+参考答案\s*$")
 _CHAPTER = re.compile(r"^(#{1,6})[ \t]+(第\s*([零〇一二两三四五六七八九十百\d]+)\s*[章篇]\s*[^\n]*)$", re.M)
 
 
@@ -100,6 +102,37 @@ def reading_digests(upstream, total_chars=60000):
     return result
 
 
+def normalize_answer_heading_gap(markdown: str) -> str:
+    """Keep five real blank source lines before an answer heading.
+
+    Markdown renderers collapse ordinary paragraph whitespace, so the frontend
+    also projects this boundary as a five-line reading gap. Source exports keep
+    the literal blank lines for Markdown readers and downstream tools.
+    """
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    fence = None
+    answer_lines = []
+    for index, line in enumerate(lines):
+        fence_match = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence_match:
+            token = fence_match.group(1)
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = None
+            continue
+        if fence is None and _ANSWER_HEADING.fullmatch(line.strip()):
+            answer_lines.append(index)
+    for index in reversed(answer_lines):
+        start = index
+        while start > 0 and not lines[start - 1].strip():
+            start -= 1
+        if start == 0:
+            continue
+        lines[start:index] = [""] * ANSWER_SEPARATOR_BLANK_LINES
+    return "\n".join(lines)
+
+
 def section_body(body, title, index=1):
     """Own the H2 title, preserve nested H3+ headings and fenced examples."""
     from ..services.tutorials import _normalize_deliverable_body
@@ -118,7 +151,7 @@ def check_layout(unit):
                 validate_quantity(unit["items"], unit)
             except DomainError:
                 return False
-            return body == render(unit["items"], unit)
+            return body in {render(unit["items"], unit), render(unit["items"], unit, answer_gap=False)}
         required = unit.get("required_sections", [])
         return (body.startswith("## ") and bool(unit.get("output_design")) and
                 all("### " + heading in body for heading in required) and
@@ -128,8 +161,8 @@ def check_layout(unit):
         # Frozen versions predate the blank-checkbox and duplicate-label display
         # fixes. Accept only an exact known projection, never fuzzy normalization.
         declared = unit.get("layout_projection_version")
-        versions = (1, 2, 3) if declared is None else (declared,)
-        return bool(unit.get("items")) and any(type(v) is int and v in (1, 2, 3) and
+        versions = (1, 2, 3, 4) if declared is None else (declared,)
+        return bool(unit.get("items")) and any(type(v) is int and v in (1, 2, 3, 4) and
             body == render_unit_items(unit["items"], unit, projection_version=v) for v in versions)
     if unit.get("format_contract") == READING_LAYOUT:
         if unit["artifact_role"] == "book_level":
@@ -159,7 +192,7 @@ def presentation_contract(unit, bindings):
     return {"method_version": "inherited-layout-review.v1", "format_contract": EXERCISE_LAYOUT,
         "source_hash": unit["content_hash"],
         "source_spec_snapshot_hashes": [b.get("snapshot_hash") for b in bindings if b.get("artifact_role") == unit["artifact_role"]],
-        "matching_projection_versions": [v for v in (1, 2, 3) if
+        "matching_projection_versions": [v for v in (1, 2, 3, 4) if
             unit["body"] == render_unit_items(unit["items"], unit, projection_version=v)],
         "learner_projection_hash": sha(render_unit_items(unit["items"], unit)),
         "rules": {

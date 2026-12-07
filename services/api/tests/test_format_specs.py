@@ -507,6 +507,8 @@ def test_builtin_exam_spec_has_no_deliverables():
     structure = exam["content_structure"]
     assert "分卷规则" in structure and "一节 = 一整份卷" in structure
     assert "### 参考答案" in structure
+    assert "题末到答案标题共 6 个换行符" in exam["required_rules"]
+    assert "\n" * 6 + "### 参考答案" in exam["reference_examples"]
     assert "| 题型 | 题号 | 题量 | 每题分值 | 小计 |" in structure
     # 标题层级：正文最浅 ###，不得出现 ## 级模板（章标题由系统输出）
     assert not re.search(r"(?m)^##\s", structure)

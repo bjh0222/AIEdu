@@ -373,7 +373,8 @@ button.reader-rail-brand { cursor: pointer; }
 .reader-prose .katex-display { max-width: 100%; margin: 1.45em 0; padding: 0.1em 0 0.2em; overflow-x: auto; overflow-y: hidden; }
 .reader-prose .katex { font-size: 1.02em; }
 .reader-prose input[type="checkbox"] { width: 1.1em; height: 1.1em; margin-inline-end: 0.35em; accent-color: var(--reader-primary); }
-.reader-prose details.reader-answer { margin: 1.4em 0; border-top: 1px solid var(--reader-line); border-bottom: 1px solid var(--reader-line); }
+.reader-prose details.reader-answer { margin: 0 0 1.4em; border-top: 1px solid var(--reader-line); border-bottom: 1px solid var(--reader-line); }
+.reader-prose > * + details.reader-answer-separated { margin-top: calc(5 * var(--reader-line-height) * var(--reader-font-size)); }
 .reader-prose .reader-answer-summary { min-height: 48px; margin: 0; padding: 12px 2px; display: flex; align-items: center; cursor: pointer; color: var(--reader-primary); font-family: var(--reader-font-ui); font-weight: 650; list-style-position: inside; }
 .reader-prose .reader-answer-summary::marker { color: var(--reader-muted); }
 .reader-prose details.reader-answer[open] .reader-answer-summary { border-bottom: 1px solid var(--reader-line); }

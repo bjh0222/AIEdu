@@ -59,7 +59,16 @@ function remarkQuestionBlocks() {
     for (const node of tree.children ?? []) {
       if (node.type === "heading") {
         const heading = node.children?.map((child) => child.value ?? "").join("").trim();
-        inAnswers ||= heading === "参考答案";
+        if (heading === "参考答案") {
+          inAnswers = true;
+          const data = (node.data ?? {}) as Record<string, unknown>;
+          const props = (data.hProperties as Record<string, unknown> | undefined) ?? {};
+          const current = Array.isArray(props.className) ? props.className.map(String) : props.className ? [String(props.className)] : [];
+          node.data = { ...data, hProperties: { ...props, className: [...current, "answer-heading"] } };
+        } else if ((node.depth ?? 7) <= 2) {
+          // A merged export concatenates units; a new top-level section ends the previous answer region.
+          inAnswers = false;
+        }
         inQuestion = false;
       }
       if (inAnswers) continue;

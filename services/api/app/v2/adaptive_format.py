@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import DomainError, digest
+from .format_runtime import normalize_answer_heading_gap
 
 LAYOUT = "task-adaptive.v1"
 POLICY_PROMPT = (
@@ -465,7 +466,7 @@ def validate_quantity(items, unit_contract):
         )
 
 
-def render(items, unit, answers_only=False):
+def render(items, unit, answers_only=False, *, answer_gap=True):
     from ..services.format_specs import cn_numeral
     lines = [f"## {cn_numeral(unit.get('section_number', 1))}、{unit['title']}", ""]
     if not answers_only:
@@ -503,7 +504,8 @@ def render(items, unit, answers_only=False):
         if policy != "answer_only":
             explanation = item["answer"].get("display_reasoning") if policy == "concise" else item["answer"]["reasoning"]
             lines.extend([explanation or item["answer"]["reasoning"], ""])
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    return normalize_answer_heading_gap(body) if answer_gap else body
 
 
 def document_end_answers(units):

@@ -33,6 +33,7 @@ describe("MarkdownContent", () => {
     const summary = screen.getByText("参考答案");
     const details = summary.closest("details");
     expect(details).not.toBeNull();
+    expect(details).toHaveClass("reader-answer-separated");
     expect(details).not.toHaveAttribute("open");
     await userEvent.click(summary);
     expect(details).toHaveAttribute("open");

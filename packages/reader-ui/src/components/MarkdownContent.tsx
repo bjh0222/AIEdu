@@ -204,7 +204,7 @@ function remarkAnswerDisclosures(options: { openByDefault?: boolean } = {}) {
         data: {
           hName: "details",
           hProperties: {
-            className: "reader-answer",
+            className: "reader-answer reader-answer-separated",
             "data-reader-heading": "true",
             ...(id ? { "data-reader-heading-id": id } : {}),
             ...(id ? { id } : {}),

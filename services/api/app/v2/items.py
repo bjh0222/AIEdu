@@ -6,7 +6,7 @@ import re
 from uuid import uuid4
 
 from .contracts import DomainError, digest
-from .format_runtime import EXERCISE_LAYOUT, JUDGEMENT_CHECKBOX, QUESTION_TYPES
+from .format_runtime import EXERCISE_LAYOUT, JUDGEMENT_CHECKBOX, QUESTION_TYPES, normalize_answer_heading_gap
 
 ITEM_SCHEMA = {"items": [{"stem_markdown": "string", "answer": {"final": "string", "reasoning": "string"},
                           "score": "positive number for paper, absent for exercise"}]}
@@ -115,16 +115,18 @@ def render_items(items, role, answers=False):
     return "\n".join(lines)
 
 
-def render_unit_items(items, unit, answers_only=False, *, projection_version=3):
+def render_unit_items(items, unit, answers_only=False, *, projection_version=4):
     from .adaptive_format import LAYOUT, render
     if unit.get("format_contract") == LAYOUT:
         return render(items, unit, answers_only)
-    if projection_version not in (1, 2, 3):
+    if projection_version not in (1, 2, 3, 4):
         raise DomainError("EXERCISE_PROJECTION_VERSION_UNKNOWN", 422)
     if unit.get("format_contract") != EXERCISE_LAYOUT:
         if answers_only:
             return render_items(items, unit["artifact_role"], True)
-        return render_items(items, unit["artifact_role"])+"\n\n"+render_items(items, unit["artifact_role"], True)
+        return normalize_answer_heading_gap(
+            render_items(items, unit["artifact_role"]) + "\n\n" + render_items(items, unit["artifact_role"], True)
+        )
     from ..services.format_specs import cn_numeral
     title = unit["title"]+(" · 参考答案" if answers_only else "")
     lines = [f"## {cn_numeral(unit.get('section_number', 1))}、{title}", ""]
@@ -145,7 +147,7 @@ def render_unit_items(items, unit, answers_only=False, *, projection_version=3):
                         lines.extend(["- [ ]" if projection_version == 1 else
                                       "- [ ] 待判断" if projection_version == 2 else
                                       JUDGEMENT_CHECKBOX, ""])
-                    elif projection_version == 3:
+                    elif projection_version >= 3:
                         gap = 2 if kind == "选择题" else 3 if kind in {"拔高题", "综合题"} else 1
                         lines.extend([""] * (gap - 1))
                     else:
@@ -153,13 +155,14 @@ def render_unit_items(items, unit, answers_only=False, *, projection_version=3):
     lines.extend(["### 参考答案", ""])
     for item in items:
         final = item['answer']['final'].strip()
-        label = "" if projection_version == 3 and re.match(r"^(?:答案|答)\s*[:：]", final) else "答案："
+        label = "" if projection_version >= 3 and re.match(r"^(?:答案|答)\s*[:：]", final) else "答案："
         lines.extend([f"**{item['ordinal']}.** {label}{final}"])
         if item["question_type"] in {"拔高题", "综合题"}:
             explanation = item["answer"]["display_reasoning"]
-            lines.append(("" if projection_version == 3 and re.match(r"^解析\s*[:：]", explanation) else "解析：") + explanation)
+            lines.append(("" if projection_version >= 3 and re.match(r"^解析\s*[:：]", explanation) else "解析：") + explanation)
         lines.append("")
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    return normalize_answer_heading_gap(body) if projection_version >= 4 else body
 
 
 def project_units(units):

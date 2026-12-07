@@ -12,7 +12,7 @@ from uuid import uuid4
 from ..db import SessionLocal
 from ..models import GenerationJob, LearningGoal, Tutorial, TutorialVersion
 from .contracts import DomainError, digest, sha
-from .format_runtime import JUDGEMENT_CHECKBOX
+from .format_runtime import JUDGEMENT_CHECKBOX, normalize_answer_heading_gap
 from .runtime import cas, dump, job, materialize, write
 from .storage import BlobStore, ExportSet
 
@@ -202,16 +202,17 @@ def create_export(artifact_id, payload, key):
     def render_document(rows):
         # The export is the frozen content itself: no wrapper title, status,
         # quality, calibration or demo preamble. UI surfaces quality scope.
-        return "\n\n".join(
+        body = "\n\n".join(
             sanitized_by_id[unit["file_id"]].decode("utf-8")
             for unit in rows
-        ).replace("\r\n", "\n").replace("\r", "\n").encode()
+        ).replace("\r\n", "\n").replace("\r", "\n")
+        return normalize_answer_heading_gap(body).encode()
     main_body = render_document(main_rows)
     from .adaptive_format import document_end_answers
     end_answers = document_end_answers(main_rows)
     if end_answers:
         safe_answers, answer_changes = safe_markdown(end_answers, targets, wiki_mode)
-        main_body += ("\n\n" + safe_answers).encode()
+        main_body = normalize_answer_heading_gap(main_body.decode("utf-8") + "\n\n" + safe_answers).encode()
         transformations.append({"file_id": "main-document-end-answers", "changes": answer_changes})
     if synthesis_attachment:
         safe_synthesis, synthesis_changes = safe_markdown(synthesis_attachment["body"], targets, wiki_mode)
@@ -244,7 +245,7 @@ def create_export(artifact_id, payload, key):
                 "task_id": root.goal_id, "run_id": version.run_id, "content_hash": version.content_hash,
                 "quality_hash": version.quality_hash,
                 "version_id": payload.version_id, "kind": payload.kind, "delivery_status": delivery_status,
-                "renderer_version": "markdown.safe.merged.v11", "transformations":transformations,
+                "renderer_version": "markdown.safe.merged.v12", "transformations":transformations,
                 "options_hash": digest(payload.options), "files": files, "missing_required": missing,
                 "original_required": sorted(required), "quality": {k: quality[k] for k in ("tqi_verdict", "quality_status", "calibration_status")}, "demo": demo,
                 "profile_binding": profile_binding,
