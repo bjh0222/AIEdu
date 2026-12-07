@@ -20,6 +20,33 @@ function cleanTitle(value: unknown): string {
   return typeof value === "string" ? value.trim().slice(0, MAX_TITLE) : "";
 }
 
+function pdfPrintOrigin(requestUrl: string): URL {
+  const configured = process.env.AIEDU_PDF_INTERNAL_ORIGIN?.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(configured || requestUrl);
+  } catch {
+    throw new Error("PDF 打印地址必须是有效的 http/https 来源。");
+  }
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error("PDF 打印地址只能包含 http/https 来源，不能带凭据。");
+  }
+  // 显式配置必须是纯 origin；请求 URL 可能带 /api/export/pdf 等路径，只取 origin。
+  if (configured && (parsed.pathname !== "/" || parsed.search || parsed.hash)) {
+    throw new Error("AIEDU_PDF_INTERNAL_ORIGIN 不能带路径、查询或片段。");
+  }
+  const origin = new URL(parsed.origin);
+  // Tailscale Serve rewrites the public HTTPS request to a loopback HTTP
+  // listener while retaining X-Forwarded-Proto=https. Next reconstructs that
+  // request as https://localhost:<port>; Chromium must navigate the actual
+  // loopback listener over HTTP instead of speaking TLS to a plaintext port.
+  const loopback = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+  if (!configured && origin.protocol === "https:" && loopback.has(origin.hostname)) {
+    origin.protocol = "http:";
+  }
+  return origin;
+}
+
 function cookiePairs(header: string | null): Array<{ name: string; value: string }> {
   if (!header) return [];
   return header.split(";").flatMap((part) => {
@@ -64,8 +91,14 @@ export async function POST(request: Request) {
     return failure(400, "PDF_BINDING_INVALID", "PDF 导出缺少有效的固定版本绑定。");
   }
 
-  const origin = new URL(request.url).origin;
-  const printUrl = new URL("/print/export", origin);
+  let printOrigin: URL;
+  try {
+    printOrigin = pdfPrintOrigin(request.url);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "PDF 打印地址无效。";
+    return failure(500, "PDF_PRINT_ORIGIN_INVALID", message.slice(0, 1000));
+  }
+  const printUrl = new URL("/print/export", printOrigin);
   printUrl.searchParams.set("bundle", bundleId);
   printUrl.searchParams.set("file", fileId);
   printUrl.searchParams.set("artifact", artifactId);
@@ -85,13 +118,12 @@ export async function POST(request: Request) {
     });
     const cookies = cookiePairs(cookieHeader);
     if (cookies.length) {
-      const host = new URL(origin).hostname;
       await context.addCookies(cookies.map((cookie) => ({
         ...cookie,
-        domain: host,
+        domain: printOrigin.hostname,
         path: "/",
         httpOnly: true,
-        secure: origin.startsWith("https://"),
+        secure: printOrigin.protocol === "https:",
         sameSite: "Strict" as const,
       })));
     }

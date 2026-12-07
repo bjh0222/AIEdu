@@ -512,6 +512,7 @@ http://127.0.0.1:3001
 
 6. 重新启动 AI Edu，让后端读取新的 Host/Origin 设置。
 7. 在平板或手机打开 `https://my-pc.example-tailnet.ts.net`。
+网页 PDF 导出会调用运行电脑上的 Microsoft Edge 或 Chrome 生成文字型 PDF。经 Tailscale Serve 等方式以 HTTPS 访问时，Next.js 可能把内部请求重建为 `https://localhost:<port>`，但本机监听器实际是 HTTP；应用会自动把 loopback 打印页切回 `http://localhost:<port>`。如果以后部署使用非 loopback 的内部打印地址，可为前端进程设置 `AIEDU_PDF_INTERNAL_ORIGIN`（只接受不含路径的 `http://` 或 `https://` 来源），然后重启前端进程。
 
 移动设备与电脑访问的是同一个本地数据库和同一组任务，不需要另行复制数据。手机和电脑同时操作时仍按单用户工作台使用；不要同时启动两套指向不同数据库的后端。设备离开 tailnet 后无法访问该地址。
 

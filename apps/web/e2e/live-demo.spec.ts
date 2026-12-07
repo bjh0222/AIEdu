@@ -9,17 +9,19 @@ import { expect, test } from "@playwright/test";
 // 因此内部验证改为通过同源 API 直接启动演示任务，再回到前端验证工作台。
 // 前提：后端以 AIEDU_ALLOW_PAID=0 在 127.0.0.1:8010 运行，使用 scratch 库。
 const PORT = process.env.AIEDU_E2E_PORT ?? "3001";
+// 隔离端口可显式使用后端已允许的来源；请求仍发给 PORT，只有 Origin 头使用该来源。
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+const REQUEST_ORIGIN = process.env.AIEDU_E2E_REQUEST_ORIGIN ?? ORIGIN;
 
 async function pair(page: import("@playwright/test").Page) {
-  const res = await page.request.post(`${ORIGIN}/api/v2/session`, { data: {}, headers: { Origin: ORIGIN } });
+  const res = await page.request.post(`${ORIGIN}/api/v2/session`, { data: {}, headers: { Origin: REQUEST_ORIGIN } });
   expect(res.status()).toBe(200);
   const body = (await res.json()) as { csrf_token: string };
   return body.csrf_token;
 }
 
 function writeHeaders(csrf: string) {
-  return { Origin: ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID(),
+  return { Origin: REQUEST_ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID(),
     "Content-Type": "application/json" };
 }
 
@@ -131,11 +133,14 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     expect(createHash("sha256").update(bytes2).digest("hex")).toBe(createHash("sha256").update(bytes).digest("hex"));
   });
 
-  test("内部验证：PDF 导出是 Reader 版式的文字型 PDF", async ({ page }, testInfo) => {
+  test("内部验证：反向代理 HTTPS 下 PDF 导出仍是可检索的文字型 PDF", async ({ page }, testInfo) => {
     const created = await startDemoTask(page, "给我一份定积分入门教程，用于验证 PDF 导出 " + Date.now());
     await page.goto(`/tasks/${created.task_id}`);
     await expect(page.getByRole("heading", { name: "运行已结束" })).toBeVisible({ timeout: 30_000 });
     await page.getByRole("link", { name: "阅读草稿" }).click();
+    // Tailscale Serve 会把外部 HTTPS 请求转发到本机 HTTP 监听器，并保留
+    // X-Forwarded-Proto=https。只在导出请求上模拟代理头，防止 PDF 打印页再次误走 TLS。
+    await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("A4 文字型 PDF");
@@ -158,7 +163,7 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     const csrf = await pair(page);
     const source = readFileSync(path.join(__dirname, "fixtures/pdf-layout.md"), "utf8");
     const imported = await page.request.post(`${ORIGIN}/api/v2/external-imports`, {
-      headers: { Origin: ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+      headers: { Origin: REQUEST_ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
       multipart: {
         ai_assist: "false",
         files: { name: "PDF排版验证.md", mimeType: "text/markdown", buffer: Buffer.from(source, "utf8") },
