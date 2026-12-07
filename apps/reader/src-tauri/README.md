@@ -1,6 +1,6 @@
 # Reader Tauri 2 移动原生壳
 
-状态：**code_ready / Rust host cargo test+cargo check 通过 / Android arm64 Debug APK 已由 Gradle 组装（0.1.2 / 1002，仓库不托管二进制）**。Reader 支持本地离线阅读，并允许用户显式同步当前用户的教程与资料；同步失败不影响本地阅读。本目录只包含 Reader 的原生壳、导入导出桥、同步命令、权限配置和移动工程覆盖模板；Debug APK 证据见[运行记录](../../../../评测/运行记录/2026-12-07-reader-next)，当前 r6 包 SHA-256 为 `D951F15F6859CBE173CB5344342B2EE9E5CC9045758D4F235B7AF9BEC3A4CD45`，并留有签名、zipalign、manifest、ABI 与原生库 hash 核验输出。Windows 上的模板修改不能替代 Android/iOS 真机构建。
+状态：**code_ready / Rust host cargo test+cargo check 通过 / Android arm64 Debug APK 已由 Gradle 组装（0.1.3 / 1003，仓库不托管二进制）**。Reader 支持本地离线阅读，并允许用户显式同步当前用户的教程与资料；同步失败不影响本地阅读。本目录只包含 Reader 的原生壳、导入导出桥、同步命令、权限配置和移动工程覆盖模板；Debug APK 证据见[运行记录](../../../../评测/运行记录/2026-12-07-reader-next)，当前 r7 包 SHA-256 为 `100DCDC6723F07FDD843C17B09C726D372A44BC1F2211C93458645BF39B5F40C`，并留有签名、zipalign、manifest、ABI 与原生库 hash 核验输出。Windows 上的模板修改不能替代 Android/iOS 真机构建。
 
 ## 产品标识
 
@@ -165,7 +165,7 @@ cargo test --manifest-path ./src-tauri/Cargo.toml
 cargo check --manifest-path ./src-tauri/Cargo.toml
 ```
 
-已使用 Android SDK/NDK 执行 Gradle `assembleArm64Debug` 并从实际 r6 APK 完成 merged manifest、签名、zipalign、ABI 与原生库 hash 核验；真机旋转/安全区/返回/文件选择器/打印 PDF/同步离线验收仍未完成。不能以模板或 Debug APK 代替 Release 与真机结果。
+已使用 Android SDK/NDK 执行 Gradle `assembleArm64Debug` 并从实际 r7 APK 完成 merged manifest、签名、zipalign、ABI 与原生库 hash 核验；真机旋转/安全区/返回/文件选择器/打印 PDF/同步离线验收仍未完成。不能以模板或 Debug APK 代替 Release 与真机结果。
 
 ## 数据目录
 
@@ -201,7 +201,7 @@ const listener = await onBackButtonPress(async ({ canGoBack }) => {
 ## 当前未验证清单
 
 - Host GNU `cargo test` 11 passed、`cargo check` 与 Android `aarch64-linux-android` 构建已通过；未运行 Release/universal 或 iOS 构建。
-- Android arm64 Debug APK `0.1.2 / 1002` 已由 Gradle 组装并通过签名/zipalign/ABI/原生库 hash 核验；未安装到真机。
+- Android arm64 Debug APK `0.1.3 / 1003` 已由 Gradle 组装并通过签名/zipalign/ABI/原生库 hash 核验；未安装到真机。
 - Release APK、AAB、universal ABI 包和正式签名未验证。
 - 未在 macOS/Xcode 编译 iOS。
 - 未做 Android/iOS 真机、飞行模式、SAF/UIDocumentPicker、返回手势、系统打印 PDF、旋转、安全区、TalkBack/VoiceOver 验收。
