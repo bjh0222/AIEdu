@@ -782,6 +782,36 @@ def apply_profile_corrections(output, corrections, invalid_samples):
     return result
 
 
+def _profile_gap_value(container, message):
+    if isinstance(container, list):
+        return [*container, message] if message not in container else container
+    if isinstance(container, str):
+        return container if message in container else f"{container}\n{message}"
+    return [message]
+
+
+def _record_missing_import_representative(part, kind, research_count):
+    """Keep valid research context while disclosing the missing imported sample."""
+    message = (
+        f"No imported {kind} representative quote could be bound. "
+        "Research-context examples remain context only and do not establish "
+        "the imported material's difficulty, item style or professional quality."
+    )
+    part["representative_samples"] = []
+    part["limitations"] = _profile_gap_value(part.get("limitations"), message)
+    part["unknown"] = _profile_gap_value(part.get("unknown"), message)
+    coverage = part.get("coverage")
+    if isinstance(coverage, dict):
+        coverage["gaps"] = _profile_gap_value(coverage.get("gaps"), message)
+    elif isinstance(coverage, (list, str)):
+        part["coverage"] = _profile_gap_value(coverage, message)
+    part["import_source_gap"] = {
+        "reason": "IMPORTED_REPRESENTATIVE_SAMPLE_MISSING",
+        "kind": kind,
+        "research_context_sample_count": research_count,
+    }
+
+
 def bind_profile(output, materials, rubric_ref, research_sources=None):
     output = deepcopy(output)
     if not isinstance(output, dict) or not all(isinstance(output.get(k), dict) for k in ("knowledge", "proposition")):
@@ -815,12 +845,16 @@ def bind_profile(output, materials, rubric_ref, research_sources=None):
             imported.append(sample)
         if invalid:
             raise DomainError("IMPORT_PROFILE_SOURCE_UNBOUND", 422, kind=kind, invalid_samples=invalid)
-        if not imported:
+        if not imported and not research_examples:
+            # Unreachable for the current non-empty sample contract, retained as
+            # a defensive fail-closed guard if that contract changes.
             raise DomainError("IMPORT_PROFILE_NO_IMPORTED_REPRESENTATIVE", 422)
         part["representative_samples"] = imported
         if research_examples:
             part["research_context_examples"] = research_examples
             part["normalization"] = "bound_research_examples_relocated_without_rewriting_or_omission"
+        if not imported:
+            _record_missing_import_representative(part, kind, len(research_examples))
     return {**output, "profile_id": "understanding-"+digest([s["source_hash"] for s in materials])[:24],
         "version": 1, "rubric_ref": rubric_ref, "material_refs": [{k: s[k] for k in ("source_id", "source_hash")} for s in materials],
         "calibration_status": "not_calibrated", "difficulty_type": "observable_features_not_psychometric", "aggregate_score": None, "threshold": None}
@@ -880,6 +914,30 @@ def research_scopes_for_context(context):
         "exercise", "exam", "exam_paper",
     }
     return ["knowledge", "proposition"] if item_bearing else ["knowledge"]
+
+
+def validate_research_screening(candidates, decisions):
+    """Validate one screening decision per unique candidate identity.
+
+    Discovery keeps duplicate occurrences so their provenance remains visible,
+    but screening consumes the deduplicated identity once. Requiring one row per
+    occurrence rejected otherwise complete provider output whenever a search
+    result appeared in more than one query.
+    """
+    if not isinstance(decisions, list):
+        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    expected = {candidate["candidate_id"] for candidate in candidates}
+    decision_ids = [decision.get("candidate_id") if isinstance(decision, dict) else None
+                    for decision in decisions]
+    if (len(decisions) != len(expected)
+            or len(set(decision_ids)) != len(decision_ids)
+            or set(decision_ids) != expected
+            or any(not isinstance(decision, dict)
+                   or decision.get("decision") not in {"include", "exclude"}
+                   or not decision.get("reason")
+                   for decision in decisions)):
+        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    return decisions
 
 
 def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None):
@@ -989,11 +1047,7 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
         "papers AND the formal official education framework. Metadata/abstract is discovery, not fulltext evidence. Prefer EuropePMC open fullTextXML for reading. "
         "Choose up to five non-duplicate relevant sources; do not include merely to reach a number. "
         + screening_instruction, provider_factory)
-    decisions = screened.get("decisions", [])
-    expected = {c["candidate_id"] for c in candidates}
-    if (len(decisions) != len(candidates) or {d.get("candidate_id") for d in decisions} != expected
-            or any(d.get("decision") not in {"include", "exclude"} or not d.get("reason") for d in decisions)):
-        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    decisions = validate_research_screening(candidates, screened.get("decisions", []))
     sources, attempts = [], []
     for decision in decisions:
         if decision["decision"] != "include":

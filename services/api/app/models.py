@@ -207,6 +207,35 @@ class TutorialVersion(Base):
     operation_id = Column(String(128), nullable=True, unique=True)
 
 
+class ReaderDevice(Base, TimestampMixin):
+    """A paired, read-only Reader client scoped to the current owner database."""
+
+    __tablename__ = "reader_devices"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    owner_id = Column(String(36), default="task_owner", index=True)
+    name = Column(String(120), default="Reader")
+    platform = Column(String(30), default="android")
+    token_hash = Column(String(64), unique=True, index=True)
+    scopes = Column(Text, default='["reader:sync"]')
+    revoked_at = Column(String(40), default="")
+    last_seen_at = Column(String(40), default="")
+    paired_at = Column(String(40), default=lambda: _now().isoformat())
+
+
+class ReaderPairingCode(Base):
+    """Short-lived one-time code exchanged for an owner-scoped device token."""
+
+    __tablename__ = "reader_pairing_codes"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    owner_id = Column(String(36), default="task_owner", index=True)
+    code_hash = Column(String(64), unique=True, index=True)
+    expires_at = Column(String(40), default="")
+    used_at = Column(String(40), default="")
+    created_at = Column(String(40), default=lambda: _now().isoformat())
+
+
 class PracticeTask(Base, TimestampMixin):
     __tablename__ = "practice_tasks"
 

@@ -218,7 +218,7 @@ def verify(run_id, worker, epoch, state, package, units, provider_factory=None, 
             "Unit title/role are the actual frozen layout; do not infer absent block metadata. "
             "Apply the frozen output_design first, then only applicable format-spec defaults. Distinguish a planned unit/chapter from its required subsection headings: "
             "The source-hash-validated presentation_contracts override ONLY wrapper-owned render details: "
-            "system H2 chapter headings and labeled safe GFM checkboxes are valid; template body headings begin at H3. "
+            "system H2 chapter headings and the wrapper-projected right-aligned judgement checkbox are valid; template body headings begin at H3. "
             "Do not interpret a raw model-body heading ban as a ban on that wrapper-owned chapter heading. "
             "Selection metadata such as excluded_keywords is not a bound-template content ban. "
             "For task.original_requirements assess EVERY original content requirement, including requested level and per-category quantity. "

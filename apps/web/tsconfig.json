@@ -82,7 +82,13 @@
     ".next-reader-b-splash/types/**/*.ts",
     ".next-reader-b-splash/dev/types/**/*.ts",
     ".next-agent-a/types/**/*.ts",
-    ".next-agent-a/dev/types/**/*.ts"
+    ".next-agent-a/dev/types/**/*.ts",
+    ".next-e2e-reader-chat/types/**/*.ts",
+    ".next-e2e-reader-chat/dev/types/**/*.ts",
+    ".next-e2e-chat/types/**/*.ts",
+    ".next-e2e-chat/dev/types/**/*.ts",
+    ".next-e2e-judgement-final/types/**/*.ts",
+    ".next-e2e-judgement-final/dev/types/**/*.ts",
   ],
   "exclude": [
     "node_modules"

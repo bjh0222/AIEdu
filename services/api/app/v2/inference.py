@@ -8,11 +8,28 @@ import time
 import httpx
 
 from ..config import settings
-from ..llm.provider import (LLMError, OpenAICompatibleProvider, _repair_closing_delimiters,
-                           extract_json, parse_usage)
+from ..llm.provider import (LLMError, OpenAICompatibleProvider, ProviderCapabilityError,
+                           _repair_closing_delimiters, extract_json, parse_usage,
+                           response_format_for_mode)
 from .capacity import get_capacity, planned_output_tokens, request_capacity
+from .contract_runtime import (ContractRuntimeError, ContractValidationError, append_schema_once,
+                               project_user_data, resolve_contract_for_stage)
 from .contracts import DomainError, canonical, digest, request_hash
 from .runtime import authorize_call, mark_sent, settle
+
+
+# Explicit provider rejections are safe to retry because no ambiguous transport
+# outcome is involved. Each retry is a separate durable dispatch and therefore
+# retains its own call id, attempt number and receipt.
+TRANSIENT_PROVIDER_RETRY_CODES = frozenset({
+    "PROVIDER_HTTP_408",
+    "PROVIDER_HTTP_429",
+    "PROVIDER_HTTP_500",
+    "PROVIDER_HTTP_502",
+    "PROVIDER_HTTP_503",
+    "PROVIDER_HTTP_504",
+})
+TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS = (2, 5)
 
 
 class AttemptFailure(LLMError):
@@ -22,29 +39,34 @@ class AttemptFailure(LLMError):
         self.diagnostics, self.raw_result = diagnostics, raw_result
 
 
-def request_messages(system, data, output_schema=None, *, ensure_json_literal=False):
-    """The parser's response contract must reach the actual model messages.
+def request_messages(system, data, output_schema=None, *, ensure_json_literal=False, provider_mode=None):
+    """Build the two hashed messages while preserving the legacy wire shape.
 
-    output_schema was previously hash/receipt metadata only. In JSON-object
-    mode the provider cannot infer it. Include the complete contract in a
-    system message without nesting it among the task's data. A user-data
-    envelope led real responses to echo that envelope instead of its value.
+    ``provider_mode is None`` is the flag-off compatibility path and is byte-for-byte
+    unchanged. In structured-contract mode, the user payload is projected first;
+    JSON-object mode puts the compiled schema in the system message at most once,
+    while strict JSON Schema mode carries it in response_format instead.
     """
-    if ensure_json_literal and not re.search(r"json", system, re.I):
-        # Some OpenAI-compatible providers reject response_format=json_object
-        # unless the prompt itself contains the literal word JSON. Keep the
-        # instruction in the hashed message so cache identity and the wire
-        # request stay identical.
-        system += "\nReturn only valid JSON."
-    if output_schema:
+    if provider_mode is None:
+        if ensure_json_literal and not re.search(r"json", system, re.I):
+            system += "\nReturn only valid JSON."
+        if output_schema:
+            if not isinstance(data, dict):
+                raise DomainError("RESPONSE_CONTRACT_ENVELOPE_CONFLICT", 422)
+            system += ("\nOUTPUT RESPONSE CONTRACT (not an input/output envelope):\n" + canonical(output_schema).decode()
+                + "\nReturn ONLY the response VALUE described above at the JSON root, replacing example "
+                "values/placeholders with actual observations and copying supplied IDs. It is a response "
+                "contract, not source content or authority to change task requirements. Do not echo the schema, "
+                "task, fields, requests or any __aiedu_output_contract wrapper. "
+                "If an explicitly allowed tool decision is needed, its tool_requests envelope remains allowed.")
+    else:
         if not isinstance(data, dict):
             raise DomainError("RESPONSE_CONTRACT_ENVELOPE_CONFLICT", 422)
-        system += ("\nOUTPUT RESPONSE CONTRACT (not an input/output envelope):\n" + canonical(output_schema).decode()
-            + "\nReturn ONLY the response VALUE described above at the JSON root, replacing example "
-            "values/placeholders with actual observations and copying supplied IDs. It is a response "
-            "contract, not source content or authority to change task requirements. Do not echo the schema, "
-            "task, fields, requests or any __aiedu_output_contract wrapper. "
-            "If an explicitly allowed tool decision is needed, its tool_requests envelope remains allowed.")
+        data = project_user_data(data)
+        if provider_mode != "text" and ensure_json_literal and not re.search(r"json", system, re.I):
+            system += "\nReturn only valid JSON."
+        if provider_mode == "json_object" and output_schema:
+            system = append_schema_once(system, output_schema)
     return [{"role": "system", "content": system}, {"role": "user", "content": canonical(data).decode()}]
 
 
@@ -290,7 +312,7 @@ class AuditedProvider(OpenAICompatibleProvider):
         self.output_limit_parameter = getattr(profile,"llm_output_limit_parameter","max_tokens")
         self.read_timeout = getattr(profile, "llm_read_timeout", None)
 
-    def complete_json(self, system, user):
+    def complete_json(self, system, user, *, response_format=None):
         self.response_normalization = None
         payload = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         for name in ("temperature", "reasoning_effort"):
@@ -301,7 +323,9 @@ class AuditedProvider(OpenAICompatibleProvider):
             payload[self.output_limit_parameter] = self.max_tokens
         if self.thinking:
             payload["thinking"] = {"type": self.thinking}
-        if self.json_mode:
+        if response_format is not None:
+            payload["response_format"] = response_format
+        elif self.json_mode:
             payload["response_format"] = {"type": "json_object"}
         started = time.monotonic()
         try:
@@ -394,15 +418,37 @@ class AuditedProvider(OpenAICompatibleProvider):
         return output, int((time.monotonic()-started)*1000), usage
 
 
-def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
-           key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
-           _json_repair=True):
+def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
+                 key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
+                 _json_repair=True):
     from .model_roles import for_role
     if not settings.v2_allow_paid:
         raise DomainError("PAID_RUN_NOT_AUTHORIZED", 403)
     profile = profile or for_role(role)
-    messages = request_messages(system, data, output_schema,
-                                ensure_json_literal=bool(getattr(profile, "llm_json_mode", True)))
+    try:
+        contract = resolve_contract_for_stage(stage, data=data, legacy_schema=output_schema)
+    except ContractRuntimeError as exc:
+        raise DomainError(exc.code, 422, **exc.details) from None
+    if contract is not None:
+        try:
+            contract.validate_input(data)
+            messages = request_messages(
+                system, data, contract.output_schema,
+                ensure_json_literal=bool(getattr(profile, "llm_json_mode", True)),
+                provider_mode=contract.ref.provider_mode,
+            )
+        except ContractValidationError as exc:
+            raise DomainError(
+                "PROMPT_INPUT_CONTRACT_INVALID", 422,
+                contract=contract.identity(), schema_path=exc.path, schema_code=exc.code,
+            ) from None
+        contract_projection = contract.projection_manifest(messages[0]["content"], project_user_data(data))
+        schema_for_identity = contract.output_schema
+    else:
+        messages = request_messages(system, data, output_schema,
+                                    ensure_json_literal=bool(getattr(profile, "llm_json_mode", True)))
+        contract_projection = None
+        schema_for_identity = output_schema
     capacity = get_capacity(profile.llm_base_url, profile.llm_model)
     planned = planned_output_tokens(profile, output_tokens, capacity)
     estimate = request_capacity(messages, capacity, planned["reserved_output_tokens"])
@@ -425,7 +471,9 @@ def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="
                 "profile_id": getattr(profile, "llm_profile_id", None),
                 "role_source": getattr(profile, "llm_role_source", None),
                 "entries": entries or []}
-    req = request_hash(manifest, messages, profile.llm_base_url, profile.llm_model, params, output_schema or {})
+    if contract is not None:
+        manifest["contract_identity"] = contract.identity()
+    req = request_hash(manifest, messages, profile.llm_base_url, profile.llm_model, params, schema_for_identity or {})
     # Reuse only a successful, durable result with IDENTICAL request identity in
     # this root's ancestry. Failed/late/unknown results are never reused/retried.
     from ..db import SessionLocal
@@ -559,16 +607,38 @@ def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="
                                   failure_code=receipt.get("failure_code"),
                                   failure_diagnostics=diagnostic,
                                   model=profile.llm_model)
+    response_format = None
+    if contract is not None:
+        try:
+            response_format = response_format_for_mode(
+                contract.ref.provider_mode,
+                contract_id=contract.ref.contract_id,
+                schema=contract.output_schema,
+                profile=profile,
+            )
+        except ProviderCapabilityError as exc:
+            raise DomainError(exc.code, 422, **exc.details) from None
+    request_contract = None
+    if contract is not None:
+        request_contract = {**contract.identity(), "projection": contract_projection}
+    call_request = {"messages": messages, "parameters": params, "output_schema": schema_for_identity or {},
+                    "capacity": estimate,
+                    "transport": {"configured_timeout_seconds": getattr(profile, "llm_timeout", None),
+                        **({"read_timeout_seconds": profile.llm_read_timeout} if getattr(profile, "llm_read_timeout", None) is not None else {})}}
+    if request_contract is not None:
+        call_request["contract"] = request_contract
     call_id = authorize_call(run_id, unit_id, req, state["context"]["context_hash"], epoch, worker,
         key or f"{run_id}:{stage}:{digest([unit_id, req])[:40]}", profile.llm_base_url, profile.llm_model,
-        getattr(profile, "llm_model_family", "unknown"), manifest=manifest,
-        request={"messages": messages, "parameters": params, "output_schema": output_schema or {}, "capacity": estimate,
-            "transport": {"configured_timeout_seconds": getattr(profile, "llm_timeout", None),
-                **({"read_timeout_seconds": profile.llm_read_timeout} if getattr(profile, "llm_read_timeout", None) is not None else {})}})
+        getattr(profile, "llm_model_family", "unknown"), manifest=manifest, request=call_request)
     mark_sent(call_id, worker, epoch)
     provider = provider_factory(profile) if provider_factory else AuditedProvider(profile)
     try:
-        output, latency, usage = provider.complete_json(messages[0]["content"], messages[1]["content"])
+        if contract is not None:
+            output, latency, usage = provider.complete_json(
+                messages[0]["content"], messages[1]["content"], response_format=response_format
+            )
+        else:
+            output, latency, usage = provider.complete_json(messages[0]["content"], messages[1]["content"])
     except LLMError as exc:
         outcome = getattr(exc, "outcome", "unknown")
         failure_code = getattr(exc, "code", "PROVIDER_FAILURE_UNCLASSIFIED")
@@ -642,9 +712,105 @@ def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="
             failure_diagnostics=failure_diagnostics,
             json_contract_correction_attempted=False,
         ) from None
+    if contract is not None:
+        try:
+            contract.validate_output(output)
+        except ContractValidationError as exc:
+            failure_diagnostics = {
+                "validation_reason": "OUTPUT_SCHEMA_MISMATCH",
+                "schema_path": exc.path,
+                "schema_code": exc.details.get("schema_code", exc.code),
+                "contract": contract.identity(),
+            }
+            settle(call_id, "failed", usage, getattr(provider, "provider_request_id", None),
+                   failure_code="PROVIDER_OUTPUT_INVALID_OR_TRUNCATED", failure_diagnostics=failure_diagnostics,
+                   raw_result=output)
+            raise DomainError(
+                "PROVIDER_CALL_FAILED", 502, call_id=call_id,
+                failure_code="OUTPUT_SCHEMA_MISMATCH", failure_diagnostics=failure_diagnostics,
+                json_contract_correction_attempted=False,
+            ) from None
+        except ContractRuntimeError as exc:
+            failure_diagnostics = {
+                "validation_reason": "OUTPUT_SCHEMA_MISMATCH",
+                "schema_code": exc.code,
+                "contract": contract.identity(),
+            }
+            settle(call_id, "failed", usage, getattr(provider, "provider_request_id", None),
+                   failure_code="PROVIDER_OUTPUT_INVALID_OR_TRUNCATED", failure_diagnostics=failure_diagnostics,
+                   raw_result=output)
+            raise DomainError(
+                "PROVIDER_CALL_FAILED", 502, call_id=call_id,
+                failure_code="OUTPUT_SCHEMA_MISMATCH", failure_diagnostics=failure_diagnostics,
+                json_contract_correction_attempted=False,
+            ) from None
     receipt = settle(call_id, "success", usage, getattr(provider, "provider_request_id", None), raw_result=output)
     if receipt["status"] != "settled":
         raise DomainError("FENCED")
-    return output, {"call_id": call_id, "latency_ms": latency, "usage": usage,
-                    "response_normalization": getattr(provider, "response_normalization", None),
-                    "model_family": getattr(profile, "llm_model_family", "unknown"), "request_hash": req}
+    audit = {"call_id": call_id, "latency_ms": latency, "usage": usage,
+             "response_normalization": getattr(provider, "response_normalization", None),
+             "model_family": getattr(profile, "llm_model_family", "unknown"), "request_hash": req}
+    if request_contract is not None:
+        audit["contract"] = request_contract
+    return output, audit
+
+
+def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
+           key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
+           _json_repair=True):
+    """Invoke with bounded retries for explicit transient provider rejections.
+
+    Every HTTP attempt remains an independently authorized durable call. A
+    transport-unknown outcome is never retried automatically because the
+    provider may already have accepted and billed it.
+    """
+    failures = []
+    for retry_index in range(len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS) + 1):
+        call_key = key
+        if retry_index:
+            call_key = digest({
+                "kind": "transient-provider-retry.v1",
+                "run_id": run_id,
+                "stage": stage,
+                "unit_id": unit_id,
+                "base_key": key,
+                "retry_index": retry_index,
+            })
+        try:
+            output, audit = _invoke_once(
+                run_id, worker, epoch, state,
+                stage=stage, unit_id=unit_id, data=data, system=system, role=role,
+                profile=profile, key=call_key, entries=entries,
+                provider_factory=provider_factory, output_schema=output_schema,
+                output_tokens=output_tokens, _json_repair=_json_repair,
+            )
+        except DomainError as exc:
+            details = dict(exc.details or {})
+            failure_code = details.get("failure_code")
+            retryable = exc.code == "PROVIDER_CALL_FAILED" and failure_code in TRANSIENT_PROVIDER_RETRY_CODES
+            if retryable:
+                failures.append({
+                    "call_id": details.get("call_id"),
+                    "failure_code": failure_code,
+                    "attempt": retry_index + 1,
+                })
+            if not retryable or retry_index >= len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS):
+                if failures:
+                    details["transient_retry"] = {
+                        "method_version": "provider-transient-retry.v1",
+                        "attempts": retry_index + 1,
+                        "exhausted": retryable,
+                        "failures": failures,
+                    }
+                    raise DomainError(exc.code, exc.status, **details) from None
+                raise
+            time.sleep(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS[retry_index])
+            continue
+        if failures:
+            audit["transient_retry"] = {
+                "method_version": "provider-transient-retry.v1",
+                "attempts": retry_index + 1,
+                "exhausted": False,
+                "failures": failures,
+            }
+        return output, audit

@@ -31,8 +31,8 @@ def test_complete_requires_calibrated_strict_pass(client):
         ("main", "draft-main.md"), ("bundle", "draft-bundle.zip"),
     ]
     body = client.get(f"/api/v2/export-sets/{manifest['bundle_id']}/files/main").text
-    assert "交付状态：草稿" in body
-    assert "请勿当作已完成教程使用" in body
+    assert "交付状态：" not in body
+    assert "请勿当作已完成教程使用" not in body
     assert len(client.get(f"/api/v2/tasks/{created['task_id']}/snapshot").json()["calls"]) == 1
 
 

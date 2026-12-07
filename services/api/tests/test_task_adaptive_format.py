@@ -66,6 +66,7 @@ def test_item_spec_packages_preserve_three_blank_lines_between_essay_questions(s
     from app.v2.spec_packages import build_package
     package = build_package("math_logic", "微积分", scene)
     assert "相邻解答题、证明题、综合题及其它主观题之间固定保留3个空行" in package["spec"]["required_rules"]
+    assert "题末到答案标题共6个换行符" in package["spec"]["required_rules"] or "题末到答案标题共 6 个换行符" in package["spec"]["required_rules"]
 
 
 @pytest.mark.parametrize("fault,code", [("quantity", "TASK_ITEM_QUANTITY_MISMATCH"), ("form", "TASK_QUESTION_FORM_MISMATCH"),
@@ -108,6 +109,9 @@ def test_document_end_answers_are_projection_of_exact_coupled_items():
     answers = document_end_answers([unit])
     assert "参考答案" in answers and answers.count("合成的完整关键推导") == 3
     assert "合成大题" not in answers
+    from app.v2.format_runtime import normalize_answer_heading_gap
+    combined = normalize_answer_heading_gap(render_unit_items(unit["items"], unit) + "\n\n" + answers)
+    assert "\n" * 6 + "### 参考答案" in combined
 
 
 def test_inline_answers_follow_each_item_without_separate_answer_section():
@@ -694,3 +698,8 @@ def test_replan_rejects_stale_current_version_before_any_generation(client):
     with pytest.raises(DomainError, match="VERSION_MISMATCH"):
         resume(snap["run_id"], Resume(expected_revision=snap["state_revision"], checkpoint_hash=snap["checkpoint_hash"],
             replan=True, acknowledge_new_generation=True), "stale-replan")
+
+def test_item_schema_declares_integer_dependency_depth():
+    from app.v2.adaptive_format import item_schema
+    schema = item_schema({"artifact_role": "exercise"})
+    assert schema["items"][0]["difficulty_basis"]["dependency_depth"] == 2

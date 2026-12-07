@@ -234,6 +234,8 @@ def mutate_input(task_id, payload, key, confirmation=False):
 
 
 def start_run(task_id, payload, key, automatic=False, envelope=None):
+    from .feature_modes import validate_feature_modes
+    validate_feature_modes()
     body = digest(payload.model_dump() if envelope is None else {"payload":payload.model_dump(),"envelope":envelope})
     with write() as db:
         obj = goal(db, task_id)
@@ -296,7 +298,12 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         quality_profile = normalize_quality_profile(default_profile)
         criterion_default = quality_profile["id"] != CORRECTNESS_ONLY_V1
         automatic_repair = quality_layers is not None and payload.mode == "configured"
-        planning_pending = payload.mode == "configured" and (
+        canary_direct_bc = (
+            payload.mode == "configured"
+            and os.getenv("AIEDU_ENABLE_CANARY_DIRECT_BC", "0").strip().lower() in {"1", "true", "yes", "on"}
+            and requested_policy.get("canary_direct_bc") is True
+        )
+        planning_pending = payload.mode == "configured" and not canary_direct_bc and (
             adaptive
             or automatic
             or bool(requested_policy.get("structured_arrangement", False))
@@ -313,6 +320,7 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                                              quality_profile=quality_profile), "mode": payload.mode,
                   "artifact_id": artifact_id, "version_id": None, "stages": {}, "stop_reason": None,
                   "intent_pending": planning_pending, "automatic": automatic,
+                  "canary_direct_bc": canary_direct_bc,
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
         frozen["quality_protocol"] = review_protocol_manifest(quality_profile)

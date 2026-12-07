@@ -435,7 +435,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
       <RunEvidence taskId={taskId} runId={run.run_id} />
 
       {exportOpen && exportBinding && (
-        <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} binding={exportBinding} versionLabel="当前版本" deliveryDecision={run.delivery_decision} refresh={refresh} />
+        <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} binding={exportBinding} versionLabel="当前版本" title={title} deliveryDecision={run.delivery_decision} refresh={refresh} />
       )}
     </>
   );

@@ -811,7 +811,7 @@ export default function Reader({ taskId }: { taskId: string }) {
       </Drawer>
 
       {read?.export_binding && (
-        <ExportDialog key={`${read.artifact_id}:${read.version_id}`} open={exportOpen} onClose={() => setExportOpen(false)} binding={read.export_binding} versionLabel={versionLabel} deliveryDecision={run.delivery_decision} refresh={refresh} />
+        <ExportDialog key={`${read.artifact_id}:${read.version_id}`} open={exportOpen} onClose={() => setExportOpen(false)} binding={read.export_binding} versionLabel={versionLabel} title={title} deliveryDecision={run.delivery_decision} refresh={refresh} />
       )}
     </div>
   );

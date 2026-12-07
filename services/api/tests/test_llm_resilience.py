@@ -109,21 +109,47 @@ def test_provider_surfaces_rejection_reason(monkeypatch):
 def test_provider_rejects_truncated_output(monkeypatch):
     from app.llm import provider as provider_mod
 
-    resp = _Resp(200, {"choices": [{"message": {"content": '{"a": 1'}, "finish_reason": "length"}]})
+    resp = _Resp(200, {
+        "choices": [{"message": {"content": '{"a": 1'}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    })
     monkeypatch.setattr(provider_mod.httpx, "post", lambda *a, **k: resp)
     with pytest.raises(provider_mod.LLMError) as excinfo:
         _provider().complete_json("system", "user")
     assert "截断" in str(excinfo.value)
+    assert excinfo.value.usage["total_tokens"] == 15
+    assert excinfo.value.finish_reason == "length"
 
 
 def test_provider_rejects_empty_content(monkeypatch):
     from app.llm import provider as provider_mod
 
-    resp = _Resp(200, {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]})
+    resp = _Resp(200, {
+        "choices": [{"message": {"content": ""}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 0, "total_tokens": 10},
+    })
     monkeypatch.setattr(provider_mod.httpx, "post", lambda *a, **k: resp)
     with pytest.raises(provider_mod.LLMError) as excinfo:
         _provider().complete_json("system", "user")
     assert "空内容" in str(excinfo.value)
+    assert excinfo.value.usage["total_tokens"] == 10
+    assert excinfo.value.retryable is True
+
+
+def test_provider_keeps_usage_when_json_is_unparseable(monkeypatch):
+    from app.llm import provider as provider_mod
+
+    resp = _Resp(200, {
+        "choices": [{"message": {"content": '{"answer": "unterminated'}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 21, "completion_tokens": 8, "total_tokens": 29},
+    })
+    monkeypatch.setattr(provider_mod.httpx, "post", lambda *a, **k: resp)
+    with pytest.raises(provider_mod.LLMError) as excinfo:
+        _provider().complete_json("system", "user")
+    assert excinfo.value.retryable is True
+    assert excinfo.value.http_status == 200
+    assert excinfo.value.finish_reason == "stop"
+    assert excinfo.value.usage["total_tokens"] == 29
 
 
 def test_parse_error_message_exposes_tail_and_length():

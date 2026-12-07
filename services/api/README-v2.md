@@ -18,7 +18,7 @@ python -m venv "$env:LOCALAPPDATA\AI Edu 2.0\venv"
 ./scripts/start-backend-v2.ps1 -AllowPaid
 ~~~
 
-Windows 若 C: 虚拟化别名安装报 WinError 17，改用新环境的实际解析路径，不改旧环境。默认监听 127.0.0.1:8010；数据/材料/blob/配置在 %LOCALAPPDATA%/AI Edu 2.0，不导入原库、不重启旧服务。
+Windows 若 C: 虚拟化别名安装报 WinError 17，改用新环境的实际解析路径，不改旧环境。默认监听 0.0.0.0:8010 以允许同一私有局域网内的 Reader 配对/同步；普通 owner API 仍受 Host/Origin/会话/CSRF 校验。数据/材料/blob/配置在 %LOCALAPPDATA%/AI Edu 2.0，不导入原库、不重启旧服务。
 
 ## 桌面一键入口
 
@@ -54,7 +54,7 @@ GPT推理输出预留按[官方Chat参数](https://developers.openai.com/api/ref
 
 A先消费完整自然语言、冻结材料及同一profile/rubric，任务自适应路径由A决定分类与布局、每组数量/形式/目标难度和模板适用性，冻结output_design交B/C/整改/阅读与导出共同消费；原规范和来源bytes不改。仅legacy冻结路径仍作原layout匹配与一次校正。普通worker完整C后接入C优化skill→B整题/整单元/关联单元候选→完整复验，固定完成版recheck不重新生成。候选引入逐维负面、降低已有诊断锚点或丢失satisfied观察时拒绝覆盖最佳草稿；这是一道保守的候选保护，不把模型观察升级为confirmed事实。无进展、轮次不足或缺独立外证时保留草稿和具体停止原因，不宣称最终质量通过。demo与旧任务保持原冻结语义，不因升级自动收费；显式replan须确认新生成、保留旧版本/回执/祖先账务。
 
-下载按规范将全部章节合入一份主Markdown；只有冻结制品角色确有独立答案时另给一份答案投影，不按章节拆文件。最终交付门同时要求完整制品、必需检查settled且显式pass、无阻断、profile有效及既定校准资格；其它版本只能显式下载有警示的草稿。预览和重复下载不发模型调用。动作回执not_found仍表示结果未知，不能解释为未执行或放开重复提交。
+下载按规范将全部章节合入一份主Markdown；只有冻结制品角色确有独立答案时另给一份答案投影，不按章节拆文件。最终交付门同时要求完整制品、必需检查settled且显式pass、无阻断、profile有效及既定校准资格；其它版本可在 UI/manifest 中明确标记为草稿后直接下载。下载出口提供 Markdown/PDF；PDF 使用 Reader 阅读版式和文字型打印。文件正文只包含固定版本的原文与固定题答投影，不硬编码交付状态、质量、校准或 demo 等附加说明。预览和重复下载不发模型调用。动作回执not_found仍表示结果未知，不能解释为未执行或放开重复提交。
 
 中文文件名使用 `X-Filename-UTF8: encodeURIComponent(filename)`（原 X-Filename ASCII 合同保留）；服务端解码一次再做路径/扩展名检查。`capabilities.materials.resource_policy_status` 为 ready/unavailable，reason只暴露错误码，不暴露私有策略路径。ready只表示策略有效，实际磁盘/解析仍可能失败。
 

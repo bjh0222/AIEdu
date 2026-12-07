@@ -64,6 +64,38 @@ def test_composite_answer_role_is_canonicalized_and_dependencies_are_bound():
     assert plan["units"][1]["depends_on"] == [plan["units"][0]["unit_id"]]
 
 
+def test_item_task_can_use_declared_book_level_integration_summary():
+    from app.v2.adaptive_format import apply_design
+
+    exercise = _unit("20题练习", role="exercise")
+    summary = _unit("方法总结", role="book_level", depends=["20题练习"])
+    arrangement = _arrangement([exercise, summary])
+    arrangement["content"]["integration_plan"] = {
+        "required": True,
+        "decision_basis": "The user explicitly asks for a method summary after the items.",
+        "whole_tutorial_summary": True,
+        "sections": [{
+            "title": "方法总结",
+            "kind": "whole_tutorial_summary",
+            "covers_titles": ["20题练习"],
+            "required_content": ["Summarize the methods actually used by the generated items."],
+            "rationale": "The complete request requires a final method summary.",
+        }],
+    }
+    plan = apply_design(_context(), {"units": []}, arrangement, [])
+    assert [u["artifact_role"] for u in plan["units"]] == ["exercise", "book_level"]
+    assert plan["units"][1]["integration_section"]["title"] == "方法总结"
+    assert plan["units"][1]["depends_on"] == [plan["units"][0]["unit_id"]]
+
+
+def test_undeclared_book_level_is_not_guessed_for_item_task():
+    from app.v2.adaptive_format import apply_design
+    from app.v2.contracts import DomainError
+
+    with pytest.raises(DomainError, match="ADAPTIVE_ARTIFACT_ROLE_UNBOUND"):
+        apply_design(_context(), {"units": []}, _arrangement([_unit("孤立总结", role="book_level")]), [])
+
+
 def test_unknown_adaptive_role_is_not_guessed():
     from app.v2.adaptive_format import apply_design
     from app.v2.contracts import DomainError

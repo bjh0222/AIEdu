@@ -184,3 +184,49 @@ def test_dimension_comparison_is_identity_bound_and_unknown_is_not_zero():
     assert diagnostic_regressions(report("violated", 1), report("violated", 0))
     assert not diagnostic_regressions(report("undecidable"), report("satisfied", 2))
     assert not diagnostic_regressions(report("violated", 1), report("violated", 1))
+
+def _start_direct_bc_canary(client, monkeypatch, *, enabled: bool):
+    from app.config import settings
+    from app.v2.contracts import Confirmation, StartRun, TaskInput
+    from app.v2.tasks import create_task, mutate_input, start_run
+
+    monkeypatch.setattr(settings, "v2_allow_paid", True)
+    monkeypatch.setenv("AIEDU_ENABLE_CANARY_DIRECT_BC", "1" if enabled else "0")
+    created = create_task(TaskInput(
+        title="direct B-C synthetic",
+        raw_input="生成1个单元、2道解答题。",
+        domain_key="math_logic",
+        requested_artifacts=["exercise"],
+        execution_policy={
+            "quality_profile": "correctness_only.v1",
+            "quality_loop": False,
+            "criterion_assessment": False,
+            "task_adaptive_format": False,
+            "structured_arrangement": False,
+            "canary_direct_bc": True,
+        },
+    ), str(uuid4()))
+    mutate_input(created["task_id"], Confirmation(
+        expected_revision=1, context_hash=created["context_hash"]), str(uuid4()), True)
+    return start_run(
+        created["task_id"],
+        StartRun(expected_revision=1, confirmed_context_hash=created["context_hash"], mode="configured"),
+        str(uuid4()),
+        automatic=True,
+    )
+
+
+def test_direct_bc_canary_is_env_gated_and_skips_A_planning(client, monkeypatch):
+    run = _start_direct_bc_canary(client, monkeypatch, enabled=True)
+    state, _ = state_of(run["run_id"])
+    assert state["canary_direct_bc"] is True
+    assert state["intent_pending"] is False
+    assert state["plan"]["units"]
+
+
+def test_direct_bc_canary_flag_is_ignored_without_service_opt_in(client, monkeypatch):
+    run = _start_direct_bc_canary(client, monkeypatch, enabled=False)
+    state, _ = state_of(run["run_id"])
+    assert state["canary_direct_bc"] is False
+    assert state["intent_pending"] is True
+    assert state["plan"]["units"] == []

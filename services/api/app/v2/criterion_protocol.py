@@ -6,10 +6,12 @@ content. Relational Q4 evidence requires the target endpoint as well as any peer
 Contract correction is bounded and cannot change already declared judgments or
 ratings to manufacture a pass. It never invokes a provider or changes storage.
 """
+import os
 import re
 from copy import deepcopy
 
 from .contracts import DomainError, canonical, digest, sha
+from .identity_contract import validate_identity
 from .review_contract import normalize_contract, prepare_review_output
 
 VERSION = "criterion-observation-protocol.v13"
@@ -221,6 +223,60 @@ def _rating(record, request, result):
     return value, True, result
 
 
+
+
+def _strict_identity_mode():
+    from .feature_modes import feature_enabled
+    return feature_enabled("strict_identity")
+
+
+def _identity_failure(result, *, request_id=None, clause_id=None):
+    details = {
+        "issues": [issue.as_dict() for issue in result.issues],
+        "missing_ids": list(result.missing_ids),
+        "duplicate_ids": list(result.duplicate_ids),
+        "extra_ids": list(result.extra_ids),
+        "unknown_ids": list(result.unknown_ids),
+        "empty_positions": list(result.empty_positions),
+        "missing_id_positions": list(result.missing_id_positions),
+        "empty_object_ids": list(result.empty_object_ids),
+    }
+    if request_id is not None:
+        details["request_id"] = request_id
+    if clause_id is not None:
+        details["clause_id"] = clause_id
+    raise DomainError(result.primary_code or "OUTPUT_IDENTITY_INVALID", 422, **details) from None
+
+
+def _validate_strict_identity(prepared, requests):
+    if not _strict_identity_mode():
+        return
+    expected = [request["request_id"] for request in requests]
+    top = validate_identity(
+        prepared,
+        expected,
+        known_ids=expected,
+        mode="array",
+        array_key="assessments",
+        item_key="request_id",
+    )
+    if not top.valid:
+        _identity_failure(top)
+    for request in requests:
+        row = top.by_id[request["request_id"]]
+        clauses = row.get("clauses")
+        clause_ids = list(request["criterion"].get("clauses") or [])
+        nested = validate_identity(
+            {"clauses": clauses},
+            clause_ids,
+            known_ids=clause_ids,
+            mode="array",
+            array_key="clauses",
+            item_key="clause_id",
+        )
+        if not nested.valid:
+            _identity_failure(nested, request_id=request["request_id"])
+
 def bind_observations(output, requests, fields, audit, unit_id, catalog=None):
     """Bind after local structural normalization; never infer content judgments.
 
@@ -233,8 +289,17 @@ def bind_observations(output, requests, fields, audit, unit_id, catalog=None):
     # leaves unknown shapes as explicit failures rather than crashing.
     prepared, normalization = prepare_review_output(output, catalog)
     raw = _rows(prepared)
-    raw, request_id_recovery = recover_single_miskeyed_request_id(raw, requests)
-    raw, dimension_clause_recovery = recover_single_dimension_clause_id(raw, requests)
+    strict_identity = _strict_identity_mode()
+    if strict_identity:
+        # Strict mode accepts only the exact frozen ID sets. Do not invoke
+        # either legacy recovery path: position- or single-candidate-based
+        # repair would turn an identity defect into an accepted observation.
+        _validate_strict_identity(prepared, requests)
+        request_id_recovery = None
+        dimension_clause_recovery = None
+    else:
+        raw, request_id_recovery = recover_single_miskeyed_request_id(raw, requests)
+        raw, dimension_clause_recovery = recover_single_dimension_clause_id(raw, requests)
     if dimension_clause_recovery is not None:
         prepared = {**prepared, "assessments": raw}
         normalization = {**normalization, "dimension_clause_recovery": dimension_clause_recovery} \
@@ -693,6 +758,17 @@ def correct_observations(data, output, audit, unit_id, invoke_correction):
         corrected = bind_observations(
             restored, payload["requests"], payload["fields"], new_audit, unit_id,
             payload.get("evidence_catalog") if isinstance(payload.get("evidence_catalog"), list) else catalog)
+        from .feature_modes import feature_enabled
+        if feature_enabled("correction_guard"):
+            protected_ids = [
+                row["request_id"] for row in current["rows"]
+                if row.get("processing_status") == "complete"
+            ]
+            validate_protected_rows(
+                current["rows"], corrected["rows"], protected_ids,
+                item_key="request_id", array_key="rows",
+                compared_fields=("processing_status", "result", "rating", "clauses"),
+            )
         merged = merge_correction(current, corrected, payload, restorations=restorations,
                                   provider_output_hash=provider_output_hash)
         history.extend(merged["execution_corrections"])

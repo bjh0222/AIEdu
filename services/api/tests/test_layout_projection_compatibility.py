@@ -19,7 +19,7 @@ def fixture_unit():
             'artifact_roles': ['exercise', 'answer'], 'format_contract': EXERCISE_LAYOUT, 'items': items}
 
 
-@pytest.mark.parametrize('version', [1, 2, 3])
+@pytest.mark.parametrize('version', [1, 2, 3, 4])
 def test_exact_historical_layout_keeps_original_bytes_and_rejects_edits(version):
     from app.v2.format_runtime import check_layout
     from app.v2.items import render_unit_items
@@ -30,6 +30,7 @@ def test_exact_historical_layout_keeps_original_bytes_and_rejects_edits(version)
     assert ('答案：答案：' in unit['body']) == (version < 3)
     assert ('解析：解析：' in unit['body']) == (version < 3)
     assert ('- [ ]\n' in unit['body']) == (version == 1)
+    assert ('\n' * 6 + '### 参考答案' in unit['body']) == (version >= 4)
     for old, new in [('**1.**', '**99.**'), ('### 参考答案', '### 答案被删改'),
                      ('合成判断题。', 'different question'), ('正确', 'incorrect answer')]:
         changed = {**unit, 'body': unit['body'].replace(old, new, 1)}
@@ -42,15 +43,46 @@ def test_exact_historical_layout_keeps_original_bytes_and_rejects_edits(version)
         assert not check_layout({**unit, 'layout_projection_version': 3})
 
 
+def test_answer_gap_normalizer_keeps_five_blank_lines_and_ignores_fences():
+    from app.v2.format_runtime import normalize_answer_heading_gap
+    raw = '```md\n### 参考答案\n```\n\n题末\n\n### 参考答案\n\n答案'
+    body = normalize_answer_heading_gap(raw)
+    assert '```md\n### 参考答案\n```' in body
+    assert body.count('\n' * 6 + '### 参考答案') == 1
+
+
 def test_new_projection_and_export_keep_clean_labels_and_coupled_roles():
     from app.v2.items import project_units, render_unit_items
     unit = fixture_unit()
     body = render_unit_items(unit['items'], unit)
-    assert '- [ ] 待判断' in body
+    from app.v2.format_runtime import JUDGEMENT_CHECKBOX
+    assert JUDGEMENT_CHECKBOX in body and '- [ ] 待判断' not in body
     assert '答案：答案：' not in body and '解析：解析：' not in body
+    assert '\n' * 6 + '### 参考答案' in body
     projected = list(project_units([unit]))
     assert {u['artifact_role'] for u in projected} == {'exercise', 'answer'}
     assert all('### 参考答案' in u['body'] for u in projected)
+
+
+def test_judgement_checkbox_is_right_aligned_in_both_layouts():
+    """规范 v27：判断题作答位一律是 wrapper 投影的右对齐复选框，两种版式都不得退化为左对齐 GFM。"""
+    from app.v2.format_runtime import JUDGEMENT_CHECKBOX
+    from app.v2.items import render_unit_items
+
+    unit = fixture_unit()
+    exercise_body = render_unit_items(unit["items"], unit)
+    judgements = [i for i in unit["items"] if i["question_type"] == "判断题"]
+    assert judgements and exercise_body.count(JUDGEMENT_CHECKBOX) == len(judgements)
+    assert "- [ ]" not in exercise_body and "<input" not in exercise_body.replace(JUDGEMENT_CHECKBOX, "")
+
+    from app.v2.adaptive_format import render as adaptive_render
+    adaptive_unit = {"title": "合成方法甲", "section_number": 1,
+                     "output_design": {"answer_placement": "unit_end", "explanation_policy": "full"}}
+    adaptive_items = [{"ordinal": 1, "question_form": "judgement", "stem_markdown": "合成判断题。",
+                       "answer": {"final": "对", "reasoning": "判定依据", "display_reasoning": "对"}}]
+    adaptive_body = adaptive_render(adaptive_items, adaptive_unit)
+    assert JUDGEMENT_CHECKBOX in adaptive_body
+    assert adaptive_body.index("合成判断题。") < adaptive_body.index(JUDGEMENT_CHECKBOX)
 
 
 def test_review_adapter_is_bound_to_exact_source_and_preserves_original_spec():
@@ -68,7 +100,7 @@ def test_review_adapter_is_bound_to_exact_source_and_preserves_original_spec():
     assert policy['source_hash'] == unit['content_hash']
     assert policy['source_spec_snapshot_hashes'] == [bindings[0]['snapshot_hash']]
     assert policy['learner_projection_hash'] != unit['content_hash']
-    assert 'GFM' in policy['rules']['checkbox'] and 'premises' in policy['rules']['semantic_scope']
+    assert 'right-aligned' in policy['rules']['checkbox'] and 'premises' in policy['rules']['semantic_scope']
     assert policy['professional_certification'] is False and (unit, bindings) == original
     assert presentation_contract({**unit, 'content_hash': 'wrong'}, bindings) is None
     changed = unit['body'] + 'extra content'

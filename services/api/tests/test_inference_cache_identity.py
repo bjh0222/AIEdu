@@ -117,3 +117,78 @@ def test_message_normalization_preserves_literal_strings_and_array_order():
     for text in ('{"a":1,"a":2}', '{"a":NaN}'):
         with pytest.raises(ValueError):
             canonical_messages([first[0], {"role": "user", "content": text}])
+
+def test_contract_identity_changes_only_the_enabled_request_and_keeps_legacy_hash(client, monkeypatch):
+    import httpx
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.v2.contracts import Confirmation, StartRun, TaskInput, request_hash
+    from app.v2.inference import invoke, request_messages
+    from app.v2.runtime import claim_root, job, load, write
+    from app.v2.storage import CallDispatch
+    from app.v2.tasks import create_task, mutate_input, start_run
+
+    monkeypatch.setattr(settings, "v2_allow_paid", True)
+    monkeypatch.setattr("app.v2.inference.get_capacity", lambda *args: {
+        "max_output_tokens": 8192, "context_tokens": 1048576, "safety_margin_tokens": 1024,
+        "estimate_method": "fixture", "source_uri_or_config": "fixture", "output_limit_parameter": "max_tokens"})
+    created = create_task(TaskInput(title="identity fixture", raw_input="synthetic only"), str(uuid4()))
+    mutate_input(created["task_id"], Confirmation(expected_revision=1, context_hash=created["context_hash"]), str(uuid4()), True)
+    run = start_run(created["task_id"], StartRun(expected_revision=1,
+        confirmed_context_hash=created["context_hash"], mode="configured"), str(uuid4()))
+    lease = claim_root(run["run_id"], "fixture")
+    with SessionLocal() as db:
+        state = load(job(db, run["run_id"]).state_json)
+    profile = SimpleNamespace(
+        llm_base_url="https://identity.invalid/v1", llm_model="fixture", llm_model_family="fixture",
+        llm_api_key="fixture-key", llm_timeout=1, llm_temperature=0.3,
+        llm_thinking=None, llm_reasoning_effort=None, llm_json_mode=True,
+        llm_supports_json_object=True, llm_supports_json_schema=False, llm_supports_strict_schema=False,
+    )
+    calls = []
+    def post(url, *, headers, json, timeout, follow_redirects):
+        calls.append((json, dict(headers)))
+        return httpx.Response(200, json={
+            "id": "identity-receipt",
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"items":[]}'}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+        })
+    monkeypatch.setattr("app.v2.inference.httpx.post", post)
+    base = dict(stage="item_correctness", unit_id="unit", role="review", profile=profile,
+                system="Check supplied items.", data={"items": []}, output_schema={"items": []},
+                output_tokens=1024)
+
+    monkeypatch.delenv("AIEDU_STRUCTURED_CONTRACT_V2", raising=False)
+    _, legacy_audit = invoke(run["run_id"], "fixture", lease["epoch"], state, **base)
+    with SessionLocal() as db:
+        legacy_call = db.get(CallDispatch, legacy_audit["call_id"])
+        legacy_manifest = load(legacy_call.manifest_json)
+        legacy_request = load(legacy_call.request_json)
+    legacy_messages = request_messages(base["system"], base["data"], base["output_schema"],
+                                       ensure_json_literal=True)
+    assert "contract_identity" not in legacy_manifest
+    assert "contract" not in legacy_request
+    assert legacy_audit["request_hash"] == request_hash(
+        legacy_manifest, legacy_messages, profile.llm_base_url, profile.llm_model,
+        legacy_request["parameters"], base["output_schema"],
+    )
+
+    with write() as db:
+        obj = job(db, run["run_id"])
+        obj.status = "failed"
+    from app.v2.contracts import Resume
+    from app.v2.tasks import resume, snapshot
+    fixed = snapshot(created["task_id"])
+    child = resume(run["run_id"], Resume(expected_revision=fixed["state_revision"],
+        checkpoint_hash=fixed["checkpoint_hash"]), str(uuid4()))
+    child_lease = claim_root(child["run_id"], "fixture")
+    with SessionLocal() as db:
+        child_state = load(job(db, child["run_id"]).state_json)
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
+    structured_output, structured_audit = invoke(child["run_id"], "fixture", child_lease["epoch"], child_state, **base)
+    assert structured_output == {"items": []}
+    assert structured_audit["request_hash"] != legacy_audit["request_hash"]
+    assert structured_audit["contract"]["contract_id"] == "c.item_correctness.v1"
+    assert structured_audit["contract"]["contract_hash"].startswith("sha256:")
+    assert len(calls) == 2

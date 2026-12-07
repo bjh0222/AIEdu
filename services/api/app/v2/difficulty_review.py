@@ -12,6 +12,7 @@ from threading import Event, Lock
 from .contracts import digest
 from .criterion_review import bound_quote
 from .skills import entry as skill_entry, review_skill
+from .projections import c_projection, context_projection_enabled
 
 C_REVIEW_SKILL = review_skill()
 C_REVIEW_SKILL_PROMPT = "\n" + C_REVIEW_SKILL["instructions"]
@@ -219,6 +220,11 @@ def evaluate_difficulty(run_id, worker, epoch, state, units, version_id, provide
 
     def evaluate_batch(pair):
         unit, batch = pair
+        projection_manifest = None
+        if context_projection_enabled():
+            projected, projection_manifest = c_projection({"version_id": version_id}, unit, batch)
+            unit = projected["unit"]
+            batch = projected["criteria"]
         data = {"unit_title": unit["title"], "items": [{"item_id": i["item_id"], "fields": {
                 "stem_markdown": i["stem_markdown"], "answer.final": i["answer"]["final"],
                 "answer.reasoning": i["answer"]["reasoning"]}} for i in batch],
@@ -250,6 +256,8 @@ def evaluate_difficulty(run_id, worker, epoch, state, units, version_id, provide
                 entries=[skill_entry(C_REVIEW_SKILL, "C")])
             audit = audit | {"execution_batch": {"method": BATCH_METHOD, "item_ids": ids,
                 "requested_output_tokens": reserve, "legacy_success_reuse": reserve == 16384}}
+            if projection_manifest is not None:
+                audit = audit | {"context_projection": projection_manifest}
             if state.get("mode") == "configured":
                 from .difficulty_protocol import correct_observations, VERSION as PROTOCOL_VERSION
                 correction_audits = []
@@ -268,10 +276,22 @@ def evaluate_difficulty(run_id, worker, epoch, state, units, version_id, provide
                 legacy_system = system
                 binding = correct_observations(payload, output, batch, unit, audit, invoke_correction)
                 rows.extend(binding["rows"])
+                from .stage_runtime import accepted_stage, rejected_stage
+                difficulty_stage_id = "difficulty:" + unit["unit_id"] + ":" + digest(batch)[:12]
+                stage_result = accepted_stage(
+                    difficulty_stage_id, artifact_id=unit["unit_id"], content=binding,
+                    contract_version=PROTOCOL_VERSION,
+                    metadata={"call_id": audit.get("call_id"), "item_ids": ids},
+                ) if binding["complete"] else rejected_stage(
+                    difficulty_stage_id, artifact_id=unit["unit_id"], content=binding,
+                    contract_version=PROTOCOL_VERSION, code="OUTPUT_COVERAGE_INCOMPLETE", kind="coverage",
+                    metadata={"call_id": audit.get("call_id")},
+                )
                 audits.append(audit | {"execution_contract": {"method_version": PROTOCOL_VERSION,
                     "complete": binding["complete"], "fields_hash": binding["fields_hash"],
                     "original_output_hash": binding["output_hash"],
-                    "corrections": binding.get("execution_corrections", [])}})
+                    "corrections": binding.get("execution_corrections", [])},
+                    "stage_result": stage_result})
                 audits.extend(correction_audits)
                 continue
             raw = output.get("items", []) if isinstance(output, dict) else []

@@ -20,24 +20,26 @@ def candidate_item_value(item):
 
 
 def stabilize_correctness_candidate_items(package, unit_id, base_items, candidate_items):
-    """Merge only authorized item slots; restore every non-target item verbatim.
+    """Merge only authorized item fields; restore forbidden or non-target values.
 
     Correctness-only repair still receives a complete item list because the
     candidate schema is whole-unit. A provider may make unrelated cosmetic
     edits while returning that list. Those edits are not executable authority.
-    Restore non-target slots from the frozen base before normalization, retain
-    the raw candidate separately, and return an audit of every discarded field.
-    Structural mismatch is left untouched so the existing item-count guard can
-    reject it instead of guessing how to align the slots.
+    Restore every non-target slot and every directive-forbidden item field from
+    the frozen base before normalization, retain the raw candidate separately,
+    and return an audit of every discarded field. Structural mismatch is left
+    untouched so the existing item-count guard can reject it instead of guessing
+    how to align the slots.
     """
     if package.get("objective") != "correctness_only.v1":
         return candidate_items, None
-    allowed = {
-        directive["target"]["item_ordinal"]
-        for directive in package.get("directives", [])
-        if directive.get("target", {}).get("unit_id") == unit_id
-        and isinstance(directive.get("target", {}).get("item_ordinal"), int)
-    }
+    directives_by_ordinal = {}
+    for directive in package.get("directives", []):
+        target = directive.get("target", {})
+        ordinal = target.get("item_ordinal")
+        if target.get("unit_id") == unit_id and isinstance(ordinal, int):
+            directives_by_ordinal.setdefault(ordinal, []).append(directive)
+    allowed = set(directives_by_ordinal)
     if (not allowed or not isinstance(base_items, list)
             or not isinstance(candidate_items, list)
             or len(base_items) != len(candidate_items)):
@@ -45,7 +47,26 @@ def stabilize_correctness_candidate_items(package, unit_id, base_items, candidat
     stabilized = deepcopy(candidate_items)
     discarded = []
     for ordinal, (base_item, candidate_item) in enumerate(zip(base_items, candidate_items), 1):
-        if ordinal in allowed or not isinstance(base_item, dict) or not isinstance(candidate_item, dict):
+        if not isinstance(base_item, dict) or not isinstance(candidate_item, dict):
+            continue
+        if ordinal in allowed:
+            forbidden_fields = sorted({
+                field
+                for directive in directives_by_ordinal.get(ordinal, [])
+                for field in directive.get("forbidden_changes", [])
+                if field in CANDIDATE_ITEM_FIELDS
+            })
+            changed_fields = [
+                field for field in forbidden_fields
+                if base_item.get(field) != candidate_item.get(field)
+            ]
+            for field in changed_fields:
+                if field in base_item:
+                    stabilized[ordinal - 1][field] = deepcopy(base_item[field])
+                else:
+                    stabilized[ordinal - 1].pop(field, None)
+            if changed_fields:
+                discarded.append({"ordinal": ordinal, "discarded_fields": changed_fields})
             continue
         before = candidate_item_value(base_item)
         after = candidate_item_value(candidate_item)
@@ -59,11 +80,11 @@ def stabilize_correctness_candidate_items(package, unit_id, base_items, candidat
     if not discarded:
         return stabilized, None
     return stabilized, {
-        "method_version": "correctness-candidate-item-stabilization.v1",
+        "method_version": "correctness-candidate-item-stabilization.v2",
         "unit_id": unit_id,
         "allowed_ordinals": sorted(allowed),
         "discarded": discarded,
-        "authority": "non-target items restored from frozen base; raw candidate remains auditable",
+        "authority": "forbidden fields and non-target items restored from frozen base; raw candidate remains auditable",
     }
 
 

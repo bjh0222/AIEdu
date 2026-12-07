@@ -250,6 +250,38 @@ def test_bind_profile_preserves_unknown_and_rejects_missing_or_unbound_samples()
         bind_profile(repeated, [repeated_material], rubric_ref)
 
 
+def test_research_only_representatives_are_retained_as_explicit_context_gap():
+    from app.v2.rubric_research import bind_profile
+
+    output = valid_profile_output()
+    output["proposition"]["representative_samples"] = [{
+        "source_id": "paper-1",
+        "quote": "证据句必须逐字匹配。",
+        "interpretation": "研究证据可用于解释可观察难度特征，但不代表导入题目样本。",
+    }]
+    rubric_ref = {"id": "rubric-1", "version": 1, "hash": "d" * 64}
+    profile = bind_profile(
+        output, [imported_material()], rubric_ref, research_sources=[source()],
+    )
+
+    knowledge = profile["knowledge"]
+    assert knowledge["representative_samples"][0]["source_id"] == "imported-1"
+    proposition = profile["proposition"]
+    assert proposition["representative_samples"] == []
+    assert proposition["research_context_examples"][0]["source_id"] == "paper-1"
+    assert proposition["research_context_examples"][0]["role"] == "research_context_not_imported_representative"
+    assert proposition["import_source_gap"] == {
+        "reason": "IMPORTED_REPRESENTATIVE_SAMPLE_MISSING",
+        "kind": "proposition",
+        "research_context_sample_count": 1,
+    }
+    assert any("No imported proposition representative quote" in row for row in proposition["limitations"])
+    assert any("No imported proposition representative quote" in row for row in proposition["unknown"])
+    coverage = proposition["coverage"]
+    gaps = coverage.get("gaps", []) if isinstance(coverage, dict) else coverage
+    assert any("No imported proposition representative quote" in row for row in gaps)
+
+
 def _start_research_run(client, *, enabled):
     payload = TaskInput(
         title="研究契约",

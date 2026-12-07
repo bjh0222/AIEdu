@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import pytest
 
+import app.v2.criterion_protocol as criterion_protocol
 from app.v2.contracts import DomainError, digest
 from app.v2.criterion_protocol import (
     bind_observations, correction_payload, correct_observations, merge_correction, response_contract,
@@ -38,6 +39,20 @@ def output(request=None, result="satisfied", rating=2):
             if clause["clause_id"] == "transfer":
                 clause["evidence"].append({"field": "item:j:stem_markdown", "quote": data()["fields"]["item:j:stem_markdown"]})
     return value
+
+
+def _two_request_observations():
+    first = req("C1.exercise", "i")
+    second = req("C1.exercise", "j")
+    first["request_id"], second["request_id"] = "r1", "r2"
+    first_row = output(first, rating=None)["assessments"][0]
+    second_row = output(second, rating=None)["assessments"][0]
+    for clause in second_row["clauses"]:
+        clause["evidence"] = [{
+            "field": "item:j:stem_markdown",
+            "quote": data()["fields"]["item:j:stem_markdown"],
+        }]
+    return [first, second], {"assessments": [second_row, first_row]}
 
 
 def test_canonical_metadata_is_bindable_but_is_not_content():
@@ -179,6 +194,93 @@ def test_single_position_anchored_request_id_copy_error_is_recovered_and_audited
     assert recovery["request_id"] == "r1"
 
 
+def test_strict_identity_disables_positional_request_id_recovery(monkeypatch):
+    first = req()
+    second = req(item="j")
+    second["request_id"] = "r2"
+    requests = [first, second]
+    value = output(first)
+    second_row = deepcopy(value["assessments"][0])
+    second_row["request_id"] = "r2"
+    value["assessments"].append(second_row)
+    value["assessments"][0]["request_id"] = "r-copy-error"
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    with pytest.raises(DomainError) as exc:
+        bind_observations(value, requests, data()["fields"], {"call_id": "strict"}, "u")
+    assert exc.value.code == "OUTPUT_IDENTITY_MISSING"
+    assert "r" in exc.value.details["missing_ids"]
+
+
+def test_strict_identity_binds_reordered_request_ids_without_legacy_recovery(monkeypatch):
+    requests, observed = _two_request_observations()
+
+    def unexpected_recovery(*args, **kwargs):
+        raise AssertionError("legacy identity recovery must not run in strict mode")
+
+    monkeypatch.setattr(criterion_protocol, "recover_single_miskeyed_request_id", unexpected_recovery)
+    monkeypatch.setattr(criterion_protocol, "recover_single_dimension_clause_id", unexpected_recovery)
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    bound = bind_observations(observed, requests, review_fields(data()), {"call_id": "strict"}, "u")
+    assert bound["complete"]
+    assert [row["request_id"] for row in bound["rows"]] == ["r1", "r2"]
+    assert [row["item_id"] for row in bound["rows"]] == ["i", "j"]
+
+
+@pytest.mark.parametrize(
+    ("case", "error_code", "detail_field", "identity"),
+    [
+        ("duplicate", "OUTPUT_IDENTITY_DUPLICATE", "duplicate_ids", "r2"),
+        ("missing", "OUTPUT_IDENTITY_MISSING", "missing_ids", "r2"),
+        ("extra", "OUTPUT_IDENTITY_UNKNOWN", "unknown_ids", "r3"),
+    ],
+)
+def test_strict_identity_rejects_invalid_request_id_sets(
+        monkeypatch, case, error_code, detail_field, identity):
+    requests, observed = _two_request_observations()
+    rows = observed["assessments"]
+    if case == "duplicate":
+        rows.append(deepcopy(rows[0]))
+    elif case == "missing":
+        rows.pop(0)
+    else:
+        extra = deepcopy(rows[0])
+        extra["request_id"] = identity
+        rows.append(extra)
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    with pytest.raises(DomainError) as exc:
+        bind_observations(observed, requests, review_fields(data()), {}, "u")
+    assert exc.value.code == error_code
+    assert exc.value.details[detail_field] == [identity]
+
+
+@pytest.mark.parametrize(
+    ("case", "error_code", "detail_field", "identity"),
+    [
+        ("duplicate", "OUTPUT_IDENTITY_DUPLICATE", "duplicate_ids", "first"),
+        ("missing", "OUTPUT_IDENTITY_MISSING", "missing_ids", "second"),
+        ("extra", "OUTPUT_IDENTITY_UNKNOWN", "unknown_ids", "third"),
+    ],
+)
+def test_strict_identity_rejects_invalid_clause_id_sets(
+        monkeypatch, case, error_code, detail_field, identity):
+    request = req("C1.exercise", "i", {"first": "第一项核查", "second": "第二项核查"})
+    observed = output(request, rating=None)
+    clauses = observed["assessments"][0]["clauses"]
+    if case == "duplicate":
+        clauses.append(deepcopy(clauses[0]))
+    elif case == "missing":
+        clauses.pop()
+    else:
+        extra = deepcopy(clauses[0])
+        extra["clause_id"] = identity
+        clauses.append(extra)
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    with pytest.raises(DomainError) as exc:
+        bind_observations(observed, [request], review_fields(data()), {}, "u")
+    assert exc.value.code == error_code
+    assert exc.value.details[detail_field] == [identity]
+
+
 def test_request_id_recovery_never_accepts_ambiguous_extra_rows():
     first = req("Q1.exercise", "i", {"premises": "题设成立", "solvability": "题目可解"})
     second = deepcopy(first) | {"request_id": "r2", "item_id": "j", "ordinal": 2}
@@ -201,6 +303,25 @@ def test_single_domain_dimension_clause_id_copy_error_is_recovered_and_audited()
     recovery = bound["normalization"]["dimension_clause_recovery"]
     assert recovery["changes"][0]["clause_id"] == "dimension"
     assert recovery["changes"][0]["returned_clause_id"] == request["check_id"]
+
+
+def test_strict_identity_rejects_single_dimension_clause_id_misalignment(monkeypatch):
+    request = req("I.math_logic.premises.exercise", "i", {"dimension": "核对定义域与题设"})
+    request["criterion"]["rating_scale"] = {"0": "缺陷", "1": "部分", "2": "完整"}
+    observed = output(request, result="satisfied", rating=2)
+    observed["assessments"][0]["clauses"][0]["clause_id"] = request["check_id"]
+
+    def unexpected_recovery(*args, **kwargs):
+        raise AssertionError("single-dimension recovery must not run in strict mode")
+
+    monkeypatch.setattr(criterion_protocol, "recover_single_dimension_clause_id", unexpected_recovery)
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    with pytest.raises(DomainError) as exc:
+        bind_observations(observed, [request], review_fields(data()), {}, "u")
+    assert exc.value.code == "OUTPUT_IDENTITY_MISSING"
+    assert exc.value.details["request_id"] == "r"
+    assert exc.value.details["missing_ids"] == ["dimension"]
+    assert exc.value.details["unknown_ids"] == [request["check_id"]]
 
 
 def test_server_evidence_id_replaces_model_quote_and_binds_exact_span():

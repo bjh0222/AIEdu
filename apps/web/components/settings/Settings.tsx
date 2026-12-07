@@ -30,6 +30,10 @@ type ModelSettings = {
 type StorageBreakdown = { key: string; label: string; domain: "user_assets" | "run_artifacts" | "config"; bytes: number; estimated: boolean; detail: string };
 type Retention = { delta_days: number | null; dispatch_days: number | null; logs_days: number | null; backups_keep: number | null; schema_version: string; policy_hash: string; auto_cleanup: false; updated_at?: string | null; last_prune?: Record<string, unknown> | null };
 type StorageUsage = { as_of: string; total_bytes: number; user_assets_bytes: number; run_artifacts_bytes: number; config_bytes: number; database_bytes: number; database_parts: Record<string, number>; breakdown: StorageBreakdown[]; blockers: string[]; growth_per_run_bytes: number | null; growth_basis: string; skipped_reparse_entries: number; retention: Retention };
+type ReaderDevice = { id: string; name: string; platform: string; paired_at: string; last_seen_at: string; active: boolean };
+
+type ReaderPairing = { code: string; expires_at: string; owner: { id: string; display_name: string } };
+
 type PrunePreview = { dry_run: true; requires_full_scan: boolean; estimated: boolean; blockers: string[]; deleted_rows: number; will_free_bytes: number | null; retention_days: number | null; database: string; command: string | null; reason: string; execution: "offline_cli_required"; backup_mode: "protected" | "full"; note?: string | null };
 const WORKFLOW_ROLE_KEYS: WorkflowRoleKey[] = ["understanding_planning", "generation_repair", "quality", "chat"];
 const WORKFLOW_ROLE_TEXT: Record<WorkflowRoleKey, string> = {
@@ -73,6 +77,14 @@ export default function Settings() {
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageError, setStorageError] = useState("");
   const [prunePreview, setPrunePreview] = useState<PrunePreview | null>(null);
+  const [readerDevices, setReaderDevices] = useState<ReaderDevice[]>([]);
+  const [readerPairing, setReaderPairing] = useState<ReaderPairing | null>(null);
+  const [readerBusy, setReaderBusy] = useState(false);
+  const [readerError, setReaderError] = useState("");
+
+  const loadReaderDevices = () => {
+    get<{ items: ReaderDevice[] }>("/reader/devices").then((result) => { setReaderDevices(result.items); setReaderError(""); }).catch((reason) => setReaderError(explain(reason)));
+  };
 
   const loadStorage = () => {
     Promise.all([get<StorageUsage>("/storage/usage"), get<Retention>("/storage/retention")])
@@ -97,7 +109,7 @@ export default function Settings() {
     }).catch((e) => { setBackendDown(true); setError(explain(e)); });
   };
   useEffect(() => {
-    const t = setTimeout(() => { setPrefs(readPrefs()); load(); loadStorage(); }, 0);
+    const t = setTimeout(() => { setPrefs(readPrefs()); load(); loadStorage(); loadReaderDevices(); }, 0);
     return () => clearTimeout(t);
   }, []);
 
@@ -167,6 +179,22 @@ export default function Settings() {
       await loadStorage();
     } catch (err) { setStorageError(explain(err)); }
     finally { setStorageBusy(false); }
+  }
+
+  async function createReaderPairingCode() {
+    setReaderBusy(true); setReaderError("");
+    try {
+      const result = await act<ReaderPairing>("POST", "/reader/pairing-codes", {}, { kind: "reader_pairing", key: newKey() });
+      setReaderPairing(result);
+    } catch (reason) { setReaderError(explain(reason)); } finally { setReaderBusy(false); }
+  }
+
+  async function revokeReaderDevice(deviceId: string) {
+    setReaderBusy(true); setReaderError("");
+    try {
+      await act("POST", `/reader/devices/${encodeURIComponent(deviceId)}/revoke`, {}, { kind: "reader_revoke", key: newKey() });
+      loadReaderDevices();
+    } catch (reason) { setReaderError(explain(reason)); } finally { setReaderBusy(false); }
   }
 
   async function previewPrune() {
@@ -488,6 +516,32 @@ export default function Settings() {
             <p className="hint">桌面端也可从左栏进入（Shift+F8 / Shift+F9）。这些站点不经过本应用，模型调用与费用由对应平台记录。</p>
           </section>
           <details className="panel panel-pad"><summary>模型回收站与恢复</summary><ResourceManager key={managementRevision} initialKind="model-profiles" initialView="trashed" onChanged={load} /></details>
+          <section className="panel panel-pad" style={{ display: "grid", gap: 12 }} aria-labelledby="s-reader-sync">
+            <h2 className="sub" id="s-reader-sync">Reader 设备</h2>
+            <p className="hint" style={{ margin: 0 }}>手机和平板通过一次性配对码连接当前用户数据库；设备只能读取同步内容，不能修改任务或资料。</p>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <button className="btn" disabled={readerBusy} onClick={() => void createReaderPairingCode()}>生成配对码</button>
+              <button className="btn btn-sm" disabled={readerBusy} onClick={loadReaderDevices}>刷新设备</button>
+            </div>
+            {readerPairing ? (
+              <div className="panel" style={{ padding: 14, display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 24, letterSpacing: "0.08em" }}>{readerPairing.code}</strong>
+                  <button className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(readerPairing.code)}>复制</button>
+                </div>
+                <span className="hint">15 分钟内有效，仅可使用一次。服务器地址：{typeof window === "undefined" ? "当前站点" : window.location.origin}</span>
+              </div>
+            ) : null}
+            {readerError ? <p className="err" style={{ margin: 0 }}>{readerError}</p> : null}
+            <div style={{ display: "grid", gap: 8 }}>
+              {readerDevices.length ? readerDevices.map((device) => (
+                <div key={device.id} className="panel" style={{ padding: 12, display: "flex", gap: 12, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+                  <div><b>{device.name}</b><div className="hint">{device.platform} · {device.active ? "已配对" : "已撤销"} · {device.last_seen_at || device.paired_at}</div></div>
+                  {device.active ? <button className="btn btn-sm" disabled={readerBusy} onClick={() => void revokeReaderDevice(device.id)}>撤销</button> : null}
+                </div>
+              )) : <p className="hint" style={{ margin: 0 }}>暂无已配对设备。</p>}
+            </div>
+          </section>
         </div>
       </div>
     </>

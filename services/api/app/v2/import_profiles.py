@@ -328,14 +328,11 @@ def review_bound_profiles(run_id, worker, epoch, state, units, version_id, provi
 
 
 def _research_review_batches(rubric):
-    """Lossless dimension partitions; only unrelated evidence leaves a request.
-
-    The immutable whole is identified separately. Review-history transcripts
-    are provenance, not extra scoring rules to repeat in each content request.
-    """
+    """Lossless dimension partitions; only unrelated evidence leaves a request."""
     dimensions = rubric.get("dimensions", [])
     claims = rubric.get("source_claims", [])
     available = {c["claim_id"] for c in claims}
+    rows = []
     for offset in range(0, len(dimensions), 2):
         batch = deepcopy(dimensions[offset:offset+2])
         references = {ref for dim in batch for ref in dim.get("source_refs", [])}
@@ -348,7 +345,15 @@ def _research_review_batches(rubric):
             "scale_origin", "aggregate_score", "threshold", "limitations", "scope_review_method") if k in rubric}
         scoped.update(dimensions=batch, source_claims=selected_claims,
             source_catalog=deepcopy([s for s in rubric.get("source_catalog", []) if s.get("source_id") in sources]))
-        yield scoped, selected_claims
+        rows.append((scoped, selected_claims))
+    from .review_batching import validate_partition
+    validate_partition(
+        [dimension.get("dimension_id") or dimension.get("id") for dimension in dimensions],
+        ([dimension for dimension in scoped["dimensions"]] for scoped, _ in rows),
+        lambda dimension: dimension.get("dimension_id") or dimension.get("id"),
+        method="research-dimension-batches.v1",
+    )
+    return rows
 
 
 def review_research_rubrics(run_id, worker, epoch, state, units, version_id, provider_factory=None):

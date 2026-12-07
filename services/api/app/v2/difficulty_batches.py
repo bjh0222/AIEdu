@@ -65,6 +65,12 @@ def select_batches(data, legacy_matches, minimum_matches):
             raise DomainError("DIFFICULTY_REVIEW_MINIMUM_BATCH_EXHAUSTED", 422,
                 item_id=item["item_id"], prior_call_ids=[c["call_id"] for c in matches])
         parts.append((part, 32768))
+    from .review_batching import validate_partition
+    validate_partition(
+        [item["item_id"] for item in data["items"]],
+        ([row for row in part["items"]] for part, _ in parts),
+        lambda row: row["item_id"], method=METHOD,
+    )
     return parts
 
 

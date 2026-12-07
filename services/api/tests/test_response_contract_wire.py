@@ -105,3 +105,142 @@ def test_contract_reaches_http_payload_and_legacy_metadata_only_cache_is_not_reu
     assert len(payloads) == 2
     assert corrected["call_id"] != audit["call_id"]
     assert "cache" not in corrected
+
+def _create_fixture_run(monkeypatch):
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.v2.contracts import Confirmation, StartRun, TaskInput
+    from app.v2.runtime import claim_root, job, load
+    from app.v2.tasks import create_task, mutate_input, start_run
+
+    monkeypatch.setattr(settings, "v2_allow_paid", True)
+    created = create_task(TaskInput(title="structured contract fixture", raw_input="synthetic only"), str(uuid4()))
+    mutate_input(created["task_id"], Confirmation(expected_revision=1, context_hash=created["context_hash"]), str(uuid4()), True)
+    run = start_run(created["task_id"], StartRun(expected_revision=1,
+        confirmed_context_hash=created["context_hash"], mode="configured"), str(uuid4()))
+    lease = claim_root(run["run_id"], "fixture")
+    with SessionLocal() as db:
+        state = load(job(db, run["run_id"]).state_json)
+    return created, run, lease, state
+
+
+def test_structured_json_object_contract_projects_schema_from_user_and_wire(client, monkeypatch):
+    import httpx
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.v2.contract_runtime import compile_contract
+    from app.v2.contracts import canonical, request_hash
+    from app.v2.inference import invoke
+    from app.v2.runtime import load, write
+
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
+    monkeypatch.setattr("app.v2.inference.get_capacity", lambda *args: {
+        "max_output_tokens": 8192, "context_tokens": 1048576, "safety_margin_tokens": 1024,
+        "estimate_method": "fixture", "source_uri_or_config": "fixture", "output_limit_parameter": "max_tokens"})
+    created, run, lease, state = _create_fixture_run(monkeypatch)
+    profile = SimpleNamespace(
+        llm_base_url="https://contract.invalid/v1", llm_model="fixture", llm_model_family="fixture",
+        llm_api_key="fixture-not-a-secret", llm_timeout=1, llm_temperature=0.3,
+        llm_thinking=None, llm_reasoning_effort=None, llm_json_mode=True,
+        llm_supports_json_object=True, llm_supports_json_schema=False, llm_supports_strict_schema=False,
+    )
+    payloads = []
+
+    def post(url, *, headers, json, timeout, follow_redirects):
+        payloads.append(deepcopy(json))
+        return httpx.Response(200, json={
+            "id": "contract-request",
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"items":[]}'}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+        })
+
+    monkeypatch.setattr("app.v2.inference.httpx.post", post)
+    data = {"items": [], "output_schema": {"never": "sent"}, "nested": {"json_schema": {"never": "sent"}, "keep": 1}}
+    output, audit = invoke(
+        run["run_id"], "fixture", lease["epoch"], state,
+        stage="item_correctness", unit_id="fixture-unit", role="review", profile=profile,
+        system="Check the supplied items.", data=data, output_schema={"items": []}, output_tokens=1024,
+    )
+    assert output == {"items": []}
+    contract = compile_contract("c.item_correctness.v1", provider_mode="json_object")
+    rendered = canonical(contract.output_schema).decode("utf-8")
+    assert payloads[0]["response_format"] == {"type": "json_object"}
+    assert payloads[0]["messages"][0]["content"].count(rendered) == 1
+    user = json.loads(payloads[0]["messages"][1]["content"])
+    assert user == {"items": [], "nested": {"keep": 1}}
+    assert audit["contract"]["contract_id"] == "c.item_correctness.v1"
+    assert audit["contract"]["projection"]["user_schema_keys"] == []
+    with write() as db:
+        from app.v2.storage import CallDispatch
+        call = db.get(CallDispatch, audit["call_id"])
+        saved, manifest = load(call.request_json), load(call.manifest_json)
+        assert saved["messages"] == payloads[0]["messages"]
+        assert saved["contract"]["contract_hash"] == contract.ref.schema_hash
+        assert manifest["contract_identity"] == contract.identity()
+        assert call.request_hash == request_hash(
+            manifest, saved["messages"], call.provider, call.model,
+            saved["parameters"], saved["output_schema"],
+        )
+
+
+def test_strict_contract_capability_failure_precedes_dispatch_then_sends_json_schema(client, monkeypatch):
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.v2.contracts import DomainError
+    from app.v2.inference import invoke
+    from app.v2.storage import CallDispatch
+
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "strict_json_schema")
+    monkeypatch.setattr("app.v2.inference.get_capacity", lambda *args: {
+        "max_output_tokens": 8192, "context_tokens": 1048576, "safety_margin_tokens": 1024,
+        "estimate_method": "fixture", "source_uri_or_config": "fixture", "output_limit_parameter": "max_tokens"})
+    created, run, lease, state = _create_fixture_run(monkeypatch)
+    uncapable = SimpleNamespace(
+        llm_base_url="https://contract.invalid/v1", llm_model="fixture", llm_model_family="fixture",
+        llm_timeout=1, llm_temperature=0.3, llm_thinking=None, llm_reasoning_effort=None,
+        llm_json_mode=True, llm_supports_json_object=True,
+        llm_supports_json_schema=False, llm_supports_strict_schema=False,
+    )
+    dispatched = []
+    class ForbiddenProvider:
+        def complete_json(self, *args, **kwargs):
+            dispatched.append((args, kwargs))
+            raise AssertionError("capability failure must precede provider dispatch")
+
+    with pytest.raises(DomainError) as error:
+        invoke(
+            run["run_id"], "fixture", lease["epoch"], state,
+            stage="item_correctness", unit_id="fixture-unit", role="review", profile=uncapable,
+            system="Check the supplied items.", data={"items": []}, output_schema={"items": []},
+            provider_factory=lambda _: ForbiddenProvider(), output_tokens=1024,
+        )
+    assert error.value.code == "CONTRACT_PROVIDER_CAPABILITY_UNSUPPORTED"
+    assert dispatched == []
+    with SessionLocal() as db:
+        assert db.query(CallDispatch).count() == 0
+
+    capable = SimpleNamespace(
+        llm_base_url="https://contract.invalid/v1", llm_model="fixture", llm_model_family="fixture",
+        llm_api_key="fixture-not-a-secret", llm_timeout=1, llm_temperature=0.3,
+        llm_thinking=None, llm_reasoning_effort=None, llm_json_mode=True,
+        llm_supports_json_object=True, llm_supports_json_schema=True, llm_supports_strict_schema=True,
+    )
+    captured = []
+    class Provider:
+        def complete_json(self, system, user, *, response_format=None):
+            captured.append((system, user, response_format))
+            return {"items": []}, 1, {"total_tokens": 2}
+
+    output, audit = invoke(
+        run["run_id"], "fixture", lease["epoch"], state,
+        stage="item_correctness", unit_id="fixture-unit", role="review", profile=capable,
+        system="Check the supplied items.", data={"items": [], "output_schema": {"drop": True}},
+        output_schema={"items": []}, provider_factory=lambda _: Provider(), output_tokens=1024,
+    )
+    assert output == {"items": []}
+    assert captured[0][2]["type"] == "json_schema"
+    assert captured[0][2]["json_schema"]["strict"] is True
+    assert json.loads(captured[0][1]) == {"items": []}
+    assert audit["contract"]["provider_mode"] == "strict_json_schema"

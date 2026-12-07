@@ -216,6 +216,7 @@ export const REASON_TEXT: Record<string, string> = {
 export function reasonText(code?: string | null): string {
   if (!code) return "";
   if (code === "CHECKLIST_TRANSPORT_SINGLETON_UNRESOLVED") return "单项质检请求仍未收到完整响应，已停止继续拆分或自动重试；需要检查模型配置或执行策略，旧调用结果与费用仍待核实";
+  if (code === "IMPORT_PROFILE_NO_IMPORTED_REPRESENTATIVE") return "导入资料中没有可绑定的题目代表样本，公开研究样本也不能代替导入题目样本；已停止继续生成";
   if (code === "JSON_CONTRACT_CORRECTION_FAILED") return "模型返回的 JSON 无法解析，系统自动修复一次后仍未成功；已停止继续生成";
   if (code === "ITEM_CORRECTNESS_CORRECTION_INVALID") return "题答质检结果格式不合格，系统自动修复一次后仍不合格，已停止继续生成";
   if (code === "GENERATION_CONTRACT_CORRECTION_INVALID") return "模型给出的正文或题目格式不合格，系统自动修复一次后仍不合格，已停止继续生成";

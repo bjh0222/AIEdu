@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "reader-import",
+  "description": "User-triggered Markdown import into the private staging area.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-pick-markdown-files",
+    "allow-pick-library-folder",
+    "allow-read-import-file-tree",
+    "allow-read-import-file",
+    "allow-commit-import"
+  ]
+}

@@ -203,6 +203,24 @@ D. 这是用于验证内容明显超过可用宽度的第四个长选项，必�
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
   });
 
+  test("R01b 判断题作答位：只把精确 wrapper 槽位渲染成右对齐复选框", async ({ page }) => {
+    const body = String.raw`# 判断练习
+
+**1.** 判断题题干。
+
+<p align="right"><input type="checkbox"> </p>
+
+<p align="left"><input type="checkbox"> </p>`;
+    const v = versionRead(IDS.v2, 2, body, []);
+    await mockBackend(page, { snapshot: () => runSnapshot({ quality: v.quality }), versions: { [IDS.v2]: v } });
+    await page.goto(`/tasks/${IDS.task}/read`);
+    const slot = page.locator(".prose > p.answer-slot");
+    await expect(slot).toHaveCount(1);
+    await expect(slot).toHaveCSS("text-align", "right");
+    await expect(slot.locator('input[type="checkbox"]')).toHaveCount(1);
+    await expect(page.locator(".prose input[type=checkbox]")).toHaveCount(1);
+  });
+
   test("R02 代码块：pre/code=2，复制等于原 source", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await open(page);

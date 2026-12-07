@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="280" viewBox="0 0 720 280" role="img" aria-label="积分面积示意图">
+  <rect width="720" height="280" fill="#f5f6f4"/>
+  <path d="M64 220 C170 80 290 100 390 160 S560 210 660 70" fill="none" stroke="#1d5c6e" stroke-width="6"/>
+  <path d="M64 220 C170 80 290 100 390 160 S560 210 660 70 L660 220 Z" fill="#1d5c6e" opacity=".12"/>
+  <line x1="56" y1="220" x2="672" y2="220" stroke="#1c2430" stroke-width="3"/>
+  <line x1="64" y1="236" x2="64" y2="48" stroke="#1c2430" stroke-width="3"/>
+</svg>

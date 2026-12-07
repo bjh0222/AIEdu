@@ -88,7 +88,10 @@ def test_exercise_projection_preserves_coupling_numbering_and_answer_verbosity()
     body = render_unit_items(items, unit)
     assert body.startswith("## 二、第2章 矩阵")
     assert body.count("### 参考答案") == 1 and body.count("解析：") == 1
-    assert "内部" not in body and "<input" not in body and "- [ ]" in body
+    from app.v2.format_runtime import JUDGEMENT_CHECKBOX
+    assert "内部" not in body and JUDGEMENT_CHECKBOX in body
+    # 只有 wrapper 投影的作答位可以带 HTML，且每题恰好一个。
+    assert body.count("<input") == 1 and body.count(JUDGEMENT_CHECKBOX) == 1
     assert body.index("### 二、训练") < body.index("### 参考答案")
     assert [u["body"] for u in project_units([unit])][0] == body
 

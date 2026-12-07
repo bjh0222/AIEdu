@@ -143,6 +143,31 @@ class TeachingArrangement(BaseModel):
     integration_plan: IntegrationPlan | None = None
 
 
+class TaskIntentArtifact(BaseModel):
+    """First A stage: task intent skeleton only, never learner content."""
+
+    model_config = ConfigDict(extra="forbid")
+    domain_key: str = Field(min_length=1)
+    branch: str = ""
+    scene: str = Field(min_length=1)
+    artifact_role: str = Field(min_length=1)
+    generation_scope: Literal["focused", "system"]
+    outline: list[dict] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    intent_resolution: dict = Field(default_factory=dict)
+    requested_artifacts: list[str] = Field(default_factory=list)
+    question_requirements: dict = Field(default_factory=dict)
+    difficulty_requirements: dict = Field(default_factory=dict)
+
+
+class TeachingArrangementArtifact(BaseModel):
+    """Second A stage: the frozen self-contained arrangement for downstream B."""
+
+    model_config = ConfigDict(extra="forbid")
+    teaching_arrangement: TeachingArrangement
+    material_analysis: MaterialAnalysis | None = None
+
+
 class AutonomousResearchAddition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     direction_id: str = Field(min_length=1)
@@ -1159,7 +1184,7 @@ def generation_plan_for_units(plan, unit_ids):
 
 def skill():
     text = Path(__file__).with_name("planning_skill.md").read_text(encoding="utf-8")
-    return {"skill_id": "teaching-arrangement", "version": 10, "hash": sha(text), "instructions": text}
+    return {"skill_id": "teaching-arrangement", "version": 11, "hash": sha(text), "instructions": text}
 
 
 A_MATERIAL_INSTRUCTION = """

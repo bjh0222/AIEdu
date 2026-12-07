@@ -41,7 +41,11 @@ def conflict_components(contracts, dependencies=None):
             queue.extend(graph[current] - component)
         pending -= component
         result.append(sorted(component))
-    return result
+    from .review_batching import validate_partition
+    return validate_partition(
+        [row["finding_id"] for row in contracts], result, lambda finding_id: finding_id,
+        method="repair-conflict-components.v1",
+    )
 
 
 def _protected(unit, constraints):

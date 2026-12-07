@@ -95,9 +95,29 @@ def test_portable_export_links_and_active_content_are_transformed():
     body,changes = safe_markdown(source,{"一章":"u.md"})
     assert "[阅读](u.md)" in body and "[[" not in body
     assert "javascript:" not in body and "![远图]" not in body
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+    assert "&lt;script>alert(1)&lt;/script>" in body
     assert "<script>literal</script>" in body
     assert changes
+
+
+def test_portable_export_preserves_math_relational_operators():
+    from app.v2.exports import safe_markdown
+    source = "行内 $a<b$，块级 $$x<y$$，原始 HTML <b> 仍安全降级。"
+    body, _ = safe_markdown(source, {})
+    assert "$a<b$" in body
+    assert "$$x<y$$" in body
+    assert "原始 HTML &lt;b> 仍安全降级。" in body
+
+
+def test_portable_export_preserves_the_wrapper_judgement_checkbox_only():
+    from app.v2.exports import safe_markdown
+    from app.v2.format_runtime import JUDGEMENT_CHECKBOX
+    source = f"**1.** 判断题。\n\n{JUDGEMENT_CHECKBOX}\n\n<p align=\"left\"><input type=\"checkbox\"></p>"
+    body, changes = safe_markdown(source, {})
+    assert body.count(JUDGEMENT_CHECKBOX) == 1
+    assert "&lt;p align=\"left\"" in body
+    assert body.count("<input") == 1
+    assert changes == [{"kind": "judgement_checkbox_preserved", "count": 1}]
 
 
 def test_all_asset_recovery_is_hash_verified_and_non_overwriting(tmp_path):

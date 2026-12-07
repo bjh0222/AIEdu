@@ -1,0 +1,12 @@
+pub const MAX_FILES: u64 = 10_000;
+pub const MAX_SELECTED_FILES: u64 = 500;
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_MARKDOWN_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_EXPORT_ENTRIES: u64 = 10_000;
+pub const MAX_PATH_BYTES: usize = 4096;
+pub const MAX_PATH_COMPONENTS: usize = 32;
+pub const MAX_SEGMENT_BYTES: usize = 255;
+pub const MAX_TREE_ENTRIES: usize = 20_000;
+pub const MAX_FOLDER_DEPTH: usize = 32;
+pub const STAGED_IMPORT_TTL_SECONDS: u64 = 24 * 60 * 60;

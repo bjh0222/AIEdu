@@ -27,9 +27,14 @@ def digest(value: Any) -> str:
 
 
 def request_hash(manifest: dict, messages: list, provider: str, model: str, parameters: dict, output_schema: dict) -> str:
-    # Explicit allowlist: post-authorization call_id cannot alter identity.
+    # Explicit allowlist: post-authorization call_id cannot alter identity. The
+    # contract identity is absent in legacy manifests, preserving their hash
+    # byte-for-byte; enabled structured calls add contract id/version/hash/mode.
     fields = ("schema_version", "context_hash", "plan_hash", "unit_id", "stage", "entries")
-    return digest({"canonical_version": CANONICAL, "manifest": {k: manifest[k] for k in fields},
+    manifest_identity = {k: manifest[k] for k in fields}
+    if "contract_identity" in manifest:
+        manifest_identity["contract_identity"] = manifest["contract_identity"]
+    return digest({"canonical_version": CANONICAL, "manifest": manifest_identity,
                    "messages_hash": digest(messages), "provider": provider, "model": model,
                    "parameters": parameters, "output_schema": output_schema})
 

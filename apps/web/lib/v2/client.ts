@@ -265,6 +265,8 @@ const ERRORS: Record<string, string> = {
   ACTIVE_RUN: "这个任务已经有一次运行在进行。",
   IDEMPOTENCY_CONFLICT: "同一操作的内容与之前不同。请重新发起。",
   IDEMPOTENCY_KEY_REQUIRED: "请求缺少幂等标识。",
+  CHAT_QUOTE_SCOPE_MISMATCH: "选中的文字不在当前节内。请改选本节文字，或切换到当前章/当前引用。",
+  llm_error: "模型这次没有返回可用回答，原问题已保留，可以直接重试。",
   PROMPT_POLISH_IN_PROGRESS: "需求正在润色，请等待当前请求完成。",
   PROMPT_POLISH_FAILED: "需求润色失败。原需求没有被修改，可以稍后重试。",
   PROMPT_POLISH_OUTCOME_UNKNOWN: "润色结果未知，可能已经产生一次模型调用。请先查询回执，不要重复提交。",
@@ -296,9 +298,9 @@ const ERRORS: Record<string, string> = {
   INCOMPLETE_REQUEST: "原请求还没有全部完成，完整下载包不可用。可以改下载“已有草稿”。",
   VERSION_MISMATCH: "这个版本不属于该产物。",
   VERSION_NOT_FOUND: "找不到这个版本。",
-  BUNDLE_NOT_FOUND: "下载包不存在，请重新生成（不会换版本）。",
-  FILE_NOT_FOUND: "下载包里没有这个文件。",
-  BLOB_MISSING: "文件缓存缺失，请重新生成下载包。",
+  BUNDLE_NOT_FOUND: "导出包不存在，请重新导出（不会换版本）。",
+  FILE_NOT_FOUND: "导出包里没有这个文件。",
+  BLOB_MISSING: "文件缓存缺失，请重新导出。",
   EXPORT_OPTION_INVALID: "下载选项无效。",
   FINDING_STALE: "这个问题所属的版本已经更新。",
   FINDING_NOT_FOUND: "找不到这个问题。",
@@ -357,6 +359,12 @@ function statusPhrase(status: number): string {
 export function explain(error: unknown): string {
   if (error instanceof UnknownOutcomeError) return "没有收到服务端的响应，操作可能已经生效。请先查询回执，不要直接重复提交。";
   if (error instanceof ApiError) {
+    if (error.code === "llm_error") {
+      const detail = error.details.message;
+      return typeof detail === "string" && detail.trim()
+        ? `模型没有返回可用回答：${detail.trim()} 原问题已保留，可以直接重试。`
+        : "模型没有返回可用回答，原问题已保留，可以直接重试。";
+    }
     const known = ERRORS[error.code];
     if (known) return known;
     // 服务商 HTTP 错误码动态生成（例如 PROVIDER_HTTP_429）。

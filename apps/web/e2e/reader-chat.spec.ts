@@ -10,6 +10,31 @@ const BODIES = [
   "# 第三章\n\n这是第三章的完整内容。\n\n## 3.1 第三章节\n\n第三章第一节正文。",
 ];
 
+async function selectReaderText(page: Page, text: string) {
+  await page.evaluate((needle) => {
+    const root = document.querySelector(".sheet-wrap > .sheet > .prose");
+    if (!root) throw new Error("reader prose not found");
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const value = node.nodeValue ?? "";
+      const start = value.indexOf(needle);
+      if (start >= 0) {
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + needle.length);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+        return;
+      }
+      node = walker.nextNode();
+    }
+    throw new Error(`reader text not found: ${needle}`);
+  }, text);
+}
+
 function threeUnitRead() {
   const base = versionRead(IDS.v2, 2, BODIES[0], []);
   return {
@@ -119,9 +144,9 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
   }
 
-  await expect(page.getByRole("button", { name: "当前引用" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "当前节" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "当前章" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "当前引用", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "当前节", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "当前章", exact: true })).toBeEnabled();
   await page.getByLabel("聊天输入").fill("当前节的重点是什么？");
   await page.getByRole("button", { name: "发送" }).click();
   const answers = page.locator('[aria-label="模型回答"]');
@@ -144,7 +169,7 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
   expect(sectionUnits[0].body_hash).toBe(sha(sectionUnits[0].body));
   expect(chatRequests[0].quote_binding).toBeNull();
 
-  await page.getByRole("button", { name: "当前章" }).click();
+  await page.getByRole("button", { name: "当前章", exact: true }).click();
   await page.getByLabel("聊天输入").fill("当前章的核心主线是什么？");
   await page.getByRole("button", { name: "发送" }).click();
   await expect(answers).toHaveCount(2);
@@ -179,40 +204,71 @@ test("reader sidebars collapse and chat context scope is assembled", async ({ pa
     await page.keyboard.press("Escape");
     await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeHidden();
   }
-  await page.evaluate(() => {
-    const node = document.querySelector(".sheet-wrap > .sheet .prose p");
-    if (!node) throw new Error("prose paragraph not found");
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    document.dispatchEvent(new Event("selectionchange"));
-  });
+
+  const selectedText = "这是第一章第一节的完整内容，包含核心概念与例子。";
+  await selectReaderText(page, selectedText);
   if (isPhone) {
     await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible({ timeout: 3_000 });
   }
-  await expect(page.getByText("当前引用", { exact: false }).first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "当前引用" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByLabel("聊天输入").fill("结合引用说明");
+  await expect(page.locator(".chat-quote-flag")).toBeVisible();
+  await expect(page.getByRole("button", { name: "当前章", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("引用文本 + 当前章背景")).toBeVisible();
+
+  await page.getByLabel("聊天输入").fill("结合引用和当前章说明");
   await page.getByRole("button", { name: "发送" }).click();
   await expect(answers).toHaveCount(3);
-  await expect(answers.last().locator("h2")).toHaveText(/已知事实与缺口#?/);
-  await expect(answers.last().getByText("基于当前章节的助手回答。")).toBeVisible();
   expect(chatRequests[2]).toMatchObject({
-    artifact_id: IDS.artifact,
-    version_id: IDS.v2,
-    content_hash: sha(BODIES[0]),
-    context_scope: "current_quote",
-    selected_quote: expect.stringContaining("第一章导语"),
+    context_scope: "current_chapter",
+    selected_quote: selectedText,
   });
-  expect(chatRequests[2].context_units).toEqual([]);
-  const selectedQuote = chatRequests[2].selected_quote as string;
-  expect(chatRequests[2].quote_binding).toEqual({
+  const combinedChapterUnits = chatRequests[2].context_units as { body: string }[];
+  expect(combinedChapterUnits[0].body).toBe(BODIES[0]);
+
+  if (isPhone) {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeHidden();
+  }
+  await selectReaderText(page, selectedText);
+  await expect(page.locator(".chat-quote-flag")).toBeVisible();
+  await page.getByRole("button", { name: "当前节", exact: true }).click();
+  await expect(page.locator(".chat-quote-flag")).toBeVisible();
+  await expect(page.getByRole("button", { name: "当前节", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("引用文本 + 当前节背景")).toBeVisible();
+  await page.getByLabel("聊天输入").fill("结合引用和当前节说明");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(answers).toHaveCount(4);
+  expect(chatRequests[3]).toMatchObject({
+    context_scope: "current_section",
+    selected_quote: selectedText,
+  });
+  const combinedSectionUnits = chatRequests[3].context_units as { body: string }[];
+  expect(combinedSectionUnits[0].body).toBe("## 1.1 当前节甲\n\n这是第一章第一节的完整内容，包含核心概念与例子。\n\n### 小节细节\n\n只属于当前节的补充说明。\n\n");
+
+  if (isPhone) {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeHidden();
+  }
+  await selectReaderText(page, selectedText);
+  await expect(page.locator(".chat-quote-flag")).toBeVisible();
+  await page.getByRole("button", { name: "当前引用", exact: true }).click();
+  await expect(page.locator(".chat-quote-flag")).toBeVisible();
+  await expect(page.getByRole("button", { name: "当前引用", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("仅引用文本，不附带节/章背景")).toBeVisible();
+  await page.getByLabel("聊天输入").fill("只解释引用文字");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(answers).toHaveCount(5);
+  expect(chatRequests[4]).toMatchObject({
+    context_scope: "current_quote",
+    selected_quote: selectedText,
+  });
+  expect(chatRequests[4].context_units).toEqual([]);
+  const selectedQuote = chatRequests[4].selected_quote as string;
+  expect(chatRequests[4].quote_binding).toEqual({
     unit_id: "unit-1",
     unit_hash: sha(BODIES[0]),
     quote_hash: sha(selectedQuote),
   });
+  await expect(page.getByRole("button", { name: "当前节", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("reader chat preserves an unknown action key and recovers the completed receipt in the same session", async ({ page }: { page: Page }) => {
@@ -270,6 +326,105 @@ test("reader chat preserves an unknown action key and recovers the completed rec
   await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
   expect(receiptCalls).toBe(2);
   expect(posts).toBe(1);
+});
+
+test("reader chat treats a known provider failure as retryable and preserves the question", async ({ page }: { page: Page }) => {
+  let posts = 0;
+  await mockBackend(page, { versions: { [IDS.v2]: threeUnitRead() } });
+  await page.route("**/api/v2/chat", async (route) => {
+    posts += 1;
+    if (posts === 1) {
+      return route.fulfill({ status: 502, json: {
+        code: "llm_error",
+        message: "模型返回空内容（finish_reason=stop）",
+        retryable: true,
+        details: {
+          message: "模型返回空内容（finish_reason=stop）",
+          outcome_unknown: false,
+          retryable: true,
+          executed: false,
+        },
+      } });
+    }
+    return route.fulfill({ json: {
+      user: { id: "u-retry", role: "user", content: "重试后的问题" },
+      assistant: { id: "a-retry", role: "assistant", content: "## 重试成功\n\n这次已经恢复回答。" },
+      demo: false,
+      model_call: null,
+    } });
+  });
+  await page.addInitScript(() => {
+    sessionStorage.setItem("aiedu.splash.played.v1", "1");
+  });
+  await page.goto(`/tasks/${IDS.task}/read`);
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "问答", exact: true }).click();
+  }
+  await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  await page.getByLabel("聊天输入").fill("这次模型可能临时失败");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.locator('.err[role="alert"]')).toContainText("模型没有返回可用回答");
+  await expect(page.getByRole("button", { name: "查询回执" })).toHaveCount(0);
+  await expect(page.getByLabel("聊天输入")).toHaveValue("这次模型可能临时失败");
+  await expect(page.locator('[aria-label="用户消息"]')).toHaveCount(0);
+
+  await page.getByLabel("聊天输入").fill("重试后的问题");
+  await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("heading", { name: "重试成功" })).toBeVisible();
+  expect(posts).toBe(2);
+});
+
+test("reader chat can retire a not-found receipt without leaving the composer locked", async ({ page }: { page: Page }) => {
+  let posts = 0;
+  let firstKey = "";
+  await mockBackend(page, { versions: { [IDS.v2]: threeUnitRead() } });
+  await page.route("**/api/v2/chat", async (route) => {
+    posts += 1;
+    if (posts === 1) {
+      firstKey = route.request().headers()["idempotency-key"] ?? "";
+      return route.fulfill({ status: 503, json: { code: "TEMPORARY_FAILURE" } });
+    }
+    return route.fulfill({ json: {
+      user: { id: "u2", role: "user", content: "继续提问" },
+      assistant: { id: "a2", role: "assistant", content: "## 已继续\n\n新的问题已经正常发送。" },
+      demo: false,
+      model_call: null,
+    } });
+  });
+  await page.route("**/api/v2/actions/receipt", async (route) => {
+    expect(route.request().headers()["idempotency-key"]).toBe(firstKey);
+    return route.fulfill({ json: { status: "not_found" } });
+  });
+  await page.addInitScript(() => {
+    sessionStorage.setItem("aiedu.splash.played.v1", "1");
+  });
+  await page.goto(`/tasks/${IDS.task}/read`);
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "问答", exact: true }).click();
+  }
+  await expect(page.getByRole("complementary", { name: "AI 聊天" })).toBeVisible();
+  await page.getByLabel("聊天输入").fill("可能已执行的问题");
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("button", { name: "查询回执" })).toBeVisible();
+  await page.getByRole("button", { name: "查询回执" }).click();
+  await expect(page.getByRole("button", { name: "停止等待并继续" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "停止等待并继续" }).click();
+  await expect(page.getByRole("button", { name: "查询回执" })).toHaveCount(0);
+  await expect(page.getByText(/回执 .* 已保留/)).toBeVisible();
+  await page.getByLabel("聊天输入").fill("继续提问");
+  await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("heading", { name: "已继续" })).toBeVisible();
+  expect(posts).toBe(2);
+  const storage = await page.evaluate((key) => ({
+    pending: JSON.parse(sessionStorage.getItem("aiedu.pending.v1") || "[]") as unknown[],
+    unresolved: sessionStorage.getItem(`aiedu.readerChat.unresolved.${key}`),
+  }), firstKey);
+  expect(storage.pending).toEqual([]);
+  expect(storage.unresolved).toContain(firstKey);
 });
 
 

@@ -3,6 +3,7 @@ import { IDS, SAMPLE, mockBackend, runSnapshot, versionRead } from "./fixtures/b
 
 const OWNER_RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const CHECKPOINT = "d".repeat(64);
+const BUNDLE = "99999999-9999-4999-8999-999999999999";
 
 function boundVersion(versionId: string, version: number, body: string, options: { isCurrent?: boolean; currentVersionId?: string } = {}) {
   const base = versionRead(versionId, version, body, []);
@@ -26,7 +27,7 @@ function boundVersion(versionId: string, version: number, body: string, options:
 
 function manifest(versionId: string, status: "draft" | "final") {
   return {
-    bundle_id: "bundle",
+    bundle_id: BUNDLE,
     version_id: versionId,
     kind: status,
     renderer_version: "test",
@@ -36,9 +37,12 @@ function manifest(versionId: string, status: "draft" | "final") {
     profile_binding: { status: "current", stale_refs: [] },
     quality_gate: { method: "test", tqi_verdict_required: "pass", calibration_required: "calibrated", profile_binding_required: "current", passed: status === "final" },
     legacy_role_projections: [],
-    files: [],
+    files: [
+      { file_id: "main", name: "main.md", download_name: "正文.md", sha256: "a".repeat(64), size: 12, artifact_role: "document" },
+      { file_id: "bundle", name: "bundle.zip", sha256: "b".repeat(64), size: 20 },
+    ],
     missing_required: [],
-    original_required: [],
+    original_required: ["tutorial"],
     quality: { tqi_verdict: "pass", quality_status: "passed", calibration_status: "calibrated" },
   };
 }
@@ -48,6 +52,14 @@ async function openExport(page: Page, label: string) {
     await page.getByRole("button", { name: "目录", exact: true }).first().click();
   }
   await page.getByRole("button", { name: `下载 ${label}` }).last().click();
+}
+
+async function downloadMarkdown(page: Page, dialog = page.getByRole("dialog")) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
+  ]);
+  return download;
 }
 
 for (const tamper of [null, "artifact_id", "quality_hash"] as const) {
@@ -68,7 +80,6 @@ for (const tamper of [null, "artifact_id", "quality_hash"] as const) {
         return true;
       },
     });
-    // The entry binding comes from the originally-read version, while the refetch above advances only its CAS.
     await page.route(`**/api/v2/artifacts/${IDS.artifact}/versions/${IDS.v2}`, async (route, request) => {
       if (request.method() !== "GET") return route.fallback();
       versionReads += 1;
@@ -76,13 +87,15 @@ for (const tamper of [null, "artifact_id", "quality_hash"] as const) {
     });
     await page.goto(`/tasks/${IDS.task}/read?version=${IDS.v2}`);
     await openExport(page, "v2");
-    await page.getByRole("button", { name: "生成下载包" }).click();
+    const dialog = page.getByRole("dialog");
     if (tamper) {
-      await expect(page.getByRole("dialog").getByRole("alert")).toContainText("固定版本的导出绑定无效");
+      await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
+      await expect(dialog.getByRole("alert")).toContainText("固定版本的导出绑定无效");
       expect(posted).toHaveLength(0);
     } else {
-      await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
-      expect(posted).toEqual([{ expected_revision: 8, version_id: IDS.v2, kind: "complete" }]);
+      const download = await downloadMarkdown(page, dialog);
+      expect(download.suggestedFilename()).toBe("正文.md");
+      expect(posted).toEqual([{ expected_revision: 8, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "text" } }]);
     }
     expect(entry.export_binding.artifact_id).not.toBe(entry.export_binding.version_id);
   });
@@ -103,15 +116,12 @@ test("任务页先读取服务端固定绑定再打开导出", async ({ page }) 
   await page.goto(`/tasks/${IDS.task}`);
   await page.getByRole("button", { name: "下载", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("固定版本绑定")).toBeVisible();
-  await dialog.getByText("固定版本绑定").click();
-  await expect(dialog.getByText(fixed.export_binding.checkpoint_hash.slice(0, 12), { exact: false })).toBeVisible();
-  await dialog.getByRole("button", { name: "生成下载包" }).click();
-  await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
-  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "complete" }]);
+  await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeVisible();
+  await downloadMarkdown(page, dialog);
+  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v2, kind: "available_draft", options: { wikilinks: "text" } }]);
 });
 
-test("历史版本只提供草稿下载，不显示放行或最终交付动作", async ({ page }) => {
+test("历史版本直接按草稿导出，不显示放行或最终交付动作", async ({ page }) => {
   const historical = boundVersion(IDS.v1, 1, SAMPLE, { isCurrent: false, currentVersionId: IDS.v2 });
   const posted: unknown[] = [];
   await mockBackend(page, {
@@ -127,15 +137,17 @@ test("历史版本只提供草稿下载，不显示放行或最终交付动作",
   await page.goto(`/tasks/${IDS.task}/read?version=${IDS.v1}`);
   await openExport(page, "v1");
   const dialog = page.getByRole("dialog");
-  await expect(dialog.locator('[data-evidence-kind="draft"]')).toContainText("历史版本只能下载草稿，最终交付请切换到当前版本。");
+  await expect(dialog).toContainText("当前按草稿导出");
+  await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "生成下载包" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "撤销交付放行" })).toHaveCount(0);
-  await dialog.getByRole("button", { name: "下载草稿" }).click();
-  await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
-  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v1, kind: "available_draft" }]);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "导出为 Markdown" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("正文.md");
+  expect(posted).toEqual([{ expected_revision: 7, version_id: IDS.v1, kind: "available_draft", options: { wikilinks: "text" } }]);
 });
-
 test("未知导出结果保留原幂等键，查询回执后消费完成结果且不第二次 POST", async ({ page }) => {
   const fixed = boundVersion(IDS.v2, 2, SAMPLE);
   let posts = 0;
@@ -159,18 +171,22 @@ test("未知导出结果保留原幂等键，查询回执后消费完成结果�
   });
   await page.goto(`/tasks/${IDS.task}/read?version=${IDS.v2}`);
   await openExport(page, "v2");
-  await page.getByRole("button", { name: "生成下载包" }).click();
-  await expect(page.getByRole("button", { name: "查询回执" })).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
+  await expect(dialog.getByRole("button", { name: "查询回执" })).toBeVisible();
   expect(posts).toBe(1);
   expect(sentKey).not.toBe("");
 
-  await page.getByRole("button", { name: "查询回执" }).click();
-  await expect(page.getByRole("button", { name: "查询回执" })).toBeVisible();
+  await dialog.getByRole("button", { name: "查询回执" }).click();
+  await expect(dialog.getByRole("button", { name: "查询回执" })).toBeVisible();
   expect(receiptCalls).toBe(1);
   expect(posts).toBe(1);
 
-  await page.getByRole("button", { name: "查询回执" }).click();
-  await expect(page.locator('[data-evidence-kind="draft"]').last()).toContainText("不是质量通过的最终版本");
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "查询回执" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("正文.md");
   expect(receiptCalls).toBe(2);
   expect(posts).toBe(1);
 });

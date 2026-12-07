@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import DomainError, digest
+from .format_runtime import normalize_answer_heading_gap
 
 LAYOUT = "task-adaptive.v1"
 POLICY_PROMPT = (
@@ -212,6 +213,12 @@ def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
     roles = [r for r in context["requested_artifacts"] if r != "answer"]
     source_ids = {m for m in context.get("material_ids", [])}
     chunk_ids = {c["chunk_id"] for c in chunks}
+    integration_plan = content.get("integration_plan")
+    integration_sections = integration_plan.get("sections") if isinstance(integration_plan, dict) else []
+    declared_integration_titles = {
+        section.get("title") for section in (integration_sections or [])
+        if isinstance(section, dict) and isinstance(section.get("title"), str)
+    }
     units = []
     role_aliases = {}
 
@@ -240,8 +247,11 @@ def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
     for index, description in enumerate(descriptions):
         source_role = description.get("artifact_role")
         role = canonical_role(source_role) or (roles[0] if len(roles) == 1 else None)
-        if role not in roles and not ("tutorial" in roles and role in {"chapter", "book_level"}):
-            raise DomainError("ADAPTIVE_ARTIFACT_ROLE_UNBOUND", 422)
+        tutorial_special = "tutorial" in roles and role in {"chapter", "book_level"}
+        declared_integration = role == "book_level" and description.get("title") in declared_integration_titles
+        if role not in roles and not tutorial_special and not declared_integration:
+            raise DomainError("ADAPTIVE_ARTIFACT_ROLE_UNBOUND", 422,
+                              role=role, title=description.get("title"), allowed_roles=roles)
         mappings = set(description["material_mapping"])
         if planning_only:
             if mappings:
@@ -393,7 +403,7 @@ def item_schema(unit):
             "stem_markdown": "complete unnumbered Chinese question, no outer headings",
             "difficulty_basis": {"prerequisites": ["specific concept"], "cognitive_operations": ["actual cognitive operation"],
                 "nonroutine_operations": ["non-routine decision or transfer"], "concept_interactions": ["interaction of distinct concepts"],
-                "dependency_depth": "positive integer; number of dependent reasoning stages", "rationale": "why the actual question meets the frozen target"},
+                "dependency_depth": 2, "rationale": "why the actual question meets the frozen target"},
             "answer": {"final": "complete final answer", "reasoning": "complete checking derivation",
                 "display_reasoning": "learner explanation according to output_design.explanation_policy"}}]}
     if unit.get("artifact_role") == "paper":
@@ -456,7 +466,7 @@ def validate_quantity(items, unit_contract):
         )
 
 
-def render(items, unit, answers_only=False):
+def render(items, unit, answers_only=False, *, answer_gap=True):
     from ..services.format_specs import cn_numeral
     lines = [f"## {cn_numeral(unit.get('section_number', 1))}、{unit['title']}", ""]
     if not answers_only:
@@ -464,6 +474,12 @@ def render(items, unit, answers_only=False):
         # therefore emits only the title, the items and (per answer_placement) the
         # answers; it must not prepend any method preamble of its own.
         for item in items:
+            if item.get("question_form") == "judgement":
+                # 判断题作答位由 wrapper 投影，右对齐复选框与练习规范 v27 一致。
+                from .format_runtime import JUDGEMENT_CHECKBOX
+                lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}",
+                              JUDGEMENT_CHECKBOX, ""])
+                continue
             gap = ["", "", ""] if item.get("question_form") == "constructed_response" else [""]
             lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}", *gap])
         if unit["output_design"].get("answer_placement") == "item_inline":
@@ -488,7 +504,8 @@ def render(items, unit, answers_only=False):
         if policy != "answer_only":
             explanation = item["answer"].get("display_reasoning") if policy == "concise" else item["answer"]["reasoning"]
             lines.extend([explanation or item["answer"]["reasoning"], ""])
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    return normalize_answer_heading_gap(body) if answer_gap else body
 
 
 def document_end_answers(units):

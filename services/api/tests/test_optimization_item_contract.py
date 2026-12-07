@@ -131,8 +131,10 @@ def test_source_bound_projection_contract_is_passed_to_acceptance(monkeypatch):
     report = verify("r","w",1,{"context":context},
         {"frozen_bindings":{},"acceptance_criteria":[{"item_id":"layout"}]},[unit])
     assert report["status"] == "satisfied"
-    assert OPTIMIZATION_SKILL["version"] == "1.6.0"
+    assert OPTIMIZATION_SKILL["version"] == "1.6.1"
     assert "不得把题型名称当作难度证据" in OPTIMIZATION_SKILL["text"]
+    assert "wrapper-projected right-aligned judgement checkbox" in OPTIMIZATION_SKILL["text"]
+    assert "安全GFM复选框" not in OPTIMIZATION_SKILL["text"]
 
 
 def test_original_task_requirement_cannot_be_omitted_or_weakened(monkeypatch):

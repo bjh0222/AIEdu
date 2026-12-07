@@ -246,6 +246,33 @@ def test_irreparable_declared_identity_or_dependency_stops_before_correction(fau
         correct_observations(data, output, [item], unit, {}, lambda **kw: pytest.fail("No doomed request"))
 
 
+def test_strict_identity_rejects_duplicate_difficulty_item_ids(monkeypatch):
+    from app.v2.difficulty_protocol import bind_observations
+    output, data, item, unit = sample()
+    output["items"].append(deepcopy(output["items"][0]))
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    with pytest.raises(DomainError) as exc:
+        bind_observations(data, output, [item], unit, {"call_id": "strict"})
+    assert exc.value.code == "OUTPUT_IDENTITY_DUPLICATE"
+    assert exc.value.details["duplicate_ids"] == [item["item_id"]]
+
+
+def test_strict_identity_accepts_reordered_difficulty_items_by_id(monkeypatch):
+    from app.v2.difficulty_protocol import bind_observations
+    output1, data1, item1, unit = sample()
+    output2, data2, item2, _ = sample()
+    item2 = deepcopy(item2)
+    item2["item_id"] = "second-item"
+    data2["items"][0]["item_id"] = "second-item"
+    output2["items"][0]["item_id"] = "second-item"
+    data = {"unit_title": unit["title"], "items": [data1["items"][0], data2["items"][0]],
+            "measure_definition": {"fixture": True}}
+    output = {"items": [output2["items"][0], output1["items"][0]]}
+    monkeypatch.setenv("AIEDU_STRICT_IDENTITY", "1")
+    bound = bind_observations(data, output, [item1, item2], unit, {"call_id": "strict"})
+    assert [row["item_id"] for row in bound["rows"]] == [item1["item_id"], "second-item"]
+
+
 @pytest.mark.parametrize("axis", ["cognitive_operations", "steps"])
 def test_incomplete_empty_required_axis_can_execute_missing_observation_once(axis):
     from app.v2.difficulty_protocol import correct_observations

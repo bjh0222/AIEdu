@@ -12,12 +12,13 @@ from uuid import uuid4
 from ..db import SessionLocal
 from ..models import GenerationJob, LearningGoal, Tutorial, TutorialVersion
 from .contracts import DomainError, digest, sha
+from .format_runtime import JUDGEMENT_CHECKBOX, normalize_answer_heading_gap
 from .runtime import cas, dump, job, materialize, write
 from .storage import BlobStore, ExportSet
 
 
 def safe_markdown(body, targets, wiki_mode="relative"):
-    """Portable Markdown, not active HTML. Source/version blobs stay unchanged."""
+    """Portable Markdown with only the wrapper-owned judgement slot as safe HTML. Source/version blobs stay unchanged."""
     changes = []
     def safe_url(value):
         decoded = re.sub(r"[\s\x00-\x20]", "", unquote(html.unescape(value))).replace("\\","")
@@ -38,12 +39,6 @@ def safe_markdown(body, targets, wiki_mode="relative"):
         changes.append({"kind":"wikilink", "target":target, "resolved":bool(filename)})
         return f"[{label}]({filename}{'#'+heading if marker else ''})" if filename and wiki_mode == "relative" else label
     def part(text):
-        # GFM requires text after a task marker. Only this export projection is
-        # normalized; immutable source versions and older export sets stay fixed.
-        def empty_task(match):
-            changes.append({"kind": "empty_task_label_added"})
-            return match.group(1) + " 待勾选"
-        text = re.sub(r"(?m)^(\s*[-+*] \[[ xX]\])[ \t]*$", empty_task, text)
         text = re.sub(r"!?\[\[([^\]\n]+)\]\]", wiki, text)
         def link(match):
             prefix, label, url = match.groups()
@@ -56,9 +51,32 @@ def safe_markdown(body, targets, wiki_mode="relative"):
         # Reference-link destinations get the same allowlist; HTML never stays executable.
         text = re.sub(r"(?m)^(\s*\[[^\]]+\]:\s*)(\S+).*$",
             lambda m: m.group(0) if safe_url(m.group(2)) else m.group(1)+"#", text)
-        return text.replace("<", "&lt;").replace(">", "&gt;")
-    # Preserve literal fenced and inline code, where escaping would change examples.
-    pieces = re.split(r"(^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$|^\s*~{3,}[^\n]*\n.*?^\s*~{3,}\s*$|`[^`\n]+`)", body, flags=re.M|re.S)
+        # The wrapper-owned judgement slot is the only HTML that may survive
+        # export. Escape every other tag; preserve the exact fixed slot for
+        # Markdown readers (including Obsidian) to render a checkbox.
+        if JUDGEMENT_CHECKBOX in text:
+            changes.append({"kind": "judgement_checkbox_preserved",
+                            "count": text.count(JUDGEMENT_CHECKBOX)})
+            return JUDGEMENT_CHECKBOX.join(
+                piece.replace("<", "&lt;").replace(">", "&gt;")
+                for piece in text.split(JUDGEMENT_CHECKBOX)
+            )
+        # Escape the tag opener, not Markdown blockquote markers such as
+        # line-leading ">" (including callout syntax).
+        return text.replace("<", "&lt;")
+    # Preserve literal code and math spans. KaTeX treats ``<``/``>`` as math
+    # syntax; HTML-escaping them here would change the source and force a
+    # visible math fallback in exported Markdown and PDF.
+    protected = (
+        r"(^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$"
+        r"|^\s*~{3,}[^\n]*\n.*?^\s*~{3,}\s*$"
+        r"|`[^`\n]+`"
+        r"|\$\$[\s\S]*?\$\$"
+        r"|\\\[[\s\S]*?\\\]"
+        r"|\\\([\s\S]*?\\\)"
+        r"|(?<!\\)\$(?!\$)[^\n$]+?(?<!\\)\$(?!\$))"
+    )
+    pieces = re.split(protected, body, flags=re.M|re.S)
     return "".join(piece if index%2 else part(piece) for index,piece in enumerate(pieces)), changes
 
 
@@ -181,33 +199,26 @@ def create_export(artifact_id, payload, key):
     answer_rows = [u for u in selected if u["artifact_role"] == "answer"]
     primary_rows = [u for u in selected if u["artifact_role"] != "answer"]
     main_rows = primary_rows or ([] if answer_rows else selected)
-    title = frozen_context.get("title") or artifact_id
-    title_markdown, _ = safe_markdown(str(title), targets, "text")
-    heading = title_markdown.replace("\r", " ").replace("\n", " ").strip()
-    if not heading:
-        heading = "学习内容"
-    def render_document(title_text, rows):
-        value = [f"# {title_text}", ""]
-        value.append(f"> 交付状态：{'草稿' if delivery_status == 'draft' else '最终交付'}；质量：{quality['tqi_verdict']} / "
-                     f"{quality['quality_status']}；校准：{quality['calibration_status']}；demo：{str(demo).lower()}。")
-        if delivery_status == "draft":
-            value.append("> 这是已有内容草稿，不是质量通过的最终交付；请勿当作已完成教程使用。")
-        value.append("")
-        for unit in rows:
-            value.extend([sanitized_by_id[unit["file_id"]].decode("utf-8"), ""])
-        return "\n".join(value).replace("\r\n", "\n").replace("\r", "\n").encode()
-    main_body = render_document(heading, main_rows)
+    def render_document(rows):
+        # The export is the frozen content itself: no wrapper title, status,
+        # quality, calibration or demo preamble. UI surfaces quality scope.
+        body = "\n\n".join(
+            sanitized_by_id[unit["file_id"]].decode("utf-8")
+            for unit in rows
+        ).replace("\r\n", "\n").replace("\r", "\n")
+        return normalize_answer_heading_gap(body).encode()
+    main_body = render_document(main_rows)
     from .adaptive_format import document_end_answers
     end_answers = document_end_answers(main_rows)
     if end_answers:
         safe_answers, answer_changes = safe_markdown(end_answers, targets, wiki_mode)
-        main_body += ("\n## 文末参考答案\n\n" + safe_answers + "\n").encode()
+        main_body = normalize_answer_heading_gap(main_body.decode("utf-8") + "\n\n" + safe_answers).encode()
         transformations.append({"file_id": "main-document-end-answers", "changes": answer_changes})
     if synthesis_attachment:
         safe_synthesis, synthesis_changes = safe_markdown(synthesis_attachment["body"], targets, wiki_mode)
-        main_body += ("\n" + safe_synthesis + "\n").encode("utf-8")
+        main_body += ("\n\n" + safe_synthesis).encode("utf-8")
         transformations.append({"file_id": "main-source-bound-synthesis", "changes": synthesis_changes})
-    answer_body = render_document("参考答案", answer_rows) if answer_rows else b""
+    answer_body = render_document(answer_rows) if answer_rows else b""
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         documents = []
         if main_rows:
@@ -234,7 +245,7 @@ def create_export(artifact_id, payload, key):
                 "task_id": root.goal_id, "run_id": version.run_id, "content_hash": version.content_hash,
                 "quality_hash": version.quality_hash,
                 "version_id": payload.version_id, "kind": payload.kind, "delivery_status": delivery_status,
-                "renderer_version": "markdown.safe.merged.v9", "transformations":transformations,
+                "renderer_version": "markdown.safe.merged.v12", "transformations":transformations,
                 "options_hash": digest(payload.options), "files": files, "missing_required": missing,
                 "original_required": sorted(required), "quality": {k: quality[k] for k in ("tqi_verdict", "quality_status", "calibration_status")}, "demo": demo,
                 "profile_binding": profile_binding,
@@ -274,7 +285,7 @@ def create_export(artifact_id, payload, key):
                 raise DomainError("SYNTHESIS_EXPORT_SELECTION_STALE", 409)
         db.add(ExportSet(bundle_id=manifest["bundle_id"], artifact_id=artifact_id, version_id=payload.version_id,
                         kind=payload.kind, state="ready", action_key=key, request_hash=request,
-                        renderer_version="markdown.safe.merged.v9", options_hash=digest(payload.options),
+                        renderer_version="markdown.safe.merged.v11", options_hash=digest(payload.options),
                         manifest_json=dump(manifest), manifest_hash=manifest["bundle_hash"]))
     return manifest
 
