@@ -246,11 +246,58 @@ def test_correctness_candidate_merges_only_authorized_item_and_audits_restored_f
     assert units[0]["items"][1]["stem_markdown"] == "Corrected statement."
     assert units[0]["items"][2]["stem_markdown"] == "Third item."
     assert audit == [{
-        "method_version": "correctness-candidate-item-stabilization.v1",
+        "method_version": "correctness-candidate-item-stabilization.v2",
         "unit_id": "u1",
         "allowed_ordinals": [2],
         "discarded": [{"ordinal": 1, "discarded_fields": ["stem_markdown"]}],
-        "authority": "non-target items restored from frozen base; raw candidate remains auditable",
+        "authority": "forbidden fields and non-target items restored from frozen base; raw candidate remains auditable",
+    }]
+
+
+def test_correctness_candidate_restores_forbidden_target_field_and_keeps_authorized_answer():
+    from app.v2.optimization import CANDIDATE_SCHEMA_VERSION, validate_candidate
+    from app.v2.repair_directives import normalize_directives
+
+    package = _package()
+    package["objective"] = "correctness_only.v1"
+    package["directives"][0]["target"]["item_ordinal"] = 1
+    package["directives"][0]["forbidden_changes"] = [
+        "item_count", "unit_title", "unrelated_items", "stem_markdown",
+    ]
+    package, directives = normalize_directives(package)
+    directive_id = directives[0]["directive_id"]
+    base_item = {
+        "stem_markdown": "Evaluate $2+2$.",
+        "answer": {"final": "5", "reasoning": "2+2=5"},
+    }
+    base_unit = {"unit_id": "u1", "title": "unit", "artifact_role": "tutorial",
+                 "items": [base_item]}
+    candidate = {
+        "schema_version": CANDIDATE_SCHEMA_VERSION,
+        "base_version": "v1", "base_content_hash": "c" * 64,
+        "package_hash": digest(package), "strategy": "whole_item",
+        "directive_ids": [directive_id],
+        "units": [{
+            "unit_id": "u1", "directive_ids": [directive_id],
+            "items": [{
+                "stem_markdown": "Evaluate $$2+2$$.",
+                "answer": {"final": "4", "reasoning": "2+2=4"},
+            }],
+        }],
+    }
+    audit = []
+    units = validate_candidate(
+        candidate, package, SimpleNamespace(id="v1", content_hash="c" * 64),
+        [base_unit], stabilization_audit=audit,
+    )
+    assert units[0]["items"][0]["stem_markdown"] == "Evaluate $2+2$."
+    assert units[0]["items"][0]["answer"]["final"] == "4"
+    assert audit == [{
+        "method_version": "correctness-candidate-item-stabilization.v2",
+        "unit_id": "u1",
+        "allowed_ordinals": [1],
+        "discarded": [{"ordinal": 1, "discarded_fields": ["stem_markdown"]}],
+        "authority": "forbidden fields and non-target items restored from frozen base; raw candidate remains auditable",
     }]
 
 
