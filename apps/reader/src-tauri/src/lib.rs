@@ -37,6 +37,7 @@ pub fn run() {
             commands::library_tree,
             commands::read_library_file,
             commands::write_markdown_export,
+            commands::print_pdf_export,
             commands::set_screen_awake,
             commands::reset_screen_awake,
             commands::system_back_contract,

@@ -19,13 +19,14 @@ function setViewport(width: number, height: number) {
 }
 
 describe("ReaderScreen", () => {
-  it("renders the mobile toolbar, opens the toc and toggles chrome from body taps", async () => {
+  it("renders top controls without a bottom toolbar, opens the toc and toggles chrome", async () => {
     setViewport(390, 844);
     const { container } = render(<ReaderScreen document={documentFixture} />);
     const root = container.querySelector<HTMLElement>(".reader-screen");
     expect(root).toHaveAttribute("data-layout", "mobile");
-    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
-    await userEvent.click(within(toolbar).getByRole("button", { name: "目录" }));
+    expect(container.querySelector(".reader-mobile-toolbar")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "阅读工具" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "目录" }));
     expect(screen.getByRole("dialog", { name: "目录" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "关闭" }));
 
@@ -52,8 +53,7 @@ describe("ReaderScreen", () => {
     );
     const root = container.querySelector<HTMLElement>(".reader-screen");
     expect(root?.style.getPropertyValue("--reader-font-size")).toBe("36px");
-    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
-    await userEvent.click(within(toolbar).getByRole("button", { name: "设置" }));
+    await userEvent.click(screen.getByRole("button", { name: "阅读设置" }));
     expect(screen.getByRole("dialog", { name: "阅读设置" })).toBeInTheDocument();
     expect(screen.getByText("200%")).toBeInTheDocument();
   });
@@ -80,22 +80,23 @@ describe("ReaderScreen", () => {
   it("applies theme changes immediately", async () => {
     setViewport(390, 844);
     const { container } = render(<ReaderScreen document={documentFixture} defaultSettings={{ ...DEFAULT_READER_SETTINGS }} />);
-    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
-    await userEvent.click(within(toolbar).getByRole("button", { name: "设置" }));
+    await userEvent.click(screen.getByRole("button", { name: "阅读设置" }));
     await userEvent.click(screen.getByRole("button", { name: "夜墨" }));
     expect(container.querySelector(".reader-screen")).toHaveAttribute("data-theme", "night");
   });
 
   it.each([
-    { width: 1280, height: 800, layout: "expanded", rail: true, toolbar: false },
-    { width: 768, height: 1024, layout: "tablet", rail: true, toolbar: false },
-    { width: 844, height: 390, layout: "mobile", rail: false, toolbar: true },
-  ])("selects $layout layout at $width x $height", ({ width, height, layout, rail, toolbar }) => {
+    { width: 1280, height: 800, layout: "expanded", rail: true },
+    { width: 768, height: 1024, layout: "tablet", rail: true },
+    { width: 844, height: 390, layout: "mobile", rail: false },
+    { width: 390, height: 844, layout: "mobile", rail: false },
+  ])("selects $layout layout at $width x $height without a bottom toolbar", ({ width, height, layout, rail }) => {
     setViewport(width, height);
     const { container } = render(<ReaderScreen document={documentFixture} />);
     expect(container.querySelector(".reader-screen")).toHaveAttribute("data-layout", layout);
     expect(Boolean(container.querySelector(".reader-rail"))).toBe(rail);
-    expect(Boolean(screen.queryByRole("navigation", { name: "阅读工具" }))).toBe(toolbar);
+    expect(container.querySelector(".reader-mobile-toolbar")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "阅读工具" })).not.toBeInTheDocument();
   });
 
   it("adds a bookmark at the current heading", async () => {
@@ -112,13 +113,15 @@ describe("ReaderScreen", () => {
   it("searches within the document and navigates to the result", async () => {
     setViewport(390, 844);
     const { container } = render(<ReaderScreen document={documentFixture} />);
-    const toolbar = screen.getByRole("navigation", { name: "阅读工具" });
-    await userEvent.click(within(toolbar).getByRole("button", { name: "搜索" }));
-    const input = screen.getByRole("searchbox", { name: "搜索本书" });
-    await userEvent.type(input, "浮力");
-    const result = screen.getAllByRole("button", { name: /浮力/ }).find((button) => button.classList.contains("reader-search-result"));
-    expect(result).toBeDefined();
-    await userEvent.click(result!);
+    const searchButton = container.querySelector<HTMLButtonElement>('[aria-label="搜索"]');
+    expect(searchButton).not.toBeNull();
+    await userEvent.click(searchButton!);
+    const input = container.querySelector<HTMLInputElement>('input[placeholder="搜索本书"]');
+    expect(input).not.toBeNull();
+    await userEvent.type(input!, "浮力");
+    const results = Array.from(container.querySelectorAll<HTMLButtonElement>(".reader-search-result"));
+    expect(results.length).toBeGreaterThan(0);
+    await userEvent.click(results[0]);
     await waitFor(() => {
       expect(container.querySelector("mark.reader-search-hit")).not.toBeNull();
     });

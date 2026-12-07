@@ -180,13 +180,45 @@ describe("ReaderRepository", () => {
     const blocked = await mergeReaderSnapshot(snapshot(1), STATUS, [synced], [], stored?.tombstones ?? [], "etag-2");
     expect(blocked.books).toHaveLength(0);
 
-    const afterServerDeletion = await mergeReaderSnapshot(snapshot(1, false), STATUS, [], [], stored?.tombstones ?? [], "etag-3");
+    const afterServerDeletion = await mergeReaderSnapshot(snapshot(1, false), STATUS, [synced], [], stored?.tombstones ?? [], "etag-3");
     expect(afterServerDeletion.books).toHaveLength(0);
+    const untombstoned = await mergeReaderSnapshot(snapshot(1, false), STATUS, [synced], [], [], "etag-3b");
+    expect(untombstoned.books).toHaveLength(1);
+    expect(untombstoned.books[0]).toMatchObject({ id: synced.id, remoteMissing: true });
     const afterReappearance = await mergeReaderSnapshot(snapshot(1), STATUS, [], [], afterServerDeletion.tombstones, "etag-4");
     expect(afterReappearance.books).toHaveLength(0);
     repository.close();
   });
 
+  it("keeps a same-artifact local import when remote materialization fails", async () => {
+    const local = {
+      ...book("local-artifact"),
+      version: { schema: "aiedu.reader.markdown.v1" as const, artifactId: "artifact-1" },
+    };
+    const malformed = snapshot(1);
+    malformed.tutorials![0].units = [];
+    const merged = await mergeReaderSnapshot(malformed, STATUS, [local], [], [], "etag-local-fallback");
+    expect(merged.books.some((item) => item.id === local.id)).toBe(true);
+    expect(merged.issues).toContainEqual(expect.objectContaining({ code: "CLIENT_TUTORIAL_MATERIALIZE_FAILED" }));
+  });
+  it("keeps R0 and F0 as a union and retains a prior synced book missing from a new snapshot", async () => {
+    const local = book("local-import");
+    const prior = book("prior-sync", "artifact-1");
+    const merged = await mergeReaderSnapshot(snapshot(1), STATUS, [local, prior], [], [], "etag-union");
+    expect(merged.books.some((item) => item.id === local.id)).toBe(true);
+    expect(merged.books.some((item) => item.remoteArtifactId === "artifact-1")).toBe(true);
+    expect(merged.books).toHaveLength(2);
+
+    const newer = await mergeReaderSnapshot(snapshot(2), STATUS, merged.books, [], [], "etag-union-2");
+    expect(newer.books.some((item) => item.id === local.id)).toBe(true);
+    expect(newer.books.some((item) => item.remoteArtifactId === "artifact-1")).toBe(true);
+    expect(newer.books.find((item) => item.remoteArtifactId === "artifact-1")?.units[0].markdown).toContain("v2");
+
+    const missing = await mergeReaderSnapshot(snapshot(2, false), STATUS, newer.books, [], [], "etag-union-3");
+    expect(missing.books.some((item) => item.id === local.id)).toBe(true);
+    expect(missing.books.some((item) => item.remoteArtifactId === "artifact-1")).toBe(true);
+    expect(missing.books.find((item) => item.remoteArtifactId === "artifact-1")?.remoteMissing).toBe(true);
+  });
   it("updates a synced book without changing its id or losing progress and bookmarks", async () => {
     const repository = await ReaderRepository.open(`reader-test-${crypto.randomUUID()}`);
     const first = await mergeReaderSnapshot(snapshot(1), STATUS, [], [], [], "etag-1");

@@ -180,6 +180,9 @@ importers:
       dompurify:
         specifier: ^3.5.1
         version: 3.5.1
+      katex:
+        specifier: ^0.16.28
+        version: 0.16.47
       mermaid:
         specifier: ^12.4.1
         version: 12.4.1

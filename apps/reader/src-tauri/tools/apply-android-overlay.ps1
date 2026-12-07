@@ -13,7 +13,9 @@ if (-not (Test-Path -LiteralPath $overlayRoot -PathType Container)) {
 }
 
 Get-ChildItem -LiteralPath $overlayRoot -Recurse -File | ForEach-Object {
-    $relative = [System.IO.Path]::GetRelativePath($overlayRoot, $_.FullName)
+    $baseUri = [System.Uri]::new(($overlayRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar))
+    $relativeUri = $baseUri.MakeRelativeUri([System.Uri]::new($_.FullName))
+    $relative = [System.Uri]::UnescapeDataString($relativeUri.ToString()).Replace("/", [System.IO.Path]::DirectorySeparatorChar)
     $target = [System.IO.Path]::GetFullPath((Join-Path $generatedRoot $relative))
     if (-not ($target.StartsWith($generatedPrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
         throw "Overlay target escaped generated project: $target"
@@ -42,10 +44,11 @@ $proguardPath = Join-Path $generatedRoot "app/proguard-rules.pro"
 if (Test-Path -LiteralPath $proguardPath -PathType Leaf) {
     $proguard = Get-Content -LiteralPath $proguardPath -Raw
     if ($proguard -notmatch 'ai\.edu\.reader\.mobile') {
-        Add-Content -LiteralPath $proguardPath -Value "`r`n-keep class ai.edu.reader.mobile.** { *; }`r`n" -Encoding utf8NoBOM
+        $proguard += "`r`n-keep class ai.edu.reader.mobile.** { *; }`r`n"
+        [System.IO.File]::WriteAllText($proguardPath, $proguard, (New-Object System.Text.UTF8Encoding($false)))
     }
 }
-Set-Content -LiteralPath $gradlePath -Value $gradle -Encoding utf8NoBOM
+[System.IO.File]::WriteAllText($gradlePath, $gradle, (New-Object System.Text.UTF8Encoding($false)))
 if ($gradle -notmatch 'compileSdk\s*=\s*36' -or $gradle -notmatch 'targetSdk\s*=\s*36' -or $gradle -notmatch 'minSdk\s*=\s*26') {
     throw "Generated Gradle SDK declarations were not normalized to compileSdk=36, targetSdk=36, minSdk=26"
 }

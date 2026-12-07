@@ -1,4 +1,4 @@
-use crate::error::{ReaderError, ReaderResult};
+use crate::error::{ReaderError, ReaderResult, SyncFailure};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::{
     blocking::{Client, Response},
@@ -12,7 +12,7 @@ use std::{
     fs,
     io::Read,
     path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tauri::{AppHandle, Manager};
 
@@ -402,13 +402,38 @@ fn error_code_from_body(status: StatusCode, body: &[u8]) -> String {
         .unwrap_or_else(|| format!("HTTP_{}", status.as_u16()))
 }
 
-fn response_error(response: Response) -> ReaderError {
+fn sync_failure(code: impl Into<String>, stage: &str, retryable: bool, message: impl Into<String>) -> ReaderError {
+    ReaderError::Sync(SyncFailure {
+        code: code.into(),
+        stage: stage.to_string(),
+        retryable,
+        message: message.into(),
+    })
+}
+
+fn response_error(response: Response, stage: &str) -> ReaderError {
     let status = response.status();
     let body = read_limited_body(response, MAX_ERROR_BYTES, "error response").unwrap_or_default();
-    ReaderError::Data(format!(
-        "同步服务拒绝请求：{}（{status}）",
-        error_code_from_body(status, &body)
-    ))
+    let code = error_code_from_body(status, &body);
+    let parsed = serde_json::from_slice::<Value>(&body).ok();
+    let message = parsed
+        .as_ref()
+        .and_then(|value| value.get("message"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 512)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("同步服务拒绝请求：{code}（{status}）"));
+    let retryable = parsed
+        .as_ref()
+        .and_then(|value| value.get("retryable"))
+        .and_then(Value::as_bool)
+        .unwrap_or(status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS);
+    sync_failure(code, stage, retryable, message)
+}
+
+fn network_failure(stage: &str, message: &str, error: reqwest::Error) -> ReaderError {
+    let code = if error.is_timeout() { "READER_NETWORK_TIMEOUT" } else { "READER_NETWORK_UNREACHABLE" };
+    sync_failure(code, stage, true, message)
 }
 
 fn string_field(value: &Value, key: &str) -> ReaderResult<String> {
@@ -417,14 +442,6 @@ fn string_field(value: &Value, key: &str) -> ReaderResult<String> {
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| ReaderError::Data(format!("同步服务响应缺少 {key}")))
-}
-
-fn now_seconds() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or(0)
-        .to_string()
 }
 
 fn validate_material_id(material_id: &str) -> ReaderResult<()> {
@@ -549,9 +566,9 @@ pub fn login(
             "platform": sync_platform()
         }))
         .send()
-        .map_err(|_| ReaderError::Data("无法连接同步服务器".to_string()))?;
+        .map_err(|error| network_failure("pairing", "无法连接同步服务器", error))?;
     if !response.status().is_success() {
-        return Err(response_error(response));
+        return Err(response_error(response, "pairing"));
     }
     let body = read_limited_body(response, MAX_PAIR_RESPONSE_BYTES, "pair response")?;
     let value: Value = serde_json::from_slice(&body)
@@ -578,7 +595,7 @@ pub fn login(
 }
 
 pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotResult> {
-    let mut session = require_session(app)?;
+    let session = require_session(app)?;
     let request_etag = etag
         .as_deref()
         .map(str::trim)
@@ -596,7 +613,7 @@ pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotR
     }
     let response = request
         .send()
-        .map_err(|_| ReaderError::Data("同步网络不可用，继续使用本地缓存".to_string()))?;
+        .map_err(|error| network_failure("snapshot", "同步网络不可用，继续使用本地缓存", error))?;
     if response.status() == StatusCode::NOT_MODIFIED {
         return Ok(SnapshotResult {
             not_modified: true,
@@ -605,7 +622,7 @@ pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotR
         });
     }
     if !response.status().is_success() {
-        return Err(response_error(response));
+        return Err(response_error(response, "snapshot"));
     }
     let response_etag = response
         .headers()
@@ -615,10 +632,7 @@ pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotR
     let response_etag = parse_etag_hash(response_etag)?;
     let body = read_limited_body(response, MAX_SNAPSHOT_BYTES, "snapshot response")?;
     let value: Value = serde_json::from_slice(&body)
-        .map_err(|_| ReaderError::Data("同步快照不是有效 JSON".to_string()))?;
-    session.last_etag = response_etag.clone();
-    session.last_sync_at = now_seconds();
-    write_session(app, &session)?;
+        .map_err(|_| sync_failure("READER_SNAPSHOT_INVALID_JSON", "snapshot", false, "同步快照不是有效 JSON"))?;
     Ok(SnapshotResult {
         not_modified: false,
         etag: response_etag,
@@ -636,9 +650,9 @@ pub fn material_text(app: &AppHandle, material_id: &str) -> ReaderResult<Value> 
         ))
         .bearer_auth(&session.token)
         .send()
-        .map_err(|_| ReaderError::Data("资料文本下载失败".to_string()))?;
+        .map_err(|error| network_failure("material_text", "资料文本下载失败", error))?;
     if !response.status().is_success() {
-        return Err(response_error(response));
+        return Err(response_error(response, "material_text"));
     }
     let body = read_limited_body(response, MAX_MATERIAL_TEXT_BYTES, "material text response")?;
     let value: Value = serde_json::from_slice(&body)
@@ -657,9 +671,9 @@ pub fn asset(app: &AppHandle, blob_hash: &str) -> ReaderResult<AssetPayload> {
         ))
         .bearer_auth(&session.token)
         .send()
-        .map_err(|_| ReaderError::Data("图片下载失败".to_string()))?;
+        .map_err(|error| network_failure("asset", "图片下载失败", error))?;
     if !response.status().is_success() {
-        return Err(response_error(response));
+        return Err(response_error(response, "asset"));
     }
     let mime = response
         .headers()
@@ -688,9 +702,9 @@ pub fn material_content(app: &AppHandle, material_id: &str) -> ReaderResult<Mate
         ))
         .bearer_auth(&session.token)
         .send()
-        .map_err(|_| ReaderError::Data("资料内容下载失败".to_string()))?;
+        .map_err(|error| network_failure("material_content", "资料内容下载失败", error))?;
     if !response.status().is_success() {
-        return Err(response_error(response));
+        return Err(response_error(response, "material_content"));
     }
     let mime = response
         .headers()
@@ -733,9 +747,9 @@ pub fn logout(app: &AppHandle) -> ReaderResult<SyncStatus> {
         ))
         .bearer_auth(&session.token)
         .send()
-        .map_err(|_| ReaderError::Data("无法在线撤销设备；仍保留本机配对以便重试".to_string()))?;
+        .map_err(|error| network_failure("device_revoke", "无法在线撤销设备；仍保留本机配对以便重试", error))?;
     if !response.status().is_success() {
-        return Err(response_error(response));
+        return Err(response_error(response, "device_revoke"));
     }
     clear_session_file(app)?;
     status(app)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.db import SessionLocal
 from app.models import GoalMaterial, LearningGoal, Tutorial, TutorialVersion
+from app.v2 import reader_sync
 from app.v2.contracts import digest, sha
 from app.v2.insights import save
 from app.v2.runtime import dump
@@ -285,3 +286,24 @@ def test_expired_or_used_pairing_code_is_rejected(client):
     assert client.post("/api/v2/reader/devices/pair", json=request).status_code == 200
     assert client.post("/api/v2/reader/devices/pair", json=request).status_code == 401
     assert client.post("/api/v2/reader/devices/pair", json={**request, "code": "RDR-NOTREAL"}).status_code == 401
+
+def test_material_materialize_failure_is_row_isolated(client, monkeypatch):
+    seed()
+    headers = session_headers(client)
+    device = pair(client, headers)
+    auth = {"Authorization": f"Bearer {device['token']}"}
+    original = reader_sync._material_row
+
+    def fail_one(material, goal):
+        if material.id == "material-sync":
+            raise ValueError("bad material size")
+        return original(material, goal)
+
+    monkeypatch.setattr(reader_sync, "_material_row", fail_one)
+    response = client.get("/api/v2/reader/sync", headers=auth)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["counts"]["tutorials"] == 1
+    assert payload["counts"]["materials"] == 0
+    assert payload["counts"]["issues"] == 1
+    assert payload["issues"][0]["code"] == "MATERIAL_MATERIALIZE_FAILED"

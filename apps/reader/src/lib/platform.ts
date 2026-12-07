@@ -169,6 +169,17 @@ export async function exportMarkdownBundle(name: string, files: ExportFile[]): P
     if (outcome.cancelled) return "已取消导出";
     return `已导出 ${outcome.fileCount} 个文件`;
   }
+  if (files.length === 1) {
+    const file = files[0];
+    const blob = new Blob([file.bytes as unknown as BlobPart], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file.path.split("/").at(-1) ?? `${name}.md`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return "Markdown 已导出";
+  }
   if ("showDirectoryPicker" in window) {
     const handle = await (window as Window & {
       showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>;
@@ -199,6 +210,18 @@ export async function exportMarkdownBundle(name: string, files: ExportFile[]): P
   return files.length === 1 ? "Markdown 已导出" : `已导出 ${files.length} 个文件`;
 }
 
+export async function printPdfExport(html: string, title: string): Promise<void> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    await invoke("print_pdf_export", { html, title });
+    return;
+  }
+  throw Object.assign(new Error("当前 web 预览不支持文字型 PDF；请在 Reader App 中使用。"), {
+    code: "PDF_RENDER_UNAVAILABLE",
+    stage: "pdf",
+    retryable: false,
+  });
+}
 export async function setKeepAwake(enabled: boolean): Promise<void> {
   const invoke = tauriInvoke();
   if (invoke) {

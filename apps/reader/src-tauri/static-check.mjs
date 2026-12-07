@@ -29,6 +29,7 @@ function validateRelativePath(value) {
 async function main() {
   const config = JSON.parse(await read("tauri.conf.json"));
   must(config.productName === "Reader", "productName must be Reader");
+  must(config.version === "0.1.1", "Reader version must be 0.1.1 for r3");
   must(config.identifier === "ai.edu.reader", "identifier must be ai.edu.reader");
   must(config.build?.devUrl === "http://127.0.0.1:1420", "devUrl must use port 1420");
   must(config.build?.frontendDist === "../dist", "frontendDist must be ../dist");
@@ -37,6 +38,9 @@ async function main() {
   must(config.bundle?.android?.minSdkVersion === 26, "Android minSdkVersion must be 26");
   must(config.bundle?.iOS?.minimumSystemVersion === "15.0", "iOS minimumSystemVersion must be 15.0");
 
+  const androidVersion = await read("gen/android/app/tauri.properties");
+  must(androidVersion.includes("tauri.android.versionName=0.1.1"), "Android versionName must be 0.1.1");
+  must(androidVersion.includes("tauri.android.versionCode=1001"), "Android versionCode must be 1001");
   const csp = config.app?.security?.csp;
   must(typeof csp === "string", "CSP must be a string");
   if (typeof csp === "string") {
@@ -53,7 +57,7 @@ async function main() {
     "reader-core": ["core:app:default", "core:app:allow-exit"],
     "reader-import": ["allow-pick-markdown-files", "allow-pick-library-folder", "allow-read-import-file-tree", "allow-read-import-file", "allow-commit-import"],
     "reader-library": ["allow-storage-root", "allow-library-tree", "allow-read-library-file"],
-    "reader-export": ["allow-write-markdown-export"],
+    "reader-export": ["allow-write-markdown-export", "allow-print-pdf-export"],
     "reader-runtime": ["allow-set-screen-awake", "allow-reset-screen-awake", "allow-system-back-contract"],
     "reader-sync": ["allow-reader-sync-status", "allow-reader-sync-login", "allow-reader-sync-snapshot", "allow-reader-sync-material-text", "allow-reader-sync-material-content", "allow-reader-sync-asset", "allow-reader-sync-logout", "allow-reader-sync-forget"],
   };
@@ -72,7 +76,7 @@ async function main() {
   const expectedCustom = [
     "allow-pick-markdown-files", "allow-pick-library-folder", "allow-read-import-file-tree",
     "allow-read-import-file", "allow-commit-import", "allow-storage-root", "allow-library-tree",
-    "allow-read-library-file", "allow-write-markdown-export", "allow-set-screen-awake",
+    "allow-read-library-file", "allow-write-markdown-export", "allow-print-pdf-export", "allow-set-screen-awake",
     "allow-reset-screen-awake", "allow-system-back-contract", "allow-reader-sync-status",
     "allow-reader-sync-login", "allow-reader-sync-snapshot", "allow-reader-sync-material-text",
     "allow-reader-sync-material-content", "allow-reader-sync-asset", "allow-reader-sync-logout", "allow-reader-sync-forget",
@@ -193,6 +197,12 @@ async function main() {
   must(importSource.includes("register_path") && importSource.includes("previous"), "import/previous transaction markers missing");
   must(importSource.includes("InvalidUtf8") || importSource.includes("std::str::from_utf8"), "UTF-8 validation marker missing");
   must(importSource.includes("Symlink"), "symlink rejection marker missing");
+  const readerScreenSource = await read("../../../packages/reader-ui/src/components/ReaderScreen.tsx");
+  const readerStyles = await read("../../../packages/reader-ui/src/styles.css");
+  must(!readerScreenSource.includes("reader-mobile-toolbar"), "Reader screen must not render a bottom mobile toolbar");
+  must(!readerStyles.includes(".reader-mobile-toolbar"), "Reader styles must not define a bottom mobile toolbar");
+  must(readerScreenSource.includes('aria-label="搜索"'), "Reader top bar must expose search");
+  must(readerScreenSource.includes("onBackLayerChange"), "Reader nested back layer bridge missing");
   const pathSource = await read("src/path_guard.rs");
   const readme = await read("README.md");
   must(readme.includes("Android arm64 Debug APK 已由 Gradle 组装"), "README must record the assembled Android arm64 Debug APK");

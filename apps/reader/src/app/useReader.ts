@@ -1,8 +1,9 @@
+import { buildBookHtml } from "../lib/export-html";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildBookExport } from "../lib/export-markdown";
 import { importMarkdownLibrary, removeReaderBook, restoreReaderLibrary, type ImportSummary } from "../lib/library";
 import type { ImportedTextFile, ReaderBook, ReaderMaterial } from "../lib/model";
-import { commitPickedImport, exportMarkdownBundle, pickMarkdownFiles, pickMarkdownFolder, readerSyncForget, readerSyncLogout, setKeepAwake } from "../lib/platform";
+import { commitPickedImport, exportMarkdownBundle, pickMarkdownFiles, pickMarkdownFolder, printPdfExport, readerSyncForget, readerSyncLogout, setKeepAwake } from "../lib/platform";
 import {
   DEFAULT_PREFERENCES,
   normalizePreferences,
@@ -20,7 +21,18 @@ import {
   saveProgress,
 } from "../lib/reading-state";
 import { ReaderRepository } from "../lib/storage";
-import { commitReaderSync, loadReaderSyncStatus, pairReader, readSyncEtag, syncReaderLibrary, syncTombstones, type ReaderSyncState } from "../lib/sync";
+import {
+  commitReaderSync,
+  loadReaderSyncStatus,
+  normalizeReaderError,
+  pairReader,
+  readSyncEtag,
+  syncReaderLibrary,
+  syncTombstones,
+  type ReaderSyncError,
+  type ReaderSyncState,
+  type SyncAttemptResult,
+} from "../lib/sync";
 
 export type SearchHit = {
   bookId: string;
@@ -78,7 +90,12 @@ export function useReader(data: ReaderDataAdapter) {
         setPreferencesState(prefs);
         setProgressByBook(Object.fromEntries(savedProgress.map((item) => [item.bookId, item])));
         setMaterials(savedMaterials);
-        setSyncState({ ...syncStatus, lastSyncAt: syncMetadata?.syncedAt || syncStatus.lastSyncAt });
+        setSyncState({
+          ...syncStatus,
+          lastSyncAt: syncMetadata?.syncedAt || syncStatus.lastSyncAt,
+          lastError: (syncMetadata?.lastError as ReaderSyncError | undefined) ?? syncStatus.lastError,
+          issueCount: syncMetadata?.issues.length ?? 0,
+        });
         setReady(true);
       })
       .catch((error: unknown) => {
@@ -181,45 +198,94 @@ export function useReader(data: ReaderDataAdapter) {
   }, [importFiles]);
 
   const pairDevice = useCallback(async (serverUrl: string, code: string, deviceName: string) => {
-    const next = await pairReader(serverUrl, code, deviceName);
-    setSyncState(next);
-    setMessage("设备已配对");
-    return next;
+    try {
+      const next = await pairReader(serverUrl, code, deviceName);
+      setSyncState(next);
+      setMessage("设备已配对");
+      return next;
+    } catch (error) {
+      const normalized = normalizeReaderError(error, "pairing");
+      setSyncState((current) => current ? { ...current, lastError: normalized, online: navigator.onLine } : current);
+      throw normalized;
+    }
   }, []);
 
-  const syncNow = useCallback(async () => {
+  const persistSyncError = useCallback(async (repository: ReaderRepository, error: ReaderSyncError) => {
+    const metadata = await repository.getSyncMetadata();
+    const current = metadata ?? {
+      schema: "aiedu.reader.sync.local.v1" as const,
+      etag: "",
+      ownerId: syncState?.status.ownerId ?? "",
+      syncedAt: "",
+      issues: [],
+      tombstones: [],
+    };
+    await repository.set("sync", "snapshot", { ...current, lastError: error });
+  }, [syncState?.status.ownerId]);
+
+  const syncNow = useCallback(async (): Promise<SyncAttemptResult> => {
     const repository = repositoryRef.current;
-    if (!repository) return;
+    if (!repository) {
+      const error: ReaderSyncError = { code: "READER_STORAGE_UNAVAILABLE", message: "本地书架不可用", stage: "local-commit", retryable: true };
+      setMessage(error.message);
+      return { ok: false, error };
+    }
+    if (!navigator.onLine) {
+      const error: ReaderSyncError = { code: "READER_NETWORK_OFFLINE", message: "当前离线，继续使用本地缓存", stage: "snapshot", retryable: true };
+      setSyncState((current) => current ? { ...current, lastError: error, online: false } : current);
+      await persistSyncError(repository, error).catch(() => undefined);
+      setMessage(error.message);
+      return { ok: false, error };
+    }
     setSyncing(true);
-    setMessage(navigator.onLine ? "正在同步" : "当前离线，继续使用本地内容");
+    setMessage("正在同步");
+    let stage: ReaderSyncError["stage"] = "snapshot";
     try {
       const metadata = await repository.getSyncMetadata();
+      stage = "materialize";
       const result = await syncReaderLibrary(books, materials, syncTombstones(metadata), metadata?.etag || readSyncEtag());
+      stage = "local-commit";
       await commitReaderSync(repository, result);
       setBooks(result.books);
       setMaterials(result.materials);
-      setSyncState({ status: result.status, lastSyncAt: new Date().toISOString(), lastError: "", online: navigator.onLine });
-      setMessage(result.notModified ? "已是最新" : `同步完成 · ${result.syncedBooks.length} 本`);
+      setSyncState({
+        status: result.status,
+        lastSyncAt: new Date().toISOString(),
+        lastError: null,
+        online: navigator.onLine,
+        issueCount: result.issues.length,
+      });
+      setMessage(result.notModified ? "已是最新" : result.issues.length ? `同步部分完成 · ${result.syncedBooks.length} 本 · ${result.issues.length} 项待处理` : `同步完成 · ${result.syncedBooks.length} 本`);
+      return { ok: true, result };
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "同步失败";
-      setSyncState((current) => current ? { ...current, lastError: reason, online: navigator.onLine } : current);
-      setMessage(reason);
+      const normalized = normalizeReaderError(error, stage);
+      setSyncState((current) => current ? { ...current, lastError: normalized, online: navigator.onLine } : current);
+      await persistSyncError(repository, normalized).catch(() => undefined);
+      setMessage(`${normalized.code} · ${normalized.message}`);
+      return { ok: false, error: normalized };
     } finally {
       setSyncing(false);
     }
-  }, [books, materials]);
+  }, [books, materials, persistSyncError]);
 
   const logoutDevice = useCallback(async () => {
     let next: Awaited<ReturnType<typeof readerSyncLogout>>;
-    let warning = "";
+    let warning: ReaderSyncError | null = null;
     try {
       next = await readerSyncLogout();
-    } catch {
+    } catch (error) {
+      const normalized = normalizeReaderError(error, "device-revoke");
       next = await readerSyncForget();
-      warning = "已在本机解除；服务器端设备记录需联网后从网页撤销";
+      warning = {
+        code: "READER_DEVICE_REVOKE_PENDING",
+        message: "已在本机解除；服务器端设备记录需联网后从网页撤销",
+        stage: "device-revoke",
+        retryable: true,
+        nativeCode: normalized.nativeCode,
+      };
     }
-    setSyncState({ status: next, lastSyncAt: "", lastError: warning, online: navigator.onLine });
-    setMessage(warning || "已解除同步；本地内容仍可阅读");
+    setSyncState({ status: next, lastSyncAt: "", lastError: warning, online: navigator.onLine, issueCount: 0 });
+    setMessage(warning?.message || "已解除同步；本地内容仍可阅读");
   }, []);
 
   useEffect(() => {
@@ -302,19 +368,27 @@ export function useReader(data: ReaderDataAdapter) {
     setBookmarks(await removeBookmark(repository, activeBook.id, bookmarkId));
   }, [activeBook]);
 
-  const exportBook = useCallback(async (bookId: string) => {
+  const exportBook = useCallback(async (bookId: string, format: "markdown" | "pdf" = "markdown") => {
     const book = books.find((candidate) => candidate.id === bookId);
     if (!book) return;
     try {
-      const files = buildBookExport(book);
-      setMessage(await exportMarkdownBundle(book.title, files));
+      if (format === "pdf") {
+        const document = buildBookHtml(book);
+        await printPdfExport(document.html, document.title);
+        setMessage("已打开系统打印，可选择“另存为 PDF”");
+      } else {
+        const files = buildBookExport(book);
+        setMessage(await exportMarkdownBundle(book.title, files));
+      }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "导出失败");
+      const normalized = normalizeReaderError(error, format === "pdf" ? "unavailable" : "local-commit");
+      const code = format === "pdf" && normalized.code === "READER_SYNC_UNKNOWN" ? "PDF_RENDER_UNAVAILABLE" : normalized.code;
+      setMessage(`${code} · ${error instanceof Error ? error.message : normalized.message}`);
     }
   }, [books]);
 
-  const exportActiveBook = useCallback(async () => {
-    if (activeBook) await exportBook(activeBook.id);
+  const exportActiveBook = useCallback(async (format: "markdown" | "pdf" = "markdown") => {
+    if (activeBook) await exportBook(activeBook.id, format);
   }, [activeBook, exportBook]);
 
   const search = useCallback((query: string): SearchHit[] => data.search(books, query), [books, data]);

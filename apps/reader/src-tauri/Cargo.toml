@@ -1,6 +1,6 @@
 [package]
 name = "reader"
-version = "0.1.0"
+version = "0.1.1"
 description = "Reader mobile offline Markdown shell"
 authors = ["AI Edu"]
 edition = "2021"

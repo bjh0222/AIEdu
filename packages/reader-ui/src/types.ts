@@ -85,7 +85,7 @@ export interface LibraryItem {
   progress?: number;
   lastOpenedAt?: string | number;
   updatedAt?: string | number;
-  status?: "ready" | "draft" | "missing" | "error";
+  status?: "ready" | "draft" | "missing" | "error" | "cached";
   versionLabel?: string;
 }
 

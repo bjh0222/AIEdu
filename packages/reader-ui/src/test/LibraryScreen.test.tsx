@@ -35,15 +35,17 @@ describe("LibraryScreen", () => {
     expect(screen.getByText("线性代数直觉")).toBeInTheDocument();
     const row = screen.getByText("线性代数直觉").closest("article");
     expect(row).not.toBeNull();
-    await userEvent.click(within(row!).getByRole("button", { name: "阅读" }));
+    await userEvent.click(within(row!).getByRole("button", { name: /线性代数直觉/ }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
   });
 
-  it("exposes import, export and remove operations", async () => {
+  it("uses one import entry, a brand settings button, and keeps export/remove operations", async () => {
     const onImport = vi.fn();
     const onImportFolder = vi.fn();
     const onExport = vi.fn();
     const onRemove = vi.fn();
+    const onSettings = vi.fn();
+    const onImportMenuOpenChange = vi.fn();
     render(
       <LibraryScreen
         items={items}
@@ -52,31 +54,34 @@ describe("LibraryScreen", () => {
         onImportFolder={onImportFolder}
         onExport={onExport}
         onRemove={onRemove}
+        onSettings={onSettings}
+        onImportMenuOpenChange={onImportMenuOpenChange}
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: "导入 Markdown" }));
-    await userEvent.click(screen.getByRole("button", { name: "导入文件夹" }));
+    expect(onImportMenuOpenChange).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("button", { name: "导入" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "导入 Markdown" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "导入文件夹" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "导入" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "导入 Markdown 文件" }));
     expect(onImport).toHaveBeenCalledOnce();
+    expect(onImportMenuOpenChange).toHaveBeenNthCalledWith(1, true);
+    expect(onImportMenuOpenChange).toHaveBeenNthCalledWith(2, false);
+    await userEvent.click(screen.getByRole("button", { name: "导入" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "导入文件夹" }));
     expect(onImportFolder).toHaveBeenCalledOnce();
-    await userEvent.click(screen.getByRole("button", { name: "导出 Markdown：浮力" }));
+    await userEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    expect(onSettings).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole("button", { name: "导出：浮力" }));
     await userEvent.click(screen.getByRole("button", { name: "移除：浮力" }));
     expect(onExport).toHaveBeenCalledWith(expect.objectContaining({ id: "a" }));
     expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ id: "a" }));
   });
 
-  it("shows a busy state and disables both top-bar import actions", () => {
-    render(
-      <LibraryScreen
-        items={items}
-        onOpen={vi.fn()}
-        onImport={vi.fn()}
-        onImportFolder={vi.fn()}
-        busy
-      />,
-    );
-
-    expect(screen.getByRole("button", { name: "正在导入，Markdown 导入暂不可用" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "正在导入，文件夹导入暂不可用" })).toBeDisabled();
+  it("shows a busy state and disables the single import entry", () => {
+    render(<LibraryScreen items={items} onOpen={vi.fn()} onImport={vi.fn()} onImportFolder={vi.fn()} busy />);
+    expect(screen.getByRole("button", { name: "正在导入，暂不可用" })).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent("正在导入，请稍候");
   });
 

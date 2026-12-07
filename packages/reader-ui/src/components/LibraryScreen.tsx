@@ -17,6 +17,9 @@ export interface LibraryScreenProps {
   onRemove?: (item: LibraryItem) => void;
   onSettings?: () => void;
   onSync?: () => void;
+  onSearchFocusChange?: (focused: boolean) => void;
+  importMenuOpen?: boolean;
+  onImportMenuOpenChange?: (open: boolean) => void;
   syncLabel?: string;
   materials?: ReaderMaterialItem[];
   onMaterialOpen?: (item: ReaderMaterialItem) => void;
@@ -31,6 +34,7 @@ function statusLabel(item: LibraryItem): string {
   if (item.status === "draft") return "草稿";
   if (item.status === "missing") return "文件缺失";
   if (item.status === "error") return "无法读取";
+  if (item.status === "cached") return "本机缓存";
   return "";
 }
 
@@ -72,9 +76,8 @@ function LibraryRow({ item, onOpen, onExport, onRemove }: {
         </span>
       </button>
       <div className="reader-library-actions">
-        <button type="button" className="reader-small-button" onClick={() => onOpen(item)}>阅读</button>
         {onExport ? (
-          <button type="button" className="reader-icon-button" onClick={() => onExport(item)} aria-label={`导出 Markdown：${item.title}`}>
+          <button type="button" className="reader-icon-button" onClick={() => onExport(item)} aria-label={`导出：${item.title}`}>
             <ReaderIcon name="download" size={18} />
           </button>
         ) : null}
@@ -101,6 +104,9 @@ export function LibraryScreen({
   onRemove,
   onSettings,
   onSync,
+  onSearchFocusChange,
+  importMenuOpen: controlledImportMenuOpen,
+  onImportMenuOpenChange,
   syncLabel,
   materials = [],
   onMaterialOpen,
@@ -111,6 +117,12 @@ export function LibraryScreen({
   ariaLabel = "书架",
 }: LibraryScreenProps) {
   const [internalSearch, setInternalSearch] = useState(defaultSearch);
+  const [internalImportMenuOpen, setInternalImportMenuOpen] = useState(false);
+  const importMenuOpen = controlledImportMenuOpen ?? internalImportMenuOpen;
+  const setImportMenuOpen = (next: boolean) => {
+    if (controlledImportMenuOpen === undefined) setInternalImportMenuOpen(next);
+    onImportMenuOpenChange?.(next);
+  };
   const searchValue = search ?? internalSearch;
   const filtered = useMemo(() => items.filter((item) => matchesSearch(item, searchValue)), [items, searchValue]);
   const recentItems = useMemo(() => {
@@ -136,10 +148,6 @@ export function LibraryScreen({
     <div className={`aiedu-reader reader-library ${className}`.trim()} data-theme={theme} aria-label={ariaLabel}>
       <header className="reader-library-header">
         <div className="reader-library-header-inner">
-          <div className="reader-library-brand">
-            <img className="reader-library-brand-mark" src={READER_BRAND_ICON_URL} alt="" draggable={false} />
-            <h1>{READER_BRAND_NAME}</h1>
-          </div>
           <div className="reader-library-tools">
             <label className="reader-library-search">
               <ReaderIcon name="search" size={19} />
@@ -149,6 +157,8 @@ export function LibraryScreen({
                 value={searchValue}
                 placeholder="搜索"
                 autoComplete="off"
+                onFocus={() => onSearchFocusChange?.(true)}
+                onBlur={() => onSearchFocusChange?.(false)}
                 onChange={(event) => updateSearch(event.currentTarget.value)}
               />
               {searchValue ? (
@@ -157,51 +167,38 @@ export function LibraryScreen({
                 </button>
               ) : null}
             </label>
-            {onSync ? (
-              <button type="button" className="reader-icon-button reader-sync-button" onClick={onSync} aria-label={syncLabel ?? "同步"} title={syncLabel ?? "同步"}>
-                <ReaderIcon name="sync" />
-              </button>
-            ) : null}
-            {onImport ? (
+            {onImport || onImportFolder ? (
               <button
                 type="button"
                 className="reader-primary-button reader-import-button"
-                onClick={onImport}
+                onClick={() => setImportMenuOpen(!importMenuOpen)}
                 disabled={busy}
-                aria-label={busy ? "正在导入，Markdown 导入暂不可用" : "导入 Markdown"}
+                aria-label={busy ? "正在导入，暂不可用" : "导入"}
+                aria-expanded={importMenuOpen}
+                aria-controls="reader-import-menu"
                 aria-busy={busy || undefined}
                 data-busy={busy ? "true" : "false"}
-                title={busy ? "正在导入，Markdown 导入暂不可用" : "导入 Markdown"}
               >
-                <ReaderIcon
-                  name={busy ? "sync" : "upload"}
-                  size={18}
-                  className={busy ? "reader-import-spinner" : undefined}
-                />
-                <span className="reader-import-button-label">{busy ? "正在导入" : "导入 Markdown"}</span>
-              </button>
-            ) : null}
-            {onImportFolder ? (
-              <button
-                type="button"
-                className="reader-icon-button"
-                onClick={onImportFolder}
-                disabled={busy}
-                aria-label={busy ? "正在导入，文件夹导入暂不可用" : "导入文件夹"}
-                aria-busy={busy || undefined}
-                data-busy={busy ? "true" : "false"}
-                title={busy ? "正在导入，文件夹导入暂不可用" : "导入文件夹"}
-              >
-                <ReaderIcon name="folder" />
+                <ReaderIcon name={busy ? "sync" : "upload"} size={18} className={busy ? "reader-import-spinner" : undefined} />
+                <span className="reader-import-button-label">{busy ? "正在导入" : "导入"}</span>
               </button>
             ) : null}
             {onSettings ? (
-              <button type="button" className="reader-icon-button" onClick={onSettings} aria-label="设置">
-                <ReaderIcon name="settings" />
+              <button type="button" className="reader-library-brand" onClick={() => { setImportMenuOpen(false); onSettings(); }} aria-label="打开设置">
+                <img className="reader-library-brand-mark" src={READER_BRAND_ICON_URL} alt="" draggable={false} />
+                <h1>{READER_BRAND_NAME}</h1>
               </button>
-            ) : null}
+            ) : (
+              <div className="reader-library-brand"><img className="reader-library-brand-mark" src={READER_BRAND_ICON_URL} alt="" draggable={false} /><h1>{READER_BRAND_NAME}</h1></div>
+            )}
           </div>
         </div>
+        {importMenuOpen ? (
+          <div id="reader-import-menu" className="reader-import-menu" role="menu" aria-label="导入类型">
+            {onImport ? <button type="button" role="menuitem" onClick={() => { setImportMenuOpen(false); onImport(); }}>导入 Markdown 文件</button> : null}
+            {onImportFolder ? <button type="button" role="menuitem" onClick={() => { setImportMenuOpen(false); onImportFolder(); }}>导入文件夹</button> : null}
+          </div>
+        ) : null}
         {busy ? (
           <div className="reader-library-message reader-library-message-busy" role="status">正在导入，请稍候…</div>
         ) : message ? (
@@ -214,37 +211,7 @@ export function LibraryScreen({
           <section className="reader-library-empty">
             <ReaderIcon name="book" size={34} />
             <h2>书架为空</h2>
-            {onSync ? (
-              <button type="button" className="reader-icon-button reader-sync-button" onClick={onSync} aria-label={syncLabel ?? "同步"} title={syncLabel ?? "同步"}>
-                <ReaderIcon name="sync" />
-              </button>
-            ) : null}
-            {onImport ? (
-              <button
-                type="button"
-                className="reader-primary-button"
-                onClick={onImport}
-                disabled={busy}
-                aria-label={busy ? "正在导入，Markdown 导入暂不可用" : "导入 Markdown"}
-                aria-busy={busy || undefined}
-              >
-                <ReaderIcon name={busy ? "sync" : "upload"} size={18} className={busy ? "reader-import-spinner" : undefined} />
-                {busy ? "正在导入" : "导入 Markdown"}
-              </button>
-            ) : null}
-            {onImportFolder ? (
-              <button
-                type="button"
-                className="reader-quiet-button"
-                onClick={onImportFolder}
-                disabled={busy}
-                aria-label={busy ? "正在导入，文件夹导入暂不可用" : "导入文件夹"}
-                aria-busy={busy || undefined}
-              >
-                <ReaderIcon name="folder" size={18} />
-                {busy ? "暂不可用" : "导入文件夹"}
-              </button>
-            ) : null}
+
           </section>
         ) : (
           <>

@@ -3,6 +3,7 @@ import {
   extractHeadings,
   isSafeRelativeAssetPath,
   isSafeResolvedAssetUrl,
+  normalizeReaderDisplayText,
   normalizeReaderSettings,
   searchMarkdown,
 } from "../core";
@@ -50,4 +51,11 @@ describe("reader core", () => {
     expect(settings.lineHeight).toBe(2.2);
     expect(settings.theme).toBe("night");
   });
-});
+  it("normalizes display entities once for headings and search", () => {
+    const markdown = "## 条件 &gt; 0\n\n当 x &gt; 0 时成立。";
+    const headings = extractHeadings(markdown);
+    expect(headings[0]).toMatchObject({ text: "条件 > 0" });
+    expect(searchMarkdown(markdown, ">")).toHaveLength(2);
+    expect(normalizeReaderDisplayText("&amp;gt;")).toBe("&gt;");
+    expect(extractHeadings("## &lt;script&gt;")[0]?.text).toBe("<script>");
+  });});

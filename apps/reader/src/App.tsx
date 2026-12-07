@@ -19,6 +19,7 @@ import { parseImportedLibrary, searchImportedLibrary } from "./lib/data-adapter"
 import type { ReaderBook, ReaderBookmark as StoredBookmark, ReaderMaterial } from "./lib/model";
 import { onSystemBack } from "./lib/platform";
 import type { ReaderPreferences } from "./lib/reader-state";
+import { decideBackAction, type BackDecisionState } from "./lib/back-stack";
 import { qualityLabel } from "./lib/sync";
 import { ReaderSyncSheet } from "./ReaderSyncSheet";
 
@@ -102,8 +103,29 @@ function App() {
   const [externalLink, setExternalLink] = useState("");
   const [pendingRemove, setPendingRemove] = useState<LibraryItem | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [exportTarget, setExportTarget] = useState<LibraryItem | null>(null);
   const [activeMaterial, setActiveMaterial] = useState<ReaderMaterial | null>(null);
+  const [librarySearchFocused, setLibrarySearchFocused] = useState(false);
+  const [libraryImportMenuOpen, setLibraryImportMenuOpen] = useState(false);
+  const [readerLayerOpen, setReaderLayerOpen] = useState(false);
   const readerBackHandler = useRef<(() => boolean) | null>(null);
+  const readerRef = useRef(reader);
+  const backStateRef = useRef<BackDecisionState | null>(null);
+  readerRef.current = reader;
+  backStateRef.current = {
+    externalLink: Boolean(externalLink),
+    pendingRemove: Boolean(pendingRemove),
+    importMenuOpen: libraryImportMenuOpen,
+    activeMaterial: Boolean(activeMaterial),
+    exportOpen: Boolean(exportTarget),
+    syncOpen,
+    settingsOpen,
+    diagnosticOpen,
+    readerLayerOpen,
+    readerScreen: reader.screen === "reader",
+    librarySearchFocused,
+    librarySearch: searchInput,
+  };
 
   const readerSettings = useMemo(() => uiSettings(reader.preferences), [reader.preferences]);
   const mermaidRenderer = useMemo(
@@ -134,18 +156,42 @@ function App() {
   }, [reader.activeBook?.id, reader.activeUnit?.id]);
 
   useEffect(() => {
+    let disposed = false;
     let dispose = () => {};
     void onSystemBack(() => {
-      if (activeMaterial) { setActiveMaterial(null); return true; }
-      if (syncOpen) { setSyncOpen(false); return true; }
-      if (settingsOpen) { setSettingsOpen(false); return true; }
-      if (diagnosticOpen) { setDiagnosticOpen(false); return true; }
-      if (reader.screen === "reader" && readerBackHandler.current?.()) return true;
-      if (reader.screen === "reader") { reader.closeReader(); return true; }
-      return false;
-    }).then((cleanup) => { dispose = cleanup; });
-    return () => dispose();
-  }, [activeMaterial, diagnosticOpen, reader, settingsOpen, syncOpen]);
+      const state = backStateRef.current;
+      if (!state) return false;
+      const action = decideBackAction(state);
+      switch (action) {
+        case "close-external-link": setExternalLink(""); return true;
+        case "close-remove": setPendingRemove(null); return true;
+        case "close-import-menu": setLibraryImportMenuOpen(false); return true;
+        case "close-material": setActiveMaterial(null); return true;
+        case "close-export": setExportTarget(null); return true;
+        case "close-sync": setSyncOpen(false); return true;
+        case "close-settings": setSettingsOpen(false); return true;
+        case "close-diagnostic": setDiagnosticOpen(false); return true;
+        case "close-reader-layer":
+          if (readerBackHandler.current?.()) return true;
+          readerRef.current.closeReader();
+          return true;
+        case "navigate-library": readerRef.current.closeReader(); return true;
+        case "dismiss-search-focus":
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          setLibrarySearchFocused(false);
+          return true;
+        case "clear-search": setSearchInput(""); return true;
+        case "exit": return false;
+      }
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else dispose = cleanup;
+    });
+    return () => {
+      disposed = true;
+      dispose();
+    };
+  }, []);
 
   useEffect(() => {
     if (!reader.message) return;
@@ -157,6 +203,10 @@ function App() {
     readerBackHandler.current = handler;
   }, []);
 
+  const handleReaderBackLayerChange = useCallback((open: boolean) => {
+    setReaderLayerOpen(open);
+  }, []);
+
   const libraryItems = useMemo<LibraryItem[]>(() => reader.books.map((book) => ({
     id: book.id,
     title: book.title,
@@ -166,10 +216,11 @@ function App() {
     lastOpenedAt: reader.progressByBook[book.id]?.updatedAt,
     updatedAt: book.importedAt,
     versionLabel: book.version?.version ? `v${book.version.version}` : undefined,
-    status: book.version?.deliveryStatus === "draft" ? "draft" : "ready",
+    status: book.remoteMissing ? "cached" : book.version?.deliveryStatus === "draft" ? "draft" : "ready",
   })), [reader.books, reader.progressByBook]);
 
   const handleOpen = useCallback((item: LibraryItem) => {
+    setLibraryImportMenuOpen(false);
     const book = reader.books.find((candidate) => candidate.id === item.id);
     if (book) setReaderPosition({ progress: 0, headingId: null, scrollTop: 0 });
     void reader.openBook(item.id);
@@ -222,11 +273,14 @@ function App() {
           items={libraryItems}
           search={searchInput}
           onSearchChange={setSearchInput}
+          onSearchFocusChange={setLibrarySearchFocused}
+          importMenuOpen={libraryImportMenuOpen}
+          onImportMenuOpenChange={setLibraryImportMenuOpen}
           onOpen={handleOpen}
           onImport={() => void reader.importMarkdown()}
           onImportFolder={() => void reader.importFolder()}
-          onExport={(item) => void reader.exportBook(item.id)}
-          onRemove={setPendingRemove}
+          onExport={(item) => { setLibraryImportMenuOpen(false); setExportTarget(item); }}
+          onRemove={(item) => { setLibraryImportMenuOpen(false); setPendingRemove(item); }}
           onSettings={() => setSettingsOpen(true)}
           busy={reader.importing}
           message={reader.message}
@@ -253,10 +307,31 @@ function App() {
           resolveAssetUrl={(source) => assetRegistry.current.resolve(source)}
           onExternalLink={setExternalLink}
           onBackHandlerReady={handleReaderBackHandlerReady}
+          onBackLayerChange={handleReaderBackLayerChange}
           mermaidRenderer={mermaidRenderer}
         />
       ) : null}
-      <div className="aiedu-reader reader-app-overlays" data-theme={readerSettings.theme}>
+      {exportTarget ? (
+        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setExportTarget(null)}>
+          <section className="reader-export-sheet" role="dialog" aria-modal="true" aria-labelledby="reader-export-title" onMouseDown={(event) => event.stopPropagation()}>
+            <header>
+              <div><small>{exportTarget.title}</small><h2 id="reader-export-title">导出</h2></div>
+              <button type="button" className="reader-icon-button" onClick={() => setExportTarget(null)} aria-label="关闭导出">×</button>
+            </header>
+            <div className="reader-export-formats">
+              <button type="button" className="reader-export-format" onClick={() => { const id = exportTarget.id; setExportTarget(null); void reader.exportBook(id, "markdown"); }}>
+                <strong>导出为 Markdown</strong>
+                <span>仅保留文字；标题、表格、公式和代码按 Markdown 保存。</span>
+              </button>
+              <button type="button" className="reader-export-format" onClick={() => { const id = exportTarget.id; setExportTarget(null); void reader.exportBook(id, "pdf"); }}>
+                <strong>导出为 PDF</strong>
+                <span>A4 文字型 PDF；Android 使用系统文字打印能力，不使用截图。</span>
+              </button>
+            </div>
+            <p className="reader-export-scope">质量与校准范围保留在界面和审计记录中，不写入导出正文。</p>
+          </section>
+        </div>
+      ) : null}      <div className="aiedu-reader reader-app-overlays" data-theme={readerSettings.theme}>
         <SettingsSheet
           open={settingsOpen}
           settings={readerSettings}

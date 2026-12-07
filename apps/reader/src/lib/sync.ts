@@ -19,12 +19,66 @@ import {
 export const SYNC_ETAG_KEY = "aiedu.reader.sync.etag.v1";
 const SYNC_OWNER_KEY = "aiedu.reader.sync.owner.v1";
 
+export type ReaderSyncStage =
+  | "status"
+  | "pairing"
+  | "snapshot"
+  | "validation"
+  | "materialize"
+  | "local-commit"
+  | "device-revoke"
+  | "unavailable";
+
+export type ReaderSyncError = {
+  code: string;
+  message: string;
+  stage: ReaderSyncStage;
+  retryable: boolean;
+  nativeCode?: string;
+};
+
 export type ReaderSyncState = {
   status: NativeSyncStatus;
   lastSyncAt: string;
-  lastError: string;
+  lastError: ReaderSyncError | null;
   online: boolean;
+  issueCount?: number;
 };
+
+export type SyncAttemptResult =
+  | { ok: true; result: SyncMergeResult }
+  | { ok: false; error: ReaderSyncError };
+
+export function normalizeReaderError(error: unknown, fallbackStage: ReaderSyncStage = "unavailable"): ReaderSyncError {
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const nativeCodeValue = typeof record.nativeCode === "string" && record.nativeCode.trim()
+      ? record.nativeCode.trim()
+      : typeof record.native_code === "string" && record.native_code.trim()
+        ? record.native_code.trim()
+        : "";
+    const code = typeof record.code === "string" && record.code.trim() ? record.code.trim() : nativeCodeValue || "READER_SYNC_UNKNOWN";
+    const message = typeof record.message === "string" && record.message.trim() ? record.message.trim() : "同步失败";
+    const stageValue = typeof record.stage === "string" ? record.stage : fallbackStage;
+    const stage = ["status", "pairing", "snapshot", "validation", "materialize", "local-commit", "device-revoke", "unavailable"].includes(stageValue)
+      ? stageValue as ReaderSyncStage : fallbackStage;
+    const retryable = typeof record.retryable === "boolean" ? record.retryable : !/UNAUTHORIZED|REVOKED|INVALID|EXPIRED|SCHEMA|OWNER/.test(code.toUpperCase());
+    const nativeCode = nativeCodeValue || code;
+    return { code, message, stage, retryable, nativeCode };
+  }
+  if (typeof error === "string" && error.trim()) {
+    const message = error.trim();
+    const codeMatch = /(?:^|[^A-Z])((?:READER|SYNC|HTTP|NETWORK|MATERIAL|ASSET|BLOB|TUTORIAL)_[A-Z0-9_]+)/i.exec(message);
+    return {
+      code: codeMatch?.[1]?.toUpperCase() ?? "READER_SYNC_UNKNOWN",
+      message,
+      stage: fallbackStage,
+      retryable: true,
+      nativeCode: codeMatch?.[1]?.toUpperCase(),
+    };
+  }
+  return { code: "READER_SYNC_UNKNOWN", message: "同步失败", stage: fallbackStage, retryable: true };
+}
 
 export type RemoteAsset = {
   original_ref?: string;
@@ -94,11 +148,11 @@ export async function loadReaderSyncStatus(): Promise<ReaderSyncState> {
   let status: NativeSyncStatus = {
     configured: false, serverUrl: "", deviceId: "", deviceName: "", ownerId: "", ownerDisplayName: "", lastSyncAt: "",
   };
-  let lastError = "";
+  let lastError: ReaderSyncError | null = null;
   try {
     status = await readerSyncStatus();
   } catch (error) {
-    lastError = error instanceof Error ? error.message : "同步不可用";
+    lastError = normalizeReaderError(error, "status");
   }
   return {
     status,
@@ -109,8 +163,12 @@ export async function loadReaderSyncStatus(): Promise<ReaderSyncState> {
 }
 
 export async function pairReader(serverUrl: string, code: string, deviceName: string): Promise<ReaderSyncState> {
-  const status = await readerSyncLogin(serverUrl.trim(), code.trim(), deviceName.trim());
-  return { status, lastSyncAt: status.lastSyncAt, lastError: "", online: navigator.onLine };
+  try {
+    const status = await readerSyncLogin(serverUrl.trim(), code.trim(), deviceName.trim());
+    return { status, lastSyncAt: status.lastSyncAt, lastError: null, online: navigator.onLine };
+  } catch (error) {
+    throw normalizeReaderError(error, "pairing");
+  }
 }
 
 function headingsFromMarkdown(markdown: string): ReaderUnit["headings"] {
@@ -214,6 +272,7 @@ async function materializeTutorial(tutorial: RemoteTutorial, status: NativeSyncS
     source: "sync",
     remoteArtifactId: artifactId,
     remoteUpdatedAt: tutorial.updated_at,
+    remoteMissing: false,
     warnings: [],
     sourceFiles: units.map((unit) => unit.sourceName),
   };
@@ -289,7 +348,12 @@ async function hydrateMaterials(remote: RemoteMaterial[], previous: readonly Rea
       rawBytes,
       rawMime,
       contentIntegrity,
+      remoteMissing: false,
     });
+  }
+  const remoteIds = new Set(result.map((item) => item.id));
+  for (const prior of previous) {
+    if (!remoteIds.has(prior.id)) result.push({ ...prior, remoteMissing: true });
   }
   return result;
 }
@@ -325,12 +389,22 @@ function issueArtifactIds(issues: readonly unknown[]): Set<string> {
   return result;
 }
 
-function visibleBooks(existing: readonly ReaderBook[], tombstones: readonly ReaderSyncTombstone[]): ReaderBook[] {
-  const blocked = new Set(tombstones.map((item) => item.artifactId));
-  return existing.filter((book) => !(book.source === "sync" && book.remoteArtifactId && blocked.has(book.remoteArtifactId)));
+function readerBookArtifactId(book: ReaderBook): string {
+  return book.remoteArtifactId || book.version?.artifactId || "";
 }
 
-/** Pure-enough merge boundary used by tests and by the native sync command. */
+function visibleBooks(existing: readonly ReaderBook[], tombstones: readonly ReaderSyncTombstone[]): ReaderBook[] {
+  const blocked = new Set(tombstones.map((item) => item.artifactId));
+  return existing.filter((book) => {
+    const identity = readerBookArtifactId(book);
+    return !identity || !blocked.has(identity);
+  });
+}
+
+/** Pure-enough merge boundary used by tests and by the native sync command.
+ * The result is always a superset of non-tombstoned prior Reader books and
+ * materializable current Frontend snapshot tutorials.
+ */
 export async function mergeReaderSnapshot(
   snapshot: ReaderSyncSnapshot,
   status: NativeSyncStatus,
@@ -341,32 +415,59 @@ export async function mergeReaderSnapshot(
 ): Promise<SyncMergeResult> {
   const normalizedTombstones = normalizeTombstoneList(tombstones);
   const blocked = new Set(normalizedTombstones.map((item) => item.artifactId));
-  const issues = Array.isArray(snapshot.issues) ? snapshot.issues : [];
-  const failedArtifacts = issueArtifactIds(issues);
-  const localBooks = existing.filter((book) => book.source !== "sync");
+  const issues: unknown[] = Array.isArray(snapshot.issues) ? [...snapshot.issues] : [];
+  const remoteTutorials = snapshot.tutorials ?? [];
+  const remoteArtifacts = new Set(remoteTutorials.map(tutorialArtifactId).filter((value): value is string => Boolean(value)));
   const oldSynced = new Map<string, ReaderBook>();
+  const localBooks: ReaderBook[] = [];
+  const localByArtifact = new Map<string, ReaderBook[]>();
   for (const book of existing) {
-    if (book.source === "sync" && book.remoteArtifactId) oldSynced.set(book.remoteArtifactId, book);
+    const identity = readerBookArtifactId(book);
+    if (identity && blocked.has(identity)) continue;
+    if (book.source === "sync" && identity) {
+      oldSynced.set(identity, book);
+      continue;
+    }
+    if (identity) {
+      const matching = localByArtifact.get(identity) ?? [];
+      matching.push(book);
+      localByArtifact.set(identity, matching);
+    }
+    // A local import and a materializable remote tutorial with the same stable
+    // artifact are one item. If the remote tutorial is malformed, the local
+    // import below remains the fallback instead of disappearing from R1.
+    if (!identity || !remoteArtifacts.has(identity)) localBooks.push(book);
   }
   const syncedBooks: ReaderBook[] = [];
   const seenArtifacts = new Set<string>();
-  for (const tutorial of snapshot.tutorials ?? []) {
+  for (const tutorial of remoteTutorials) {
     const artifactId = tutorialArtifactId(tutorial);
     if (!artifactId || blocked.has(artifactId) || seenArtifacts.has(artifactId)) continue;
     seenArtifacts.add(artifactId);
     const prior = oldSynced.get(artifactId);
     try {
       syncedBooks.push(await materializeTutorial(tutorial, status, prior));
-    } catch {
-      if (prior) syncedBooks.push(prior);
-      failedArtifacts.add(artifactId);
+    } catch (error) {
+      issues.push({
+        artifact_id: artifactId,
+        version_id: tutorial.version_id ?? "",
+        code: "CLIENT_TUTORIAL_MATERIALIZE_FAILED",
+        message: error instanceof Error ? error.message : "本地无法读取远端教程",
+      });
+      if (prior) {
+        syncedBooks.push({ ...prior, remoteMissing: false });
+      } else {
+        const localFallback = localByArtifact.get(artifactId) ?? [];
+        localBooks.push(...localFallback);
+      }
     }
   }
-  for (const artifactId of failedArtifacts) {
-    const prior = oldSynced.get(artifactId);
-    if (prior && !blocked.has(artifactId) && !syncedBooks.some((book) => book.remoteArtifactId === artifactId)) {
-      syncedBooks.push(prior);
-    }
+  // A complete snapshot normally means deletion, but this product contract
+  // requires retaining prior synchronized books as visible local cache when
+  // the server temporarily omits them. Explicit tombstones remain authoritative.
+  for (const [artifactId, prior] of oldSynced) {
+    if (blocked.has(artifactId) || seenArtifacts.has(artifactId)) continue;
+    syncedBooks.push({ ...prior, remoteMissing: true });
   }
   const materials = await hydrateMaterials(snapshot.materials ?? [], previousMaterials);
   return {
@@ -387,11 +488,21 @@ export async function syncReaderLibrary(
   tombstones: readonly ReaderSyncTombstone[] = [],
   etag = readSyncEtag(),
 ): Promise<SyncMergeResult> {
-  const status = await readerSyncStatus();
-  const response = await readerSyncSnapshot(etag);
+  let status: NativeSyncStatus;
+  let response: Awaited<ReturnType<typeof readerSyncSnapshot>>;
+  try {
+    status = await readerSyncStatus();
+  } catch (error) {
+    throw normalizeReaderError(error, "status");
+  }
+  try {
+    response = await readerSyncSnapshot(etag);
+  } catch (error) {
+    throw normalizeReaderError(error, "snapshot");
+  }
   const normalizedTombstones = normalizeTombstoneList(tombstones);
   if (response.notModified) {
-    const books = visibleBooks(existing, normalizedTombstones);
+    const books = visibleBooks(existing, normalizedTombstones).map((book) => book.source === "sync" && !readerBookArtifactId(book) ? { ...book, remoteMissing: true } : book);
     return {
       books,
       syncedBooks: books.filter((book) => book.source === "sync"),
@@ -404,9 +515,17 @@ export async function syncReaderLibrary(
     };
   }
   const snapshot = (response.snapshot ?? {}) as ReaderSyncSnapshot;
-  if (snapshot.schema !== "aiedu.reader.sync.v1") throw new Error("同步快照 schema 无效");
-  if (!snapshot.snapshot_id || snapshot.owner?.id !== status.ownerId) throw new Error("同步快照不属于当前已配对用户");
-  return mergeReaderSnapshot(snapshot, status, existing, previousMaterials, normalizedTombstones, response.etag);
+  if (snapshot.schema !== "aiedu.reader.sync.v1") {
+    throw { code: "READER_SNAPSHOT_SCHEMA_INVALID", message: "同步快照 schema 无效", stage: "validation", retryable: false } satisfies ReaderSyncError;
+  }
+  if (!snapshot.snapshot_id || snapshot.owner?.id !== status.ownerId) {
+    throw { code: "READER_SNAPSHOT_OWNER_MISMATCH", message: "同步快照不属于当前已配对用户", stage: "validation", retryable: false } satisfies ReaderSyncError;
+  }
+  try {
+    return await mergeReaderSnapshot(snapshot, status, existing, previousMaterials, normalizedTombstones, response.etag);
+  } catch (error) {
+    throw normalizeReaderError(error, "materialize");
+  }
 }
 
 export async function commitReaderSync(repository: ReaderRepository, result: SyncMergeResult): Promise<void> {

@@ -24,6 +24,7 @@ export type ReaderSyncMetadata = {
   syncedAt: string;
   issues: unknown[];
   tombstones: ReaderSyncTombstone[];
+  lastError?: { code: string; message: string; stage: string; retryable: boolean; nativeCode?: string } | null;
 };
 
 export type SyncCommitInput<TBook, TMaterial> = {
@@ -82,6 +83,15 @@ export function normalizeSyncMetadata(value: ReaderSyncMetadata | undefined): Re
     syncedAt: typeof source?.syncedAt === "string" ? source.syncedAt : "",
     issues: Array.isArray(source?.issues) ? [...source.issues] : [],
     tombstones: normalizeTombstones(source?.tombstones),
+    lastError: source?.lastError && typeof source.lastError === "object"
+      ? {
+          code: typeof (source.lastError as Record<string, unknown>).code === "string" ? String((source.lastError as Record<string, unknown>).code) : "READER_SYNC_UNKNOWN",
+          message: typeof (source.lastError as Record<string, unknown>).message === "string" ? String((source.lastError as Record<string, unknown>).message) : "同步失败",
+          stage: typeof (source.lastError as Record<string, unknown>).stage === "string" ? String((source.lastError as Record<string, unknown>).stage) : "unavailable",
+          retryable: (source.lastError as Record<string, unknown>).retryable !== false,
+          ...(typeof (source.lastError as Record<string, unknown>).nativeCode === "string" ? { nativeCode: String((source.lastError as Record<string, unknown>).nativeCode) } : {}),
+        }
+      : null,
   };
 }
 

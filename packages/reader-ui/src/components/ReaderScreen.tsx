@@ -58,6 +58,7 @@ export interface ReaderScreenProps {
   resolveAssetUrl?: (source: string) => string | undefined | null;
   onExternalLink?: (href: string) => void;
   onBackHandlerReady?: (handler: (() => boolean) | null) => void;
+  onBackLayerChange?: (open: boolean) => void;
   mermaidRenderer?: ReaderMermaidRenderer;
   initialChromeVisible?: boolean;
   className?: string;
@@ -129,20 +130,6 @@ function RailButton({ icon, label, active, onClick }: {
   );
 }
 
-function ToolbarButton({ icon, label, active, onClick }: {
-  icon: ReaderIconName;
-  label: string;
-  active?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button type="button" className="reader-toolbar-button" data-active={active ? "true" : "false"} aria-pressed={active} onClick={onClick}>
-      <ReaderIcon name={icon} size={21} />
-      <span>{label}</span>
-    </button>
-  );
-}
-
 export function ReaderScreen({
   document,
   settings,
@@ -164,6 +151,7 @@ export function ReaderScreen({
   resolveAssetUrl,
   onExternalLink,
   onBackHandlerReady,
+  onBackLayerChange,
   mermaidRenderer,
   initialChromeVisible = true,
   className = "",
@@ -339,6 +327,11 @@ export function ReaderScreen({
       return true;
     }
     if (overlayPanel) {
+      const focused = globalThis.document?.activeElement;
+      if (focused instanceof HTMLElement && focused.matches("input, textarea")) {
+        focused.blur();
+        return true;
+      }
       setOverlayPanel(null);
       return true;
     }
@@ -353,6 +346,10 @@ export function ReaderScreen({
     onBackHandlerReady?.(handleBack);
     return () => onBackHandlerReady?.(null);
   }, [handleBack, onBackHandlerReady]);
+
+  useEffect(() => {
+    onBackLayerChange?.(Boolean(diagnosticsOpen || overlayPanel || auxPanel));
+  }, [auxPanel, diagnosticsOpen, onBackLayerChange, overlayPanel]);
 
   const selectHeading = (headingId: string) => {
     setOverlayPanel(null);
@@ -534,6 +531,9 @@ export function ReaderScreen({
             </div>
           </div>
           <div className="reader-topbar-actions">
+            <button type="button" className="reader-icon-button" onClick={openSearch} aria-label="搜索">
+              <ReaderIcon name="search" />
+            </button>
             {bookmarksAvailable ? (
               <button
                 type="button"
@@ -604,17 +604,6 @@ export function ReaderScreen({
             ) : null}
           </article>
         </div>
-
-        {layout === "mobile" ? (
-          <nav className="reader-mobile-toolbar" aria-label="阅读工具" aria-hidden={!chromeVisible} inert={!chromeVisible}>
-            <ToolbarButton icon="list" label="目录" active={overlayPanel === "toc"} onClick={() => openPanel("toc")} />
-            <ToolbarButton icon="search" label="搜索" active={overlayPanel === "search"} onClick={openSearch} />
-            {bookmarksAvailable ? (
-              <ToolbarButton icon="bookmark" label="书签" active={overlayPanel === "bookmarks"} onClick={() => openPanel("bookmarks")} />
-            ) : null}
-            <ToolbarButton icon="settings" label="设置" active={overlayPanel === "settings"} onClick={() => openPanel("settings")} />
-          </nav>
-        ) : null}
       </div>
 
       {showAuxPanel && auxPanel ? (

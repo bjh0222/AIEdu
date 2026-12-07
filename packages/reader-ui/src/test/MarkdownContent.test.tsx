@@ -85,6 +85,35 @@ describe("MarkdownContent", () => {
     expect(screen.getByText(/graph TD/)).toBeInTheDocument();
   });
 
+  it("normalizes entities in text and math without activating raw HTML", () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={[
+          "条件 &gt;0，小于 &lt;，连接 &amp;，数字 &#62;，十六进制 &#x3E;。",
+          "",
+          "$x &gt; 0$",
+          "",
+          "`&gt;`",
+          "",
+          "```text",
+          "&gt;",
+          "```",
+          "",
+          "&lt;script&gt;window.__entityXss = true&lt;/script&gt;",
+          "",
+          "双重编码 &amp;gt;",
+        ].join("\n")}
+      />,
+    );
+    expect(container).toHaveTextContent("条件 >0，小于 <，连接 &，数字 >，十六进制 >。");
+    expect(container.querySelector(".katex")).not.toBeNull();
+    expect(container.querySelector(".katex-error")).toBeNull();
+    expect(container.querySelector("p > code")?.textContent).toBe("&gt;");
+    expect(container.querySelector("pre code")?.textContent).toContain("&gt;");
+    expect(container.querySelector("script")).toBeNull();
+    expect(container).toHaveTextContent("<script>window.__entityXss = true</script>");
+    expect(container).toHaveTextContent("双重编码 &gt;");
+  });
   it("marks search matches without changing the source", () => {
     const { container } = render(<MarkdownContent markdown={"浮力来自排开的液体。浮力大小取决于体积。"} highlightQuery="浮力" />);
     expect(container.querySelectorAll("mark.reader-search-hit")).toHaveLength(2);

@@ -3,8 +3,12 @@ package ai.edu.reader.mobile
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.print.PrintAttributes
+import android.content.Context
 import android.provider.OpenableColumns
 import android.view.WindowManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
@@ -41,6 +45,12 @@ internal class PickFolderArgs {
 }
 
 @InvokeArg
+internal class PdfExportArgs {
+    lateinit var htmlPath: String
+    lateinit var rootName: String
+}
+
+@InvokeArg
 internal class ExportArgs {
     lateinit var stagingRoot: String
     lateinit var rootName: String
@@ -61,6 +71,8 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
     private var pendingImportMaxTotalBytes: Long = 512L * 1024L * 1024L
     private var pendingExportSource: File? = null
     private var pendingExportRootName: String = ""
+    private var pendingExportSingleFile: File? = null
+    private var pendingPdfWebView: WebView? = null
     private var keepScreenOn: Boolean = false
 
     @Command
@@ -200,19 +212,36 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("Export staging is unavailable")
                 return
             }
+            val files = source.walkTopDown().filter { it.isFile }.toList()
+            if (files.isEmpty()) {
+                invoke.reject("Export staging is empty")
+                return
+            }
+            val singleMarkdown = files.singleOrNull()?.takeIf { it.extension.equals("md", ignoreCase = true) }
             pendingExportSource = source
+            pendingExportSingleFile = singleMarkdown
             pendingExportRootName = sanitizeName(args.rootName)
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                addFlags(
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                )
+            val intent = if (singleMarkdown != null) {
+                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/markdown"
+                    putExtra(Intent.EXTRA_TITLE, "${pendingExportRootName}.md")
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
+                }
             }
             startActivityForResult(invoke, intent, "writeMarkdownExportResult")
         } catch (error: Exception) {
             pendingExportSource = null
-            invoke.reject(error.message ?: "Unable to open export folder")
+            pendingExportSingleFile = null
+            invoke.reject(error.message ?: "Unable to open export destination")
         }
     }
 
@@ -220,7 +249,9 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
     fun writeMarkdownExportResult(invoke: Invoke, result: ActivityResult) {
         val source = pendingExportSource
         val rootName = pendingExportRootName
+        val singleMarkdown = pendingExportSingleFile
         pendingExportSource = null
+        pendingExportSingleFile = null
         if (result.resultCode != Activity.RESULT_OK) {
             resolveCancelled(invoke)
             return
@@ -228,6 +259,23 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
         val uri = result.data?.data
         if (source == null || uri == null) {
             invoke.reject("Export staging is unavailable")
+            return
+        }
+        if (singleMarkdown != null) {
+            io.execute {
+                try {
+                    activity.contentResolver.openOutputStream(uri, "w")?.use { output ->
+                        singleMarkdown.inputStream().use { input -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("The selected file is not writable")
+                    val response = JSObject().apply {
+                        put("cancelled", false)
+                        put("rootName", rootName)
+                    }
+                    activity.runOnUiThread { invoke.resolve(response) }
+                } catch (error: Exception) {
+                    activity.runOnUiThread { invoke.reject(error.message ?: "Unable to export Markdown") }
+                }
+            }
             return
         }
         val parent = DocumentFile.fromTreeUri(activity, uri)
@@ -261,6 +309,74 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun printPdfExport(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PdfExportArgs::class.java)
+            val html = File(args.htmlPath).canonicalFile
+            if (!html.isFile || html.length() <= 0L || html.length() > 32L * 1024L * 1024L) {
+                throw IllegalArgumentException("PDF HTML staging is invalid")
+            }
+            val exportsRoot = File(activity.filesDir, "reader/exports").canonicalFile
+            if (!html.path.startsWith(exportsRoot.path + File.separator)) {
+                throw IllegalArgumentException("PDF HTML staging is outside Reader exports")
+            }
+            val title = args.rootName.ifBlank { "Reader" }
+            activity.runOnUiThread {
+                try {
+                    destroyPendingPdf()
+                    val webView = WebView(activity)
+                    pendingPdfWebView = webView
+                    webView.settings.javaScriptEnabled = false
+                    webView.settings.allowFileAccess = false
+                    webView.settings.allowContentAccess = false
+                    webView.measure(
+                        android.view.View.MeasureSpec.makeMeasureSpec(1240, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(1754, android.view.View.MeasureSpec.EXACTLY)
+                    )
+                    webView.layout(0, 0, 1240, 1754)
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            launchSystemPrint(invoke, view, title)
+                        }
+                    }
+                    webView.loadDataWithBaseURL(
+                        "file:///android_asset/",
+                        html.readText(Charsets.UTF_8),
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                } catch (error: Exception) {
+                    destroyPendingPdf()
+                    invoke.reject(error.message ?: "Unable to render PDF")
+                }
+            }
+        } catch (error: Exception) {
+            destroyPendingPdf()
+            invoke.reject(error.message ?: "Unable to start PDF export")
+        }
+    }
+
+    private fun launchSystemPrint(invoke: Invoke, webView: WebView, title: String) {
+        try {
+            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as android.print.PrintManager
+            val attributes = PrintAttributes.Builder()
+                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                .build()
+            printManager.print(title, webView.createPrintDocumentAdapter(title), attributes)
+            invoke.resolve(JSObject().apply { put("cancelled", false) })
+        } catch (error: Exception) {
+            destroyPendingPdf()
+            invoke.reject(error.message ?: "Unable to open the Android print dialog")
+        }
+    }
+
+    private fun destroyPendingPdf() {
+        pendingPdfWebView?.destroy()
+        pendingPdfWebView = null
+    }
     @Command
     fun setScreenAwake(invoke: Invoke) {
         try {

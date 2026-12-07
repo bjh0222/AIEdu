@@ -4,6 +4,7 @@
   "description": "User-triggered Markdown export to a selected document folder.",
   "windows": ["main"],
   "permissions": [
-    "allow-write-markdown-export"
+    "allow-write-markdown-export",
+    "allow-print-pdf-export"
   ]
 }

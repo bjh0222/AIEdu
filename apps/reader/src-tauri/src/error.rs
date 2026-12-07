@@ -2,6 +2,15 @@ use serde::Serialize;
 
 pub type ReaderResult<T> = Result<T, ReaderError>;
 
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub struct SyncFailure {
+    pub code: String,
+    pub stage: String,
+    pub retryable: bool,
+    pub message: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ReaderError {
     #[error("The operation was cancelled.")]
@@ -40,6 +49,8 @@ pub enum ReaderError {
     Io(String),
     #[error("Data error: {0}")]
     Data(String),
+    #[error("{0}")]
+    Sync(SyncFailure),
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -63,6 +74,7 @@ impl ReaderError {
             Self::Unsupported => "unsupported",
             Self::Io(_) => "io_error",
             Self::Data(_) => "data_error",
+            Self::Sync(_) => "sync_error",
             Self::Internal(_) => "internal_error",
         }
     }
@@ -81,13 +93,30 @@ impl ReaderError {
 pub struct CommandError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_code: Option<String>,
 }
 
 impl From<ReaderError> for CommandError {
     fn from(error: ReaderError) -> Self {
+        if let ReaderError::Sync(failure) = error {
+            return Self {
+                native_code: Some(failure.code.clone()),
+                code: failure.code,
+                message: failure.message,
+                stage: Some(failure.stage),
+                retryable: failure.retryable,
+            };
+        }
         Self {
             code: error.code().to_string(),
             message: error.to_string(),
+            stage: None,
+            retryable: false,
+            native_code: None,
         }
     }
 }

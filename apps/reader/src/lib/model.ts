@@ -51,6 +51,7 @@ export type ReaderBook = {
   source?: "local" | "sync";
   remoteArtifactId?: string;
   remoteUpdatedAt?: string;
+  remoteMissing?: boolean;
   warnings: ReaderWarning[];
   sourceFiles: string[];
 };
@@ -97,4 +98,5 @@ export type ReaderMaterial = {
   rawBytes?: Uint8Array;
   rawMime?: string;
   contentIntegrity?: string;
+  remoteMissing?: boolean;
 };

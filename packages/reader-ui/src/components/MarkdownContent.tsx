@@ -15,6 +15,7 @@ import remarkMath from "remark-math";
 import {
   isSafeRelativeAssetPath,
   isSafeResolvedAssetUrl,
+  normalizeReaderDisplayText,
   slugifyHeading,
 } from "../core";
 import type { ReaderMermaidRenderer } from "../types";
@@ -77,6 +78,27 @@ function walk(node: MdNode, visitNode: (node: MdNode) => void) {
   visitNode(node);
   if (node.type === "code" || node.type === "inlineCode") return;
   node.children?.forEach((child) => walk(child, visitNode));
+}
+
+function remarkReaderCompatibility() {
+  return (tree: MdTree) => {
+    const visit = (node: MdNode) => {
+      if (node.type === "code" || node.type === "inlineCode" || node.type === "html") return;
+      if ((node.type === "inlineMath" || node.type === "math") && typeof node.value === "string") {
+        node.value = normalizeReaderDisplayText(node.value);
+        const hChildren = (node.data as { hChildren?: Array<{ type?: string; value?: string }> } | undefined)?.hChildren;
+        if (Array.isArray(hChildren)) {
+          for (const child of hChildren) {
+            if (child?.type === "text" && typeof child.value === "string") {
+              child.value = normalizeReaderDisplayText(child.value);
+            }
+          }
+        }
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
 }
 
 function remarkHeadingIds() {
@@ -405,6 +427,7 @@ export function MarkdownContent({
     () => [
       remarkGfm,
       [remarkMath, { singleDollarTextMath: true }],
+      remarkReaderCompatibility,
       remarkHeadingIds,
       [remarkAnswerDisclosures, { openByDefault: answersOpenByDefault }],
       [remarkSearchHighlight, highlightQuery],

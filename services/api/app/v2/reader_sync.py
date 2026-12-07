@@ -337,7 +337,12 @@ def build_snapshot() -> dict[str, Any]:
                 continue
             if bool(goal.archived) or _is_trashed(db, "tasks", goal.id):
                 continue
-            materials.append(_material_row(material, goal))
+            try:
+                materials.append(_material_row(material, goal))
+            except Exception as exc:  # one damaged material row must not fail the snapshot
+                issues.append(_issue(
+                    material.id, "", "MATERIAL_MATERIALIZE_FAILED", str(exc),
+                ))
     current = _now()
     stable = {
         "tutorials": tutorials,

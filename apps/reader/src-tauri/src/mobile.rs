@@ -41,6 +41,13 @@ pub struct ExportRequest {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PdfExportRequest {
+    pub html_path: String,
+    pub root_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScreenAwakeRequest {
     pub enabled: bool,
 }
@@ -147,6 +154,17 @@ impl<R: Runtime> ReaderMobile<R> {
         }
     }
 
+    pub async fn print_pdf(&self, request: PdfExportRequest) -> ReaderResult<NativeExportResult> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            self.call("printPdfExport", request).await
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let _ = request;
+            Err(ReaderError::Unsupported)
+        }
+    }
     pub async fn set_screen_awake(&self, request: ScreenAwakeRequest) -> ReaderResult<NativeScreenState> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {

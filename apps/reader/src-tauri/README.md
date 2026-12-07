@@ -1,6 +1,6 @@
 # Reader Tauri 2 移动原生壳
 
-状态：**code_ready / Rust host cargo check 通过 / Android arm64 Debug APK 已生成（仓库不托管二进制）**。Reader 支持本地离线阅读，并允许用户显式同步当前用户的教程与资料；同步失败不影响本地阅读。本目录只包含 Reader 的原生壳、导入导出桥、同步命令、权限配置和移动工程覆盖模板；Debug APK 证据见[运行记录](../../../../评测/运行记录/2026-12-06-reader-android/README.md)，其中留有 SHA-256、签名、zipalign 与 manifest 核验输出。Windows 上的模板修改不能替代 Android/iOS 真机构建。
+状态：**code_ready / Rust host cargo test+cargo check 通过 / Android arm64 Debug APK 已由 Gradle 组装（0.1.1 / 1001，仓库不托管二进制）**。Reader 支持本地离线阅读，并允许用户显式同步当前用户的教程与资料；同步失败不影响本地阅读。本目录只包含 Reader 的原生壳、导入导出桥、同步命令、权限配置和移动工程覆盖模板；Debug APK 证据见[运行记录](../../../../评测/运行记录/2026-12-07-reader-next)，当前 r3 包 SHA-256 为 `1AEC5ABD619D79D7DBA1B6940CD3E329A57A1F1EA399C2CFB78A696275B8BF27`，并留有签名、zipalign、manifest、ABI 与原生库 hash 核验输出。Windows 上的模板修改不能替代 Android/iOS 真机构建。
 
 ## 产品标识
 
@@ -46,7 +46,8 @@ src-tauri/
 | `storage_root` | 无 | 返回私有数据根、library、previous、staging、export staging 路径 |
 | `library_tree` | 无 | 扫描当前私有 library |
 | `read_library_file` | `relativePath` | 从当前 library 读取 Markdown/图片 |
-| `write_markdown_export` | `ExportBundle` | 将已校验的 Markdown/图片写入用户选择的文件夹；移动端最终仍走 SAF/UIDocumentPicker |
+| `write_markdown_export` | `ExportBundle` | 与当前 Web 单文件文字导出同步：移动端通过 `ACTION_CREATE_DOCUMENT` 写出单个 `.md`，不附加图片目录或包装元数据 |
+| `print_pdf_export` | `html`, `title` | 将 Reader 打印 HTML 交给 Android 系统文字打印并选择“另存为 PDF”；不截图、不伪造 PDF 字节 |
 | `set_screen_awake` | `enabled: boolean` | 设置/清除屏幕常亮；桌面开发返回 unsupported |
 | `reset_screen_awake` | 无 | 恢复屏幕常亮默认关闭 |
 | `system_back_contract` | 无 | 返回 Android 系统返回契约，前端应使用 `onBackButtonPress` |
@@ -59,7 +60,7 @@ src-tauri/
 | `reader_sync_logout` | 无 | 在线撤销当前设备并清理本机配对 |
 | `reader_sync_forget` | 无 | 仅清理本机配对；不声称服务端已撤销 |
 
-`ExportBundle` 的 schema 为 `aiedu.reader.markdown.export.v1`；Markdown entry 使用 `utf8`，图片 entry 使用 `base64`。路径必须是以 `/` 分隔的相对路径。
+`ExportBundle` 的 schema 仍为 `aiedu.reader.markdown.export.v1`，但当前单书导出只生成一个文字型 Markdown 文件。路径必须是以 `/` 分隔的相对路径；PDF 使用独立打印命令，不把 HTML 文本长度冒充 PDF 文件大小。
 
 ## 安全边界
 
@@ -157,14 +158,14 @@ node ./src-tauri/static-check.mjs
 
 静态检查覆盖：配置 identifier/CSP、六个 capability 拆分、同步命令权限、Cargo 禁用危险插件、Android 不申请存储授权、release 禁止 cleartext、debug 本地/私有局域网 HTTP、Android 无文件关联、路径穿越拒绝规则、iOS ATS/导入声明/选择器/启动屏标记。
 
-Host `cargo check` 与 Android `aarch64-linux-android` target check 已通过；以下命令仍可复跑。Release/universal APK 与真机结果不能由这些检查替代：
+Host `cargo test`（11 passed）与 `cargo check`、Android `aarch64-linux-android` 构建均已通过；以下命令仍可复跑。Release/universal APK 与真机结果不能由这些检查替代：
 
 ```powershell
 cargo test --manifest-path ./src-tauri/Cargo.toml
 cargo check --manifest-path ./src-tauri/Cargo.toml
 ```
 
-已使用 Android SDK/NDK 执行 Gradle `assembleArm64Debug` 并从实际 APK 完成 merged manifest、签名和 zipalign 核验；真机旋转/安全区/返回/飞行模式验收仍未完成。不能以模板或 Debug APK 代替 Release 与真机结果。
+已使用 Android SDK/NDK 执行 Gradle `assembleArm64Debug` 并从实际 r3 APK 完成 merged manifest、签名、zipalign、ABI 与原生库 hash 核验；真机旋转/安全区/返回/文件选择器/打印 PDF/同步离线验收仍未完成。不能以模板或 Debug APK 代替 Release 与真机结果。
 
 ## 数据目录
 
@@ -199,9 +200,9 @@ const listener = await onBackButtonPress(async ({ canGoBack }) => {
 
 ## 当前未验证清单
 
-- Host GNU `cargo check` 与 Android `aarch64-linux-android` target check 已通过；未宣称完整 `cargo test` 通过。
-- Android arm64 Debug APK 已由 Gradle 组装并通过签名/zipalign 核验；未安装到真机。
+- Host GNU `cargo test` 11 passed、`cargo check` 与 Android `aarch64-linux-android` 构建已通过；未运行 Release/universal 或 iOS 构建。
+- Android arm64 Debug APK `0.1.1 / 1001` 已由 Gradle 组装并通过签名/zipalign/ABI/原生库 hash 核验；未安装到真机。
 - Release APK、AAB、universal ABI 包和正式签名未验证。
 - 未在 macOS/Xcode 编译 iOS。
-- 未做 Android/iOS 真机、飞行模式、SAF/UIDocumentPicker、旋转、安全区、TalkBack/VoiceOver 验收。
+- 未做 Android/iOS 真机、飞行模式、SAF/UIDocumentPicker、返回手势、系统打印 PDF、旋转、安全区、TalkBack/VoiceOver 验收。
 - Android arm64 原生桥已通过编译；其它 ABI 与 iOS 原生桥仍需在目标工具链验证。

@@ -62,6 +62,41 @@ export function progressPercent(progress: number | undefined): number {
   return Math.round(clamp(finiteNumber(progress, 0), 0, 1) * 100);
 }
 
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+  hellip: "…",
+  mdash: "—",
+  ndash: "–",
+  times: "×",
+  divide: "÷",
+  plusmn: "±",
+  le: "≤",
+  ge: "≥",
+  ne: "≠",
+  rarr: "→",
+  larr: "←",
+};
+
+/** Decode standard HTML entities exactly once for display text and math AST nodes. */
+export function normalizeReaderDisplayText(value: string): string {
+  return value.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z][a-z0-9]+));/giu, (whole, decimal, hexadecimal, named) => {
+    if (decimal || hexadecimal) {
+      const codePoint = Number.parseInt(decimal ?? hexadecimal, decimal ? 10 : 16);
+      if (!Number.isInteger(codePoint) || codePoint <= 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+        return whole;
+      }
+      try { return String.fromCodePoint(codePoint); } catch { return whole; }
+    }
+    return NAMED_ENTITIES[String(named).toLowerCase()] ?? whole;
+  });
+}
+
 export function slugifyHeading(text: string): string {
   const slug = text
     .trim()
@@ -74,13 +109,13 @@ export function slugifyHeading(text: string): string {
 }
 
 export function stripInlineMarkdown(text: string): string {
-  return text
+  const withoutRawHtml = text.replace(/<[^>]*>/g, "");
+  return normalizeReaderDisplayText(withoutRawHtml
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]*>/g, "")
     .replace(/[*_~`]/g, "")
     .replace(/\\([\\`*_[\]{}()#+\-.!>])/g, "$1")
-    .trim();
+    .trim());
 }
 
 /** Extract ATX headings without treating fenced-code lines as headings. */
@@ -141,7 +176,7 @@ function snippetAround(text: string, matchIndex: number, queryLength: number): s
 }
 
 export function searchMarkdown(markdown: string, rawQuery: string, limit = 60): ReaderSearchResult[] {
-  const query = rawQuery.trim();
+  const query = normalizeReaderDisplayText(rawQuery.trim());
   if (!query) return [];
   const needle = query.toLocaleLowerCase("zh-CN");
   const headings = extractHeadings(markdown);

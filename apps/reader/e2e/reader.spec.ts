@@ -6,15 +6,19 @@ const fixtureRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 test("imports and reads a local Markdown library", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await expect(page.getByLabel("导入文件夹", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "导入", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "导入", exact: true })).toHaveCount(1);
 
+  await page.getByRole("button", { name: "导入", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "导入 Markdown 文件" })).toBeVisible();
   const chooserPromise = page.waitForEvent("filechooser");
-  await page.getByLabel("导入文件夹", { exact: true }).first().click();
+  await page.getByRole("menuitem", { name: "导入文件夹" }).click();
   const chooser = await chooserPromise;
   await chooser.setFiles(fixtureRoot);
 
-  await expect(page.getByRole("button", { name: "阅读", exact: true })).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "阅读", exact: true }).click();
+  const firstBook = page.locator(".reader-library-row-main").first();
+  await expect(firstBook).toBeVisible({ timeout: 15_000 });
+  await firstBook.click();
   await expect(page.locator(".reader-prose h1")).toContainText("定积分阅读样例");
 
   const image = page.locator(".reader-prose img");
@@ -28,6 +32,8 @@ test("imports and reads a local Markdown library", async ({ page }) => {
   await mermaid.scrollIntoViewIfNeeded();
   await expect(mermaid.locator(".reader-mermaid-diagram svg")).toBeVisible({ timeout: 15_000 });
 
+  await expect(page.locator(".reader-mobile-toolbar")).toHaveCount(0);
+  await expect(page.locator('.reader-topbar-actions [aria-label="搜索"]')).toBeVisible();
   const settingsButton = page.getByRole("button", { name: "阅读设置", exact: true });
   await settingsButton.click();
   const keepAwake = page.getByRole("switch", { name: /屏幕常亮/ });
@@ -40,9 +46,32 @@ test("imports and reads a local Markdown library", async ({ page }) => {
 });
 
 
+test("keeps the mobile header search flexible and long input readable", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("phone"), "mobile header regression");
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const search = page.getByRole("searchbox", { name: "搜索教程" });
+  await expect(search).toBeVisible();
+  const query = "很长很长的教程搜索文本用于验证输入不会被截断";
+  await search.fill(query);
+  const metrics = await page.locator(".reader-library-search").evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const input = element.querySelector("input");
+    return {
+      width: rect.width,
+      viewport: innerWidth,
+      value: input?.value ?? "",
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  expect(metrics.value).toBe(query);
+  expect(metrics.width).toBeGreaterThan(140);
+  expect(metrics.width).toBeLessThan(metrics.viewport);
+  expect(metrics.overflow).toBe(false);
+  await expect(page.getByRole("button", { name: "清空搜索" })).toBeVisible();
+});
 test("opens an opaque full-height settings sheet with device pairing", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "打开设置", exact: true }).click();
 
   const panel = page.locator(".reader-sheet.reader-app-settings");
   await expect(panel).toBeVisible();

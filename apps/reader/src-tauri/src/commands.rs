@@ -3,7 +3,7 @@ use crate::{
     export_service,
     import_service,
     mobile::{
-        native_pick_is_valid, native_screen_state, ExportRequest, PickFilesRequest,
+        native_pick_is_valid, native_screen_state, ExportRequest, PdfExportRequest, PickFilesRequest,
         PickFolderRequest, ReaderMobile, ScreenAwakeRequest,
     },
     models::{
@@ -12,7 +12,9 @@ use crate::{
     },
     state::AppState,
 };
+use std::{fs, io::Write};
 use tauri::{AppHandle, Manager};
+use uuid::Uuid;
 
 async fn blocking<T, F>(work: F) -> ReaderResult<T>
 where
@@ -273,6 +275,85 @@ async fn write_markdown_export_inner(
     }
 }
 
+#[tauri::command]
+pub async fn print_pdf_export(
+    app: AppHandle,
+    html: String,
+    title: String,
+) -> Result<ExportOutcome, CommandError> {
+    let state = app.state::<AppState>();
+    let picker_guard = state.lock_picker().await.map_err(CommandError::from)?;
+    let result = print_pdf_export_inner(app.clone(), html, title).await;
+    drop(picker_guard);
+    result.map_err(CommandError::from)
+}
+
+async fn print_pdf_export_inner(
+    app: AppHandle,
+    html: String,
+    title: String,
+) -> ReaderResult<ExportOutcome> {
+    if html.is_empty() || html.len() > crate::limits::MAX_MARKDOWN_BYTES as usize {
+        return Err(ReaderError::LimitExceeded {
+            kind: "pdf html",
+            limit: crate::limits::MAX_MARKDOWN_BYTES,
+            actual: html.len() as u64,
+        });
+    }
+    let stem: String = title
+        .trim()
+        .chars()
+        .map(|character| if character.is_control() || matches!(character, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { character })
+        .take(120)
+        .collect();
+    let stem = stem.trim_matches(|character: char| character == ' ' || character == '.').to_string();
+    let root_name = if stem.is_empty() { "Reader".to_string() } else { stem };
+
+    #[cfg(desktop)]
+    {
+        let _ = (app, html, root_name);
+        return Err(sync_pdf_unavailable());
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let layout = import_service::storage_layout(&app)?;
+        let stage_root = layout.exports.join(format!("pdf-{}", Uuid::new_v4()));
+        fs::create_dir_all(&stage_root).map_err(ReaderError::io)?;
+        let html_path = stage_root.join("index.html");
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&html_path)
+            .map_err(ReaderError::io)?;
+        output.write_all(html.as_bytes()).map_err(ReaderError::io)?;
+        output.flush().map_err(ReaderError::io)?;
+        let bridge = app.state::<ReaderMobile<tauri::Wry>>();
+        let native = bridge
+            .print_pdf(PdfExportRequest {
+                html_path: html_path.display().to_string(),
+                root_name: root_name.clone(),
+            })
+            .await;
+        let _ = fs::remove_dir_all(&stage_root);
+        let native = native?;
+        Ok(ExportOutcome {
+            cancelled: native.cancelled,
+            root_name,
+            file_count: if native.cancelled { 0 } else { 1 },
+            total_bytes: if native.cancelled { 0 } else { html.len() as u64 },
+        })
+    }
+}
+
+fn sync_pdf_unavailable() -> ReaderError {
+    ReaderError::Sync(crate::error::SyncFailure {
+        code: "PDF_RENDER_UNAVAILABLE".to_string(),
+        stage: "pdf".to_string(),
+        retryable: false,
+        message: "当前平台没有可用的文字型 PDF 渲染器".to_string(),
+    })
+}
 #[tauri::command]
 pub fn storage_root(app: AppHandle) -> Result<StorageInfo, CommandError> {
     import_service::storage_info(&app).map_err(CommandError::from)
