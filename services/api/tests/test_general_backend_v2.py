@@ -107,6 +107,34 @@ def test_explicit_exercise_artifact_is_not_redirected_by_generic_tutorial_scene(
     }]
 
 
+def test_explicit_reference_data_and_formula_summary_adds_cheatsheet_artifact():
+    from app.v2.contracts import TaskInput
+    from app.v2.resolver import resolve_task
+
+    payload = TaskInput(
+        title="化学计算",
+        raw_input="请根据附件命制化学计算题。在正式题目之前，请先提供参考数据和公式总结。",
+        domain_key="chemistry_materials",
+        spec_bindings=[{"scene": "exercise", "artifact_role": "exercise"}],
+    )
+    result = resolve_task(payload.model_dump(), payload.model_fields_set)
+    assert result["requested_artifacts"] == ["exercise", "answer", "cheatsheet"]
+
+
+def test_negated_formula_summary_does_not_add_cheatsheet_artifact():
+    from app.v2.contracts import TaskInput
+    from app.v2.resolver import resolve_task
+
+    payload = TaskInput(
+        title="化学计算",
+        raw_input="生成化学计算练习，不需要参考数据或公式总结。",
+        domain_key="chemistry_materials",
+        spec_bindings=[{"scene": "exercise", "artifact_role": "exercise"}],
+    )
+    result = resolve_task(payload.model_dump(), payload.model_fields_set)
+    assert "cheatsheet" not in result["requested_artifacts"]
+
+
 def test_all_21_profiles_have_distinct_tutorial_exercise_criteria():
     from app.v2.profiles import coverage_catalog
     profiles = coverage_catalog()

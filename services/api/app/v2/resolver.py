@@ -36,6 +36,33 @@ def canonical_scene(scene):
     return SCENE_ALIASES.get(value, value)
 
 
+def _requests_cheatsheet(raw: str) -> bool:
+    """Return true only for an explicit reference/formula-summary request.
+
+    A cheatsheet is a separate deliverable, not a generic synonym for any
+    mention of formulas. Require a delivery verb or a placement request so an
+    incidental phrase in the subject matter cannot silently add an artifact.
+    """
+    terms = r"(?:参考数据|参考表|公式总结|公式汇总|公式表|速查表|速查材料|速查)"
+    delivery = re.compile(
+        rf"(?:提供|给出|附上|补充|加入|列出|整理|输出|包含|带上|先给|先列|需要|要求){{0,16}}{terms}"
+        rf"|{terms}.{{0,16}}(?:放在|置于|附在|位于|在正式题目之前|在正文之前)"
+    )
+    english = re.compile(r"(?:cheat\s*sheet|reference\s+(?:data|sheet|table)|formula\s+(?:summary|sheet|reference))")
+    negative = re.compile(r"(?:不要|不需要|无需|无须|禁止|不得|不必|取消|do\s+not|don't|no\s+need|without|exclude).{0,20}$", re.I)
+    candidate = delivery.search(raw)
+    if candidate:
+        window = raw[max(0, candidate.start() - 20):min(len(raw), candidate.end() + 4)]
+        if not negative.search(window):
+            return True
+    candidate = english.search(raw)
+    if candidate:
+        window = raw[max(0, candidate.start() - 24):min(len(raw), candidate.end() + 4)]
+        if not negative.search(window):
+            return True
+    return False
+
+
 def _requested_scene_scope(artifacts):
     """Scenes compatible with an explicitly requested artifact list."""
     roles = set(artifacts or [])
@@ -271,7 +298,7 @@ def resolve_task(value, explicit_fields=None, proposal=None):
         if any(canonical_scene(b.get("scene")) in {"exam", "exam_paper", "exercise"} for b in result["spec_bindings"]):
             if "answer" not in result["requested_artifacts"]:
                 result["requested_artifacts"].append("answer")
-        if "速查" in raw and "cheatsheet" not in result["requested_artifacts"]:
+        if _requests_cheatsheet(raw) and "cheatsheet" not in result["requested_artifacts"]:
             result["requested_artifacts"].append("cheatsheet")
     if "subject_bindings" not in explicit or not result.get("subject_bindings"):
         result["subject_bindings"] = [{"domain_key": result["domain_key"],
