@@ -29,7 +29,7 @@ function validateRelativePath(value) {
 async function main() {
   const config = JSON.parse(await read("tauri.conf.json"));
   must(config.productName === "Reader", "productName must be Reader");
-  must(config.version === "0.1.2", "Reader version must be 0.1.2 for r6");
+  must(config.version === "0.1.3", "Reader version must be 0.1.3 for r7");
   must(config.identifier === "ai.edu.reader", "identifier must be ai.edu.reader");
   must(config.build?.devUrl === "http://127.0.0.1:1420", "devUrl must use port 1420");
   must(config.build?.frontendDist === "../dist", "frontendDist must be ../dist");
@@ -39,8 +39,8 @@ async function main() {
   must(config.bundle?.iOS?.minimumSystemVersion === "15.0", "iOS minimumSystemVersion must be 15.0");
 
   const androidVersion = await read("gen/android/app/tauri.properties");
-  must(androidVersion.includes("tauri.android.versionName=0.1.2"), "Android versionName must be 0.1.2");
-  must(androidVersion.includes("tauri.android.versionCode=1002"), "Android versionCode must be 1002");
+  must(androidVersion.includes("tauri.android.versionName=0.1.3"), "Android versionName must be 0.1.3");
+  must(androidVersion.includes("tauri.android.versionCode=1003"), "Android versionCode must be 1003");
   const csp = config.app?.security?.csp;
   must(typeof csp === "string", "CSP must be a string");
   if (typeof csp === "string") {
@@ -181,7 +181,7 @@ async function main() {
   must(androidPlugin.includes("pendingPdfHtml") && androidPlugin.includes("pendingPdfRootName"), "Android PDF export state fields missing");
   must(androidPlugin.includes("launchSystemPrint"), "Android PDF text-print launcher missing");
   must(androidPlugin.includes("File(activity.dataDir, \"reader/exports\")"), "Android PDF staging must use the app data directory");
-  must(androidMain.includes("clearStaleWebViewCache") && androidMain.includes("clearCache(true)") && androidMain.includes("cleared_version"), "Android packaged asset cache invalidation missing");
+  must(androidMain.includes("clearWebViewCache") && androidMain.includes("clearCache(true)") && androidMain.includes("LOAD_NO_CACHE"), "Android packaged asset cache invalidation missing");
   const readerAppSource = await read("../src/App.tsx");
   must(readerAppSource.includes('className="aiedu-reader reader-dialog-backdrop"'), "Reader app dialogs must inherit the Reader theme scope");
   must(readerAppSource.includes('data-theme={readerSettings.theme}'), "Reader app dialog theme binding missing");
