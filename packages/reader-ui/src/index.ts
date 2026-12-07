@@ -2,6 +2,7 @@ export { READER_BRAND_FAMILY, READER_BRAND_ICON_URL, READER_BRAND_NAME } from ".
 export { ReaderScreen, type ReaderScreenProps } from "./components/ReaderScreen";
 export { LibraryScreen, type LibraryScreenProps } from "./components/LibraryScreen";
 export { MarkdownContent, type MarkdownContentProps } from "./components/MarkdownContent";
+export { normalizeReaderMarkdown } from "./markdown";
 export { TocPanel, type TocPanelProps } from "./components/TocPanel";
 export { SearchSheet, type SearchSheetProps } from "./components/SearchSheet";
 export { BookmarksSheet, type BookmarksSheetProps } from "./components/BookmarksSheet";

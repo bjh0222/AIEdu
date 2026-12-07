@@ -42,3 +42,19 @@ graph LR
 ```
 
 ![示意图](assets/diagram.svg)
+## 三、兼容公式
+
+设 \(n\ge1\)，定义
+
+\[
+S_n=\sum_{k=1}^{n}\left(\frac{n}{n^2+k^2}+\frac{1}{n+k}\right).
+\]
+
+求 \(\lim_{n\to\infty}S_n\)。
+
+1. 第一道兼容公式题。
+
+2. 第二道兼容公式题。
+
+$$
+\begin{matrix}a&b\\c&d\end{matrix}$$后文

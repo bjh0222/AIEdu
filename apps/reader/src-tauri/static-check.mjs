@@ -173,6 +173,18 @@ async function main() {
   must(androidScript.includes("documentfile"), "Android overlay must add DocumentFile dependency");
   const androidMain = await read("gen/android-overlay/app/src/main/java/ai/edu/reader/MainActivity.kt");
   must(androidMain.includes("WindowCompat.setDecorFitsSystemWindows"), "Android edge-to-edge inset handling missing");
+  const androidPlugin = await read("gen/android-overlay/app/src/main/java/ai/edu/reader/mobile/ReaderMobilePlugin.kt");
+  must(androidPlugin.includes("class PdfExportArgs"), "Android PDF argument bridge missing");
+  must(androidPlugin.includes("PrintManager") && androidPlugin.includes("print("), "Android PDF export must open the system text print adapter");
+  must(androidPlugin.includes("createPrintDocumentAdapter"), "Android PDF export must render searchable text through the WebView print adapter");
+  must(androidPlugin.includes("pendingPdfWebView") && ((androidPlugin.match(/private var pendingPdfWebView/g) ?? []).length === 1), "Android PDF WebView state must have exactly one declaration");
+  must(androidPlugin.includes("pendingPdfHtml") && androidPlugin.includes("pendingPdfRootName"), "Android PDF export state fields missing");
+  must(androidPlugin.includes("launchSystemPrint"), "Android PDF text-print launcher missing");
+  const readerAppSource = await read("../src/App.tsx");
+  must(readerAppSource.includes('className="aiedu-reader reader-dialog-backdrop"'), "Reader app dialogs must inherit the Reader theme scope");
+  must(readerAppSource.includes('data-theme={readerSettings.theme}'), "Reader app dialog theme binding missing");
+  const readerMarkdownSource = await read("../../../packages/reader-ui/src/markdown.ts");
+  must(readerMarkdownSource.includes("projectLatexDelimiters") && readerMarkdownSource.includes("projectDisplayMath"), "Reader Markdown compatibility projection missing");
   const androidMainEntries = await readdir(path.join(root, "gen/android-overlay/app/src/main"));
   must(!androidMainEntries.includes("MainActivity.kt"), "Android overlay MainActivity must use the compiled Java source path");
 

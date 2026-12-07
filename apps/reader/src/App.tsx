@@ -312,7 +312,7 @@ function App() {
         />
       ) : null}
       {exportTarget ? (
-        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setExportTarget(null)}>
+        <div className="aiedu-reader reader-dialog-backdrop" data-theme={readerSettings.theme} role="presentation" onMouseDown={() => setExportTarget(null)}>
           <section className="reader-export-sheet" role="dialog" aria-modal="true" aria-labelledby="reader-export-title" onMouseDown={(event) => event.stopPropagation()}>
             <header>
               <div><small>{exportTarget.title}</small><h2 id="reader-export-title">导出</h2></div>
@@ -360,7 +360,7 @@ function App() {
       </div>
       <DiagnosticPanel open={diagnosticOpen} onClose={() => setDiagnosticOpen(false)} theme={themeFor(reader.preferences)} />
       {activeMaterial ? (
-        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setActiveMaterial(null)}>
+        <div className="aiedu-reader reader-dialog-backdrop" data-theme={readerSettings.theme} role="presentation" onMouseDown={() => setActiveMaterial(null)}>
           <section className="reader-material-view" role="dialog" aria-modal="true" aria-labelledby="reader-material-title" onMouseDown={(event) => event.stopPropagation()}>
             <header><div><small>{activeMaterial.taskTitle}</small><h2 id="reader-material-title">{activeMaterial.filename}</h2></div><button type="button" className="reader-icon-button" onClick={() => setActiveMaterial(null)} aria-label="关闭资料">×</button></header>
             <p>{activeMaterial.integrity === "verified" ? "内容已校验" : activeMaterial.integrity === "unverified" ? "内容未验证" : "当前显示本地缓存"}</p>
@@ -369,7 +369,7 @@ function App() {
         </div>
       ) : null}
       {pendingRemove ? (
-        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setPendingRemove(null)}>
+        <div className="aiedu-reader reader-dialog-backdrop" data-theme={readerSettings.theme} role="presentation" onMouseDown={() => setPendingRemove(null)}>
           <div className="reader-link-dialog" role="alertdialog" aria-modal="true" aria-labelledby="reader-remove-title" onMouseDown={(event) => event.stopPropagation()}>
             <p id="reader-remove-title">删除《{pendingRemove.title}》？</p>
             <p>书签和阅读进度也会删除。</p>
@@ -381,7 +381,7 @@ function App() {
         </div>
       ) : null}
       {externalLink ? (
-        <div className="reader-dialog-backdrop" role="presentation" onMouseDown={() => setExternalLink("")}>
+        <div className="aiedu-reader reader-dialog-backdrop" data-theme={readerSettings.theme} role="presentation" onMouseDown={() => setExternalLink("")}>
           <div className="reader-link-dialog" role="dialog" aria-modal="true" aria-label="打开外部链接" onMouseDown={(event) => event.stopPropagation()}>
             <p>是否打开此链接？</p>
             <code>{externalLink}</code>

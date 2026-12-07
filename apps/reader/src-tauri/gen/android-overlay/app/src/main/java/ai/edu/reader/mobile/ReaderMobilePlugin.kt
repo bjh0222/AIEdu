@@ -2,13 +2,14 @@ package ai.edu.reader.mobile
 
 import android.app.Activity
 import android.content.Intent
+import android.content.Context
 import android.net.Uri
 import android.print.PrintAttributes
-import android.content.Context
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
@@ -72,6 +73,9 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
     private var pendingExportSource: File? = null
     private var pendingExportRootName: String = ""
     private var pendingExportSingleFile: File? = null
+    private var pendingPdfHtml: File? = null
+    private var pendingPdfRootName: String = ""
+    private var pendingPdfHost: FrameLayout? = null
     private var pendingPdfWebView: WebView? = null
     private var keepScreenOn: Boolean = false
 
@@ -321,22 +325,45 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
             if (!html.path.startsWith(exportsRoot.path + File.separator)) {
                 throw IllegalArgumentException("PDF HTML staging is outside Reader exports")
             }
-            val title = args.rootName.ifBlank { "Reader" }
+            val title = sanitizeName(args.rootName.ifBlank { "Reader" })
+            pendingPdfHtml = html
+            pendingPdfRootName = title
             activity.runOnUiThread {
                 try {
                     destroyPendingPdf()
+                    val host = FrameLayout(activity)
                     val webView = WebView(activity)
+                    pendingPdfHost = host
                     pendingPdfWebView = webView
+                    host.addView(
+                        webView,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    activity.addContentView(
+                        host,
+                        FrameLayout.LayoutParams(1, 1).apply {
+                            leftMargin = -2
+                            topMargin = -2
+                        }
+                    )
+                    webView.setBackgroundColor(0xFFFFFFFF.toInt())
                     webView.settings.javaScriptEnabled = false
                     webView.settings.allowFileAccess = false
                     webView.settings.allowContentAccess = false
+                    webView.settings.blockNetworkLoads = true
                     webView.measure(
                         android.view.View.MeasureSpec.makeMeasureSpec(1240, android.view.View.MeasureSpec.EXACTLY),
                         android.view.View.MeasureSpec.makeMeasureSpec(1754, android.view.View.MeasureSpec.EXACTLY)
                     )
                     webView.layout(0, 0, 1240, 1754)
+                    var launched = false
                     webView.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String) {
+                            if (launched) return
+                            launched = true
                             launchSystemPrint(invoke, view, title)
                         }
                     }
@@ -375,7 +402,12 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun destroyPendingPdf() {
         pendingPdfWebView?.destroy()
+        pendingPdfHost?.removeAllViews()
+        (pendingPdfHost?.parent as? android.view.ViewGroup)?.removeView(pendingPdfHost)
+        pendingPdfHtml = null
+        pendingPdfRootName = ""
         pendingPdfWebView = null
+        pendingPdfHost = null
     }
     @Command
     fun setScreenAwake(invoke: Invoke) {

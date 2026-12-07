@@ -118,4 +118,51 @@ describe("MarkdownContent", () => {
     const { container } = render(<MarkdownContent markdown={"浮力来自排开的液体。浮力大小取决于体积。"} highlightQuery="浮力" />);
     expect(container.querySelectorAll("mark.reader-search-hit")).toHaveLength(2);
   });
+  it("renders LaTeX delimiters and attached flow math", () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={[
+          "设 \\(n\\ge1\\)，定义",
+          "",
+          "\\[",
+          "S_n=\\sum_{k=1}^{n}\\left(\\frac{n}{n^2+k^2}+\\frac{1}{n+k}\\right)",
+          "\\]",
+          "",
+          "求 \\(\\lim_{n\\to\\infty}S_n\\)。",
+          "",
+          "$$",
+          "\\begin{matrix}a&b\\\\c&d\\end{matrix}$$后文",
+        ].join("\n")}
+      />,
+    );
+    expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(4);
+    expect(container.querySelector(".katex-display")).not.toBeNull();
+    expect(container).not.toHaveTextContent("\\(");
+    expect(container).not.toHaveTextContent("\\[");
+  });
+
+  it("restarts question spacing after a later top-level section follows answers", () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={[
+          "## 第一节",
+          "",
+          "**1.** 第一题",
+          "",
+          "**2.** 第二题",
+          "",
+          "### 参考答案",
+          "",
+          "第一题答案。",
+          "",
+          "## 第二节",
+          "",
+          "**1.** 下一章第一题",
+          "",
+          "**2.** 下一章第二题",
+        ].join("\n")}
+      />,
+    );
+    expect(container.querySelectorAll("p.reader-question-start")).toHaveLength(4);
+  });
 });

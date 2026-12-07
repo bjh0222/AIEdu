@@ -373,4 +373,11 @@ a {
 .reader-export-format strong { font-size: 15px; }
 .reader-export-format span, .reader-export-scope { color: var(--reader-muted); font-size: 12px; line-height: 1.55; }
 .reader-export-scope { margin: 14px 0 0; }
-@media (max-width: 599px) { .reader-export-sheet { width: 100%; max-height: 88dvh; border-radius: 20px 20px 0 0; align-self: end; } }
+@media (max-width: 599px) {
+  .reader-export-sheet {
+    width: min(420px, calc(100vw - 32px));
+    max-height: min(82dvh, 620px);
+    border-radius: 18px;
+    align-self: center;
+  }
+}

@@ -19,6 +19,7 @@ import {
   slugifyHeading,
 } from "../core";
 import type { ReaderMermaidRenderer } from "../types";
+import { normalizeReaderMarkdown } from "../markdown";
 
 type MdNode = {
   type: string;
@@ -98,6 +99,45 @@ function remarkReaderCompatibility() {
       node.children?.forEach(visit);
     };
     visit(tree);
+  };
+}
+
+function textFromNode(node: MdNode): string {
+  if (typeof node.value === "string") return node.value;
+  return (node.children ?? []).map(textFromNode).join("");
+}
+
+/** Give top-level numbered prompts a stable visual boundary without mutating source Markdown. */
+function remarkReaderQuestionSpacing() {
+  return (tree: MdTree) => {
+    let inAnswers = false;
+    let inQuestion = false;
+    for (const node of tree.children ?? []) {
+      if (node.type === "heading") {
+        const heading = textFromNode(node).trim();
+        if (heading === "参考答案") {
+          inAnswers = true;
+        } else if ((node.depth ?? 7) <= 2) {
+          // A merged export concatenates units; a new top-level section ends the previous answer region.
+          inAnswers = false;
+        }
+        inQuestion = false;
+      }
+      if (inAnswers || node.type !== "paragraph") continue;
+      const first = node.children?.[0];
+      const start = first?.type === "strong" ? textFromNode(first).trim() : "";
+      const text = textFromNode(node).trimStart();
+      const startsQuestion = /^\d+[.、]$/.test(start) || /^\d+[.、]\s/.test(text);
+      if (startsQuestion) inQuestion = true;
+      if (!inQuestion) continue;
+      node.data = {
+        ...node.data,
+        hProperties: {
+          ...node.data?.hProperties,
+          className: ["reader-question", ...(startsQuestion ? ["reader-question-start"] : [])],
+        },
+      };
+    }
   };
 }
 
@@ -428,6 +468,7 @@ export function MarkdownContent({
       remarkGfm,
       [remarkMath, { singleDollarTextMath: true }],
       remarkReaderCompatibility,
+      remarkReaderQuestionSpacing,
       remarkHeadingIds,
       [remarkAnswerDisclosures, { openByDefault: answersOpenByDefault }],
       [remarkSearchHighlight, highlightQuery],
@@ -443,7 +484,7 @@ export function MarkdownContent({
         components={components}
         skipHtml
       >
-        {markdown}
+        {normalizeReaderMarkdown(markdown)}
       </ReactMarkdown>
     </div>
   );

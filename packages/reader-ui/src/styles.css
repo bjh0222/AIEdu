@@ -351,6 +351,10 @@ button.reader-rail-brand { cursor: pointer; }
 .reader-prose ol { margin: 0 0 var(--reader-paragraph-gap); padding-inline-start: 1.5em; }
 .reader-prose li { margin: 0.25em 0; }
 .reader-prose li > p { margin-bottom: 0.3em; }
+.reader-prose > ol > li + li { margin-top: 1.2em; }
+.reader-prose > ol + ol { margin-top: 1.35em; }
+.reader-prose > .reader-question + .reader-question-start { margin-top: 1.35em; }
+.reader-prose > .reader-question-start:not(:first-child) { margin-top: 1.35em; }
 .reader-prose blockquote { margin: 1.2em 0; padding: 0.4em 0 0.4em 1em; border-left: 3px solid var(--reader-line-strong); color: var(--reader-ink-2); }
 .reader-prose blockquote > :last-child { margin-bottom: 0; }
 .reader-prose hr { margin: 2.2em 0; border: 0; border-top: 1px solid var(--reader-line); }
