@@ -445,7 +445,7 @@ def test_gpt_as_explicit_generation_profile_uses_matching_wire_and_request_manif
     assert params["max_completion_tokens"] == captured[0]["max_completion_tokens"] and "max_tokens" not in params
 
 
-@pytest.mark.parametrize("provider_code,expected",[("PROVIDER_HTTP_502","PROVIDER_HTTP_502"),
+@pytest.mark.parametrize("provider_code,expected",[("PROVIDER_HTTP_400","PROVIDER_HTTP_400"),
     ("untrusted provider message containing credential-like private text","PROVIDER_FAILURE_UNCLASSIFIED")])
 def test_provider_failure_retains_safe_diagnostic_without_retry_or_exception_text(client,monkeypatch,provider_code,expected):
     from uuid import uuid4
@@ -477,6 +477,51 @@ def test_provider_failure_retains_safe_diagnostic_without_retry_or_exception_tex
     assert calls[0]["usage"] is None and calls[0]["outcome"] == "failed"
     if provider_code != expected:
         assert provider_code not in json.dumps(calls)
+
+
+@pytest.mark.parametrize("failure_code",[
+    "PROVIDER_HTTP_408","PROVIDER_HTTP_429","PROVIDER_HTTP_500",
+    "PROVIDER_HTTP_502","PROVIDER_HTTP_503","PROVIDER_HTTP_504",
+])
+def test_transient_provider_rejection_retries_as_separate_calls(client,monkeypatch,failure_code):
+    from uuid import uuid4
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.v2.contracts import TaskInput,Confirmation,StartRun
+    from app.v2.tasks import create_task,mutate_input,start_run,snapshot
+    from app.v2.runtime import claim_root,job,load
+    from app.v2.inference import invoke,AttemptFailure
+    monkeypatch.setattr(settings,"v2_allow_paid",True)
+    task=create_task(TaskInput(title="transient",raw_input="retry transient rejection"),str(uuid4()))
+    mutate_input(task["task_id"],Confirmation(expected_revision=1,context_hash=task["context_hash"]),str(uuid4()),True)
+    run=start_run(task["task_id"],StartRun(expected_revision=1,confirmed_context_hash=task["context_hash"],mode="configured"),str(uuid4()))
+    lease=claim_root(run["run_id"],"fixture-worker")
+    with SessionLocal() as db:
+        state=load(job(db,run["run_id"]).state_json)
+    profile=SimpleNamespace(llm_base_url="https://api.deepseek.com/v1",llm_model="deepseek-flash",llm_model_family="deepseek",
+        llm_temperature=None,llm_thinking="enabled",llm_reasoning_effort="high",llm_json_mode=True)
+    attempts=[]
+    class Provider:
+        response_normalization=None
+        provider_request_id=None
+        def complete_json(self,*args,**kwargs):
+            attempts.append(failure_code)
+            if len(attempts)<3:
+                raise AttemptFailure(failure_code,"failed")
+            return {"ok":True},12,{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+    provider=Provider()
+    monkeypatch.setattr("app.v2.inference.time.sleep",lambda _:None)
+    output,audit=invoke(run["run_id"],"fixture-worker",lease["epoch"],state,stage="fixture",unit_id="u",data={},system="fixture",
+        profile=profile,provider_factory=lambda _:provider,key="fixture-transient-retry")
+    calls=snapshot(task["task_id"])["calls"]
+    assert output=={"ok":True}
+    assert len(attempts)==len(calls)==3
+    assert [c["failure_code"] for c in calls[:2]]==[failure_code,failure_code]
+    assert calls[2]["outcome"]=="success" and calls[2].get("failure_code") is None
+    assert len({c["call_id"] for c in calls})==3
+    assert audit["transient_retry"]["attempts"]==3
+    assert audit["transient_retry"]["exhausted"] is False
+    assert [row["failure_code"] for row in audit["transient_retry"]["failures"]]==[failure_code,failure_code]
 
 
 def test_private_root_is_canonical_before_deriving_default_file_paths(monkeypatch,tmp_path):

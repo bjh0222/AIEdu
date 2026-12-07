@@ -916,6 +916,30 @@ def research_scopes_for_context(context):
     return ["knowledge", "proposition"] if item_bearing else ["knowledge"]
 
 
+def validate_research_screening(candidates, decisions):
+    """Validate one screening decision per unique candidate identity.
+
+    Discovery keeps duplicate occurrences so their provenance remains visible,
+    but screening consumes the deduplicated identity once. Requiring one row per
+    occurrence rejected otherwise complete provider output whenever a search
+    result appeared in more than one query.
+    """
+    if not isinstance(decisions, list):
+        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    expected = {candidate["candidate_id"] for candidate in candidates}
+    decision_ids = [decision.get("candidate_id") if isinstance(decision, dict) else None
+                    for decision in decisions]
+    if (len(decisions) != len(expected)
+            or len(set(decision_ids)) != len(decision_ids)
+            or set(decision_ids) != expected
+            or any(not isinstance(decision, dict)
+                   or decision.get("decision") not in {"include", "exclude"}
+                   or not decision.get("reason")
+                   for decision in decisions)):
+        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    return decisions
+
+
 def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None):
     request = state["context"].get("research_request", {})
     materials = selected_materials(state)
@@ -1023,11 +1047,7 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
         "papers AND the formal official education framework. Metadata/abstract is discovery, not fulltext evidence. Prefer EuropePMC open fullTextXML for reading. "
         "Choose up to five non-duplicate relevant sources; do not include merely to reach a number. "
         + screening_instruction, provider_factory)
-    decisions = screened.get("decisions", [])
-    expected = {c["candidate_id"] for c in candidates}
-    if (len(decisions) != len(candidates) or {d.get("candidate_id") for d in decisions} != expected
-            or any(d.get("decision") not in {"include", "exclude"} or not d.get("reason") for d in decisions)):
-        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    decisions = validate_research_screening(candidates, screened.get("decisions", []))
     sources, attempts = [], []
     for decision in decisions:
         if decision["decision"] != "include":

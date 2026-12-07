@@ -212,6 +212,12 @@ def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
     roles = [r for r in context["requested_artifacts"] if r != "answer"]
     source_ids = {m for m in context.get("material_ids", [])}
     chunk_ids = {c["chunk_id"] for c in chunks}
+    integration_plan = content.get("integration_plan")
+    integration_sections = integration_plan.get("sections") if isinstance(integration_plan, dict) else []
+    declared_integration_titles = {
+        section.get("title") for section in (integration_sections or [])
+        if isinstance(section, dict) and isinstance(section.get("title"), str)
+    }
     units = []
     role_aliases = {}
 
@@ -240,8 +246,11 @@ def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
     for index, description in enumerate(descriptions):
         source_role = description.get("artifact_role")
         role = canonical_role(source_role) or (roles[0] if len(roles) == 1 else None)
-        if role not in roles and not ("tutorial" in roles and role in {"chapter", "book_level"}):
-            raise DomainError("ADAPTIVE_ARTIFACT_ROLE_UNBOUND", 422)
+        tutorial_special = "tutorial" in roles and role in {"chapter", "book_level"}
+        declared_integration = role == "book_level" and description.get("title") in declared_integration_titles
+        if role not in roles and not tutorial_special and not declared_integration:
+            raise DomainError("ADAPTIVE_ARTIFACT_ROLE_UNBOUND", 422,
+                              role=role, title=description.get("title"), allowed_roles=roles)
         mappings = set(description["material_mapping"])
         if planning_only:
             if mappings:

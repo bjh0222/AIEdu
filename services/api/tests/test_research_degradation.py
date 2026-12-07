@@ -23,6 +23,27 @@ def degraded_result():
     }
 
 
+def test_research_screening_deduplicates_repeated_candidate_identity():
+    from app.v2 import rubric_research
+    from app.v2.contracts import DomainError
+
+    candidates = [
+        {"candidate_id": "paper:a", "duplicate": False},
+        {"candidate_id": "paper:a", "duplicate": True},
+        {"candidate_id": "official:b", "duplicate": False},
+    ]
+    decisions = [
+        {"candidate_id": "paper:a", "decision": "include", "reason": "relevant", "access_priority_urls": []},
+        {"candidate_id": "official:b", "decision": "include", "reason": "official", "access_priority_urls": []},
+    ]
+    assert rubric_research.validate_research_screening(candidates, decisions) == decisions
+
+    with pytest.raises(DomainError, match="RESEARCH_SCREENING_INCOMPLETE"):
+        rubric_research.validate_research_screening(candidates, decisions[:1])
+    with pytest.raises(DomainError, match="RESEARCH_SCREENING_INCOMPLETE"):
+        rubric_research.validate_research_screening(candidates, [decisions[0], decisions[0], decisions[1]])
+
+
 def test_only_evidence_insufficiency_degrades_to_local_materials(monkeypatch):
     from app.v2 import rubric_research
     from app.v2.contracts import DomainError

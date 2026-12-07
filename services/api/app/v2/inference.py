@@ -18,6 +18,20 @@ from .contracts import DomainError, canonical, digest, request_hash
 from .runtime import authorize_call, mark_sent, settle
 
 
+# Explicit provider rejections are safe to retry because no ambiguous transport
+# outcome is involved. Each retry is a separate durable dispatch and therefore
+# retains its own call id, attempt number and receipt.
+TRANSIENT_PROVIDER_RETRY_CODES = frozenset({
+    "PROVIDER_HTTP_408",
+    "PROVIDER_HTTP_429",
+    "PROVIDER_HTTP_500",
+    "PROVIDER_HTTP_502",
+    "PROVIDER_HTTP_503",
+    "PROVIDER_HTTP_504",
+})
+TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS = (2, 5)
+
+
 class AttemptFailure(LLMError):
     def __init__(self, code, outcome="unknown", usage=None, provider_request_id=None, diagnostics=None, raw_result=None):
         super().__init__(code)
@@ -404,9 +418,9 @@ class AuditedProvider(OpenAICompatibleProvider):
         return output, int((time.monotonic()-started)*1000), usage
 
 
-def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
-           key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
-           _json_repair=True):
+def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
+                 key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
+                 _json_repair=True):
     from .model_roles import for_role
     if not settings.v2_allow_paid:
         raise DomainError("PAID_RUN_NOT_AUTHORIZED", 403)
@@ -739,3 +753,64 @@ def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="
     if request_contract is not None:
         audit["contract"] = request_contract
     return output, audit
+
+
+def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
+           key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
+           _json_repair=True):
+    """Invoke with bounded retries for explicit transient provider rejections.
+
+    Every HTTP attempt remains an independently authorized durable call. A
+    transport-unknown outcome is never retried automatically because the
+    provider may already have accepted and billed it.
+    """
+    failures = []
+    for retry_index in range(len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS) + 1):
+        call_key = key
+        if retry_index:
+            call_key = digest({
+                "kind": "transient-provider-retry.v1",
+                "run_id": run_id,
+                "stage": stage,
+                "unit_id": unit_id,
+                "base_key": key,
+                "retry_index": retry_index,
+            })
+        try:
+            output, audit = _invoke_once(
+                run_id, worker, epoch, state,
+                stage=stage, unit_id=unit_id, data=data, system=system, role=role,
+                profile=profile, key=call_key, entries=entries,
+                provider_factory=provider_factory, output_schema=output_schema,
+                output_tokens=output_tokens, _json_repair=_json_repair,
+            )
+        except DomainError as exc:
+            details = dict(exc.details or {})
+            failure_code = details.get("failure_code")
+            retryable = exc.code == "PROVIDER_CALL_FAILED" and failure_code in TRANSIENT_PROVIDER_RETRY_CODES
+            if retryable:
+                failures.append({
+                    "call_id": details.get("call_id"),
+                    "failure_code": failure_code,
+                    "attempt": retry_index + 1,
+                })
+            if not retryable or retry_index >= len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS):
+                if failures:
+                    details["transient_retry"] = {
+                        "method_version": "provider-transient-retry.v1",
+                        "attempts": retry_index + 1,
+                        "exhausted": retryable,
+                        "failures": failures,
+                    }
+                    raise DomainError(exc.code, exc.status, **details) from None
+                raise
+            time.sleep(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS[retry_index])
+            continue
+        if failures:
+            audit["transient_retry"] = {
+                "method_version": "provider-transient-retry.v1",
+                "attempts": retry_index + 1,
+                "exhausted": False,
+                "failures": failures,
+            }
+        return output, audit
