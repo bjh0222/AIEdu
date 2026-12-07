@@ -273,7 +273,7 @@ const schema = {
   tagNames: [...(defaultSchema.tagNames ?? []), "mark", "aside"],
   attributes: {
     ...defaultSchema.attributes,
-    "*": [...(defaultSchema.attributes?.["*"] ?? []), "dataPin", "dataState", "dataPinBlock"],
+    "*": [...(defaultSchema.attributes?.["*"] ?? []), "className", "dataPin", "dataState", "dataPinBlock"],
     aside: ["className", "dataCallout"],
     div: [...(defaultSchema.attributes?.div ?? []), "className", "dataColumns"],
     p: [...(defaultSchema.attributes?.p ?? []), "className"],
