@@ -36,7 +36,7 @@ test.describe("任务中心卡片", () => {
     await page.goto("/");
     await expect(page.getByRole("article", { name: "需要处理的任务" })).toContainText("需处理");
     await expect(page.getByRole("article", { name: "可以阅读的任务" })).toContainText("可阅读");
-    await expect(page.getByRole("article", { name: "演示任务" })).toContainText("演示");
+    await expect(page.getByRole("article", { name: "演示任务" }).locator(".badge")).toHaveCount(0);
     await expect(page.getByRole("article", { name: "需要处理的任务" }).getByRole("link", { name: "处理", exact: true })).toBeVisible();
     await expect(page.getByRole("article", { name: "可以阅读的任务" }).getByRole("link", { name: "阅读", exact: true })).toBeVisible();
     await expect(page.getByRole("article", { name: "演示任务" }).getByRole("button", { name: "将演示任务移入回收站" })).toBeVisible();

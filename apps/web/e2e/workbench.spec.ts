@@ -210,6 +210,26 @@ test.describe("工作台 AT-11", () => {
     }
   });
 
+  test("外部导入显示为内容，不硬加草稿或质量报告", async ({ page }) => {
+    await mockBackend(page, {
+      snapshot: () => runSnapshot({
+        state: "completed",
+        stop_reason: "external_import_no_model_calls",
+        demo: true,
+        version_id: IDS.v2,
+        next_actions: [],
+      }),
+    });
+    await page.goto(`/tasks/${IDS.task}`);
+    await expect(page.getByRole("link", { name: "阅读", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "阅读草稿" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "内容", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "草稿", exact: true })).toHaveCount(0);
+    await expect(page.getByText("检查器未校准", { exact: false })).toHaveCount(0);
+    await expect(page.getByText("演示（不调用模型）", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("质检受阻", { exact: true })).toHaveCount(0);
+  });
+
   test("暂停后：已有稿可读可下载，列出缺项，继续会创建新运行", async ({ page }) => {
     const paused = runSnapshot({ state: "paused", next_actions: ["resume"], stop_reason: "user_pause", resolved_task: { title: "定积分入门", requested_artifacts: ["tutorial", "answer"] }, demo: false });
     await mockBackend(page, { snapshot: () => paused });

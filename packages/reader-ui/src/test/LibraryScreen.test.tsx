@@ -35,6 +35,7 @@ describe("LibraryScreen", () => {
     expect(screen.getByText("线性代数直觉")).toBeInTheDocument();
     const row = screen.getByText("线性代数直觉").closest("article");
     expect(row).not.toBeNull();
+    expect(row).not.toHaveTextContent("草稿");
     await userEvent.click(within(row!).getByRole("button", { name: /线性代数直觉/ }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
   });

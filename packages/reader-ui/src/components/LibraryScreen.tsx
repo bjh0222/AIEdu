@@ -31,7 +31,6 @@ export interface LibraryScreenProps {
 }
 
 function statusLabel(item: LibraryItem): string {
-  if (item.status === "draft") return "草稿";
   if (item.status === "missing") return "文件缺失";
   if (item.status === "error") return "无法读取";
   if (item.status === "cached") return "本机缓存";

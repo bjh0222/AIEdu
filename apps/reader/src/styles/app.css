@@ -360,9 +360,14 @@ a {
   padding: 22px;
   border: 1px solid var(--reader-line);
   border-radius: 18px;
-  background: var(--reader-paper);
+  background: var(--reader-paper, #ffffff);
+  background-color: var(--reader-paper, #ffffff);
   color: var(--reader-ink);
-  box-shadow: var(--reader-shadow);
+  box-shadow: 0 18px 60px rgb(0 0 0 / 0.24);
+  opacity: 1;
+  isolation: isolate;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 .reader-export-sheet > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .reader-export-sheet h2 { margin: 2px 0 0; font-family: var(--reader-font-ui); font-size: 22px; }

@@ -10,6 +10,8 @@ const documentFixture: ReaderDocument = {
   title: "浮力：从生活现象到物理模型",
   collection: "物理",
   versionLabel: "版本 v3",
+  statusLabel: "草稿",
+  qualityLabel: "题答检查 · 未校准 · 未专业认证",
   markdown: "# 浮力\n\n浮力来自排开的液体。\n\n## 公式\n\n阿基米德原理为 $F=ρgV$。\n\n## 练习\n\n计算物体受到的浮力。",
 };
 
@@ -22,6 +24,8 @@ describe("ReaderScreen", () => {
   it("renders top controls without a bottom toolbar, opens the toc and toggles chrome", async () => {
     setViewport(390, 844);
     const { container } = render(<ReaderScreen document={documentFixture} />);
+    expect(screen.queryByText("草稿")).not.toBeInTheDocument();
+    expect(screen.queryByText(/题答检查/)).not.toBeInTheDocument();
     const root = container.querySelector<HTMLElement>(".reader-screen");
     expect(root).toHaveAttribute("data-layout", "mobile");
     expect(container.querySelector(".reader-mobile-toolbar")).toBeNull();

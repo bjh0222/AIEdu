@@ -145,7 +145,7 @@ test("合并导出明确选择整合revision/hash，候选只能草稿且不调�
   }));
   await page.getByRole("button", { name: "下载 v2", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("checkbox", { name: "并入跨章整合（按草稿导出）" }).check();
+  await dialog.getByRole("checkbox", { name: "并入跨章整合" }).check();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     dialog.getByRole("button", { name: "导出为 Markdown" }).click(),

@@ -35,7 +35,6 @@ function TaskCard({ task, onChanged }: { task: TaskListItem; onChanged: () => vo
     <article className={`panel panel-pad ${styles.card}`} aria-label={task.title}>
       <div className={styles.cardHead}>
         <Link className={styles.title} href={href}>{task.title}</Link>
-        {task.demo === true && <span className="badge">演示</span>}
       </div>
       <p className={styles.summary}>{text}</p>
       <div className={styles.cardFoot}>
