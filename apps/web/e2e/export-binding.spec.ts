@@ -137,7 +137,7 @@ test("历史版本直接按草稿导出，不显示放行或最终交付动作",
   await page.goto(`/tasks/${IDS.task}/read?version=${IDS.v1}`);
   await openExport(page, "v1");
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("当前按草稿导出");
+  await expect(dialog).toContainText("文件只包含当前固定版本的原文");
   await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "生成下载包" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "放行并生成最终交付" })).toHaveCount(0);

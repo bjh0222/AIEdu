@@ -96,7 +96,7 @@ export default function KnowledgeMap({ taskId, runId, revision, versionId, onNav
 
   return <section className="knowledge-map panel" aria-label="知识体系">
     <div className="knowledge-map-head">
-      <div><h2 className="sub">知识正在成形</h2>{graph?.demo && <span className="demo-tag">演示数据</span>}</div>
+      <div><h2 className="sub">知识正在成形</h2></div>
       <span className="badge tone-neutral" role="status">{graph ? `${graph.nodes.filter((n) => n.status !== "planned").length} 个已保存节点 / ${graph.nodes.length} 个节点` : "正在读取结构"}</span>
     </div>
     {error && <div className="banner banner-warn" role="alert"><span>结构读取失败：{error}。正文与生成状态不受影响。</span><button className="btn btn-sm" onClick={() => setRefresh((v) => v + 1)}>重试结构</button></div>}

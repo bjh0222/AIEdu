@@ -18,6 +18,7 @@ test("imports and reads a local Markdown library", async ({ page }) => {
 
   const firstBook = page.locator(".reader-library-row-main").first();
   await expect(firstBook).toBeVisible({ timeout: 15_000 });
+  await expect(firstBook).not.toContainText("草稿");
 
   await page.getByRole("button", { name: /^导出：/ }).first().click();
   const exportDialog = page.getByRole("dialog", { name: "导出" });
@@ -25,15 +26,28 @@ test("imports and reads a local Markdown library", async ({ page }) => {
   const exportSurface = await exportDialog.evaluate((element) => {
     const style = getComputedStyle(element);
     const bounds = element.getBoundingClientRect();
-    return { backgroundColor: style.backgroundColor, width: bounds.width, viewportWidth: innerWidth };
+    return {
+      backgroundColor: style.backgroundColor,
+      opacity: style.opacity,
+      backdropFilter: style.backdropFilter,
+      width: bounds.width,
+      viewportWidth: innerWidth,
+    };
   });
   expect(exportSurface.backgroundColor).not.toBe("transparent");
   expect(exportSurface.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(exportSurface.opacity).toBe("1");
+  expect(exportSurface.backdropFilter).toBe("none");
   expect(exportSurface.width).toBeLessThan(exportSurface.viewportWidth);
+  await expect(exportDialog).not.toContainText("质量与校准");
   await page.getByRole("button", { name: "关闭导出" }).click();
 
   await firstBook.click();
   await expect(page.locator(".reader-prose h1")).toContainText("定积分阅读样例");
+  await expect(page.locator(".reader-paper-meta")).not.toContainText("草稿");
+  await expect(page.locator(".reader-paper-meta")).not.toContainText("题答检查");
+  await expect(page.locator(".reader-paper-meta")).not.toContainText("未校准");
+  await expect(page.locator(".reader-quality-label")).toHaveCount(0);
   await expect(page.locator(".reader-prose .katex-display").first()).toBeVisible();
   expect(await page.locator(".reader-prose .katex").count()).toBeGreaterThanOrEqual(3);
   await expect(page.locator(".reader-prose")).not.toContainText("\\(");

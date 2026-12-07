@@ -321,7 +321,7 @@ class ReaderMobilePlugin(private val activity: Activity) : Plugin(activity) {
             if (!html.isFile || html.length() <= 0L || html.length() > 32L * 1024L * 1024L) {
                 throw IllegalArgumentException("PDF HTML staging is invalid")
             }
-            val exportsRoot = File(activity.filesDir, "reader/exports").canonicalFile
+            val exportsRoot = File(activity.dataDir, "reader/exports").canonicalFile
             if (!html.path.startsWith(exportsRoot.path + File.separator)) {
                 throw IllegalArgumentException("PDF HTML staging is outside Reader exports")
             }

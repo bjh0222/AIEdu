@@ -20,7 +20,6 @@ import type { ReaderBook, ReaderBookmark as StoredBookmark, ReaderMaterial } fro
 import { onSystemBack } from "./lib/platform";
 import type { ReaderPreferences } from "./lib/reader-state";
 import { decideBackAction, type BackDecisionState } from "./lib/back-stack";
-import { qualityLabel } from "./lib/sync";
 import { ReaderSyncSheet } from "./ReaderSyncSheet";
 
 const dataAdapter = { parse: parseImportedLibrary, search: searchImportedLibrary };
@@ -75,10 +74,9 @@ function toReaderDocument(book: ReaderBook, unitId: string | undefined): ReaderD
     title: unit?.title ?? book.title,
     subtitle: unit?.title,
     markdown: unit?.markdown ?? "",
-    collection: book.rootName,
+    collection: book.version?.artifactId ? undefined : book.rootName,
     versionLabel: version ? `v${version}` : undefined,
-    statusLabel: book.version?.history ? "历史版本" : status === "draft" ? "草稿" : status === "final" ? "当前版本" : undefined,
-    qualityLabel: qualityLabel(book.version?.qualityScope, book.version?.calibrationStatus, book.version?.professionalCertification),
+    statusLabel: book.version?.history ? "历史版本" : status === "final" ? "当前版本" : undefined,
   };
 }
 
@@ -216,7 +214,7 @@ function App() {
     lastOpenedAt: reader.progressByBook[book.id]?.updatedAt,
     updatedAt: book.importedAt,
     versionLabel: book.version?.version ? `v${book.version.version}` : undefined,
-    status: book.remoteMissing ? "cached" : book.version?.deliveryStatus === "draft" ? "draft" : "ready",
+    status: book.remoteMissing ? "cached" : "ready",
   })), [reader.books, reader.progressByBook]);
 
   const handleOpen = useCallback((item: LibraryItem) => {
@@ -325,10 +323,9 @@ function App() {
               </button>
               <button type="button" className="reader-export-format" onClick={() => { const id = exportTarget.id; setExportTarget(null); void reader.exportBook(id, "pdf"); }}>
                 <strong>导出为 PDF</strong>
-                <span>A4 文字型 PDF；Android 使用系统文字打印能力，不使用截图。</span>
+                <span>A4 文字型 PDF，可搜索、可复制。</span>
               </button>
             </div>
-            <p className="reader-export-scope">质量与校准范围保留在界面和审计记录中，不写入导出正文。</p>
           </section>
         </div>
       ) : null}      <div className="aiedu-reader reader-app-overlays" data-theme={readerSettings.theme}>

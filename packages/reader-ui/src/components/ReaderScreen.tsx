@@ -571,8 +571,6 @@ export function ReaderScreen({
             <div className="reader-paper-meta">
               <span>{document.collection ?? document.subtitle ?? "Reader"}</span>
               <span className="reader-paper-meta-right">
-                {document.statusLabel ? <span className="reader-status-label">{document.statusLabel}</span> : null}
-                {document.qualityLabel ? <span className="reader-quality-label">{document.qualityLabel}</span> : null}
                 {document.versionLabel ? <span>{document.versionLabel}</span> : null}
                 <span>{progressPercent(scrollProgress)}%</span>
               </span>

@@ -111,7 +111,7 @@ test.describe("真实后端（演示模式，内部验证）", () => {
     await page.getByRole("button", { name: /^下载 v/ }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeVisible();
-    await expect(dialog).toContainText("当前按草稿导出");
+    await expect(dialog).toContainText("文件只包含当前固定版本的原文");
     await expect(dialog.getByRole("button", { name: "确认并下载" })).toHaveCount(0);
     const [download] = await Promise.all([
       page.waitForEvent("download"),

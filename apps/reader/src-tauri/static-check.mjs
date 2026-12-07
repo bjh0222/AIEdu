@@ -180,6 +180,7 @@ async function main() {
   must(androidPlugin.includes("pendingPdfWebView") && ((androidPlugin.match(/private var pendingPdfWebView/g) ?? []).length === 1), "Android PDF WebView state must have exactly one declaration");
   must(androidPlugin.includes("pendingPdfHtml") && androidPlugin.includes("pendingPdfRootName"), "Android PDF export state fields missing");
   must(androidPlugin.includes("launchSystemPrint"), "Android PDF text-print launcher missing");
+  must(androidPlugin.includes("File(activity.dataDir, \"reader/exports\")"), "Android PDF staging must use the app data directory");
   const readerAppSource = await read("../src/App.tsx");
   must(readerAppSource.includes('className="aiedu-reader reader-dialog-backdrop"'), "Reader app dialogs must inherit the Reader theme scope");
   must(readerAppSource.includes('data-theme={readerSettings.theme}'), "Reader app dialog theme binding missing");

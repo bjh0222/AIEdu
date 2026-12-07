@@ -270,10 +270,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
 
   return (
     <Dialog open={open} onClose={() => { if (!locked) onClose(); }} title={`下载 ${versionLabel}`}>
-      <p className="muted">选择后立即导出；文件只包含当前固定版本的原文。</p>
-      <p className="hint" style={{ marginTop: 6 }}>
-        {draftOnly || includeIntegration ? "当前按草稿导出；质量范围只在本面板展示，不写入文件。" : "文件只包含原文；质量与校准记录保留在应用内。"}
-      </p>
+      <p className="muted">选择格式后立即生成并下载，文件只包含当前固定版本的原文。</p>
       {integrationCandidate && (
         <label className="export-choice-row" style={{ marginTop: 12 }}>
           <input
@@ -287,7 +284,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
               setError("");
             }}
           />
-          并入跨章整合（按草稿导出）
+          并入跨章整合
         </label>
       )}
       <div className="export-format-grid">

@@ -259,6 +259,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
   const canPause = run.next_actions.includes("pause");
   const canResume = run.next_actions.includes("resume");
   const hasDraft = Boolean(run.version_id);
+  const externalImport = run.stop_reason === "external_import_no_model_calls";
   // 失败/结果不明的原因只取本次运行；祖先 run 的旧失败（例如上一轮的 8k 截断）
   // 不能拿来解释本轮的停止原因。
   const currentCalls = run.calls.filter((c) => c.current_run !== false);
@@ -299,20 +300,20 @@ export default function Workbench({ taskId }: { taskId: string }) {
           <h1 className="title">{title}{run.stop_reason === "external_import_no_model_calls" ? <> <span className="demo-tag">外部导入</span></> : run.demo && <> <span className="demo-tag">演示</span></>}</h1>
           <div className="axes" style={{ marginTop: 10 }} role="group" aria-label="任务状态（运行、交付两个独立维度）">
             <span className="axis"><span className="axis-name">运行</span><BadgeView b={rb} axis="运行状态" /></span>
-            <span className="axis"><span className="axis-name">交付</span><BadgeView b={db} axis="交付状态" /></span>
+            {!externalImport && <span className="axis"><span className="axis-name">交付</span><BadgeView b={db} axis="交付状态" /></span>}
           </div>
-          {run.delivery_detail && <p className="hint" style={{ marginTop: 8 }}>{run.delivery_detail}</p>}
+          {run.delivery_detail && !externalImport && <p className="hint" style={{ marginTop: 8 }}>{run.delivery_detail}</p>}
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {canPause && <button className="btn" onClick={() => void pause()} disabled={pausing || Boolean(pauseKey)} aria-busy={pausing}>{pausing ? "正在请求暂停" : "暂停并保留已有内容"}</button>}
           {canResume && <button className="btn btn-primary" onClick={() => void resume()} disabled={resumeBusy || Boolean(quarantineBusy) || visibleUnresolvedCalls.length > 0} aria-busy={resumeBusy || Boolean(quarantineBusy)}>{pendingRetryCalls.length ? `继续生成（含 ${pendingRetryCalls.length} 项重做）` : "继续生成"}</button>}
-          {hasDraft && <Link className="btn" href={`/tasks/${taskId}/read?version=${run.version_id}`}>阅读草稿</Link>}
+          {hasDraft && <Link className="btn" href={`/tasks/${taskId}/read?version=${run.version_id}`}>{externalImport ? "阅读" : "阅读草稿"}</Link>}
 
           {hasDraft && <button className="btn" aria-busy={exportBusy} disabled={exportBusy} onClick={() => void openExport()}>{exportBusy ? "读取固定版本…" : "下载"}</button>}
         </div>
       </div>
 
-      {run.state === "completed" && (
+      {run.state === "completed" && !externalImport && (
         <div style={{ marginBottom: 12 }}>
           {run.quality.calibration_status === "calibrated"
             ? <EvidenceNotice kind="completed" />
@@ -344,7 +345,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
           </div>
         </div>
       )}
-      {run.state === "completed" && run.stop_reason && <p className="hint" style={{ marginBottom: 12 }}>结束原因：{run.stop_reason === "demo_complete" ? "演示运行完成" : reasonText(run.stop_reason)}。运行结束不代表质量通过。</p>}
+      {run.state === "completed" && run.stop_reason && <p className="hint" style={{ marginBottom: 12 }}>结束原因：{run.stop_reason === "demo_complete" ? "演示运行完成" : reasonText(run.stop_reason)}。{externalImport ? "" : "运行结束不代表质量通过。"}</p>}
       {(run.state === "failed" || run.state === "interrupted") && run.stop_reason && (
         <div className="banner banner-warn" role="status" style={{ marginBottom: 12 }}>
           <div>
@@ -411,8 +412,8 @@ export default function Workbench({ taskId }: { taskId: string }) {
         </details><UsagePanel run={run} />
       </>} />
       <section className="panel panel-pad saved-draft" aria-labelledby="h-draft">
-          <h2 className="sub" id="h-draft">草稿</h2>
-          {hasDraft && <div style={{ marginBottom: 12 }}><EvidenceNotice kind="draft" compact detail="已保存内容可阅读和下载，不等于最终交付或质量通过。" /></div>}
+          <h2 className="sub" id="h-draft">{externalImport ? "内容" : "草稿"}</h2>
+          {hasDraft && !externalImport && <div style={{ marginBottom: 12 }}><EvidenceNotice kind="draft" compact detail="已保存内容可阅读和下载，不等于最终交付或质量通过。" /></div>}
           {units.length === 0 ? (
             <div className="empty panel"><p>{run.state === "queued" || run.state === "running" ? "尚无草稿。写好一个单元就可以先读。" : "没有已保存的内容。"}</p></div>
           ) : (
@@ -428,7 +429,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
                   </li>
                 ))}
               </ul>
-              {unit && <div className="draft-view" tabIndex={0} role="region" aria-label="草稿预览"><pre>{unit.body}</pre></div>}
+              {unit && <div className="draft-view" tabIndex={0} role="region" aria-label={externalImport ? "内容预览" : "草稿预览"}><pre>{unit.body}</pre></div>}
             </>
           )}
       </section>
@@ -454,6 +455,7 @@ function missingRoles(run: RunSnapshot): string[] {
 }
 
 function UsagePanel({ run }: { run: RunSnapshot }) {
+  const externalImport = run.stop_reason === "external_import_no_model_calls";
   const calls = run.calls as CallSnapshot[];
   const inflight = calls.filter((c) => c.status === "sent" || c.status === "authorized").length;
   const unresolved = calls.some((c) => c.status === "unknown" || c.outcome === "unknown");
@@ -491,8 +493,8 @@ function UsagePanel({ run }: { run: RunSnapshot }) {
       <dl className="kv">
         <dt>模型调用</dt><dd>{calls.length}{inflight > 0 && `（执行中 ${inflight}）`}</dd>
         <dt>调用耗时合计</dt><dd>{calls.length ? seconds(total) : "—"}</dd>
-        <dt>Token</dt><dd>{run.demo ? "演示（不调用模型）" : tokens === null ? "待核实" : `${tokens.toLocaleString("zh-CN")}${anyUnknownUsage ? "（含待核实）" : ""}`}</dd>
-        <dt>费用</dt><dd>{callCostsText(calls, run.demo)}{!run.cost_final && !run.demo ? "；总费用未确认" : ""}</dd>
+        <dt>Token</dt><dd>{externalImport ? "未调用模型" : run.demo ? "演示（不调用模型）" : tokens === null ? "待核实" : `${tokens.toLocaleString("zh-CN")}${anyUnknownUsage ? "（含待核实）" : ""}`}</dd>
+        <dt>费用</dt><dd>{externalImport ? "不适用" : callCostsText(calls, run.demo)}{!run.cost_final && !run.demo ? "；总费用未确认" : ""}</dd>
         <dt>阶段分布</dt><dd>{stageRows.length ? stageRows.map(([stage, value]) => `${stage} ${value.calls} 次 / ${seconds(value.elapsed)}`).join("；") : "—"}</dd>
         <dt>分工耗时</dt><dd>{workflowRows.length ? workflowRows.map(([role, value]) => `${workflowRoleText(role)} ${value.calls} 次 / 墙钟 ${seconds(value.wall_seconds)} / 模型累计 ${seconds(value.elapsed_seconds)}`).join("；") : "—"}</dd>
         <dt>重试来源</dt><dd>{retryRows.length ? retryRows.map(([source, value]) => `${source === "initial" ? "首次" : source === "stage_reattempt" ? "阶段重试" : source === "ancestor_resume" ? "祖先续跑" : source === "explicit_retry" ? "显式重试" : source} ${value}`).join("；") : "—"}</dd>
