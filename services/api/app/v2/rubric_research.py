@@ -385,6 +385,26 @@ def _scope_decisions(output, dimensions):
     return rows
 
 
+def _normalize_single_scope_decision(output, dimensions):
+    """Accept an unambiguous one-dimension decision wrapper.
+
+    A model may return the decision object directly when a batch contains one
+    dimension. That is structurally different from the documented
+    ``{decisions:[...]}`` envelope but carries exactly one bound dimension and
+    no competing interpretation. Wrap only that exact shape so a valid
+    semantic decision is not relabelled by a later correction call.
+    """
+    if (not isinstance(output, dict) or "decisions" in output
+            or len(dimensions) != 1
+            or output.get("dimension_id") != dimensions[0].get("dimension_id")):
+        return output, None
+    return {"decisions": [output]}, {
+        "method_version": "scope-decision-single-object.v1",
+        "normalization": "single_decision_object_to_decisions_list",
+        "dimension_id": dimensions[0]["dimension_id"],
+    }
+
+
 def _scope_decision_shape(output, dimensions):
     """Validate the decision-list contract before checking literal evidence.
 
@@ -419,6 +439,9 @@ def bind_scope_decisions(run_id, worker, epoch, state, stage, data, output, prov
     """
     from .adaptive_format import POLICY_PROMPT
     candidate, audits, previous_correction = deepcopy(output), [], None
+    candidate, normalization_audit = _normalize_single_scope_decision(candidate, data["dimensions"])
+    if normalization_audit:
+        audits.append(normalization_audit)
     for attempt in range(3):
         try:
             _scope_decision_shape(candidate, data["dimensions"])
@@ -436,6 +459,8 @@ def bind_scope_decisions(run_id, worker, epoch, state, stage, data, output, prov
                      "method_version": "strict-scope-decision-contract-correction.v1"},
                     "Correct ONLY the C scope-review decision-list contract. Return "
                     "{decisions:[{dimension_id,result,reason,evidence:{field,quote},revision_instruction}]} "
+                    "result must be exactly one of usable|revise|undecidable; "
+                    "satisfied, violated, partial, and other evaluation labels are invalid. "
                     "with exactly one row for every supplied dimension_id, no duplicates, omissions or additions. "
                     "Preserve any valid original decision's result and reason. Do not mark a missing or "
                     "unassessed dimension usable merely to fill the list; if its applicability cannot be "
@@ -650,6 +675,7 @@ def review_rubric_scope(run_id, worker, epoch, state, scope, dimensions, claims,
             stage, data,
             "Review each diagnostic dimension for applicability to the ACTUAL task, not to the research paper's subject. "
             "Return {decisions:[{dimension_id,result:usable|revise|undecidable,reason,evidence:{field,quote},revision_instruction}]}. "
+            "result must be exactly one of usable|revise|undecidable; satisfied, violated, partial, and other evaluation labels are invalid. "
             "Review EVERY supplied dimension exactly once. field is a dot path to a string in that dimension, including list indices; "
             "quote must be a unique literal substring of that string (for example field construct_definition or indicators.0.denominator). "
             "A source's assessment categories, sample size, or error taxonomy are NOT concepts that all generated tutorials must teach. "
