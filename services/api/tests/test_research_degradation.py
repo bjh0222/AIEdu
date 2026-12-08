@@ -44,6 +44,20 @@ def test_research_screening_deduplicates_repeated_candidate_identity():
         rubric_research.validate_research_screening(candidates, [decisions[0], decisions[0], decisions[1]])
 
 
+def test_screening_input_deduplicates_occurrences_before_model_call():
+    from app.v2 import rubric_research
+
+    candidates = [
+        {"candidate_id": "paper:a", "query": "first"},
+        {"candidate_id": "official:b", "query": "official"},
+        {"candidate_id": "paper:a", "query": "duplicate occurrence"},
+    ]
+    unique = rubric_research.unique_research_candidates(candidates)
+
+    assert unique == [candidates[0], candidates[1]]
+    assert [candidate["candidate_id"] for candidate in unique] == ["paper:a", "official:b"]
+
+
 def test_only_evidence_insufficiency_degrades_to_local_materials(monkeypatch):
     from app.v2 import rubric_research
     from app.v2.contracts import DomainError

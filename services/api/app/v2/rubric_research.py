@@ -942,6 +942,28 @@ def research_scopes_for_context(context):
     return ["knowledge", "proposition"] if item_bearing else ["knowledge"]
 
 
+def unique_research_candidates(candidates):
+    """Return one candidate per identity in discovery order.
+
+    Candidate occurrences remain in discovery provenance. Screening must see the
+    deduplicated identity list because its contract is one decision per unique
+    ``candidate_id``; otherwise a repeated search occurrence invites a duplicate
+    decision row and can fail an otherwise complete screening.
+    """
+    if not isinstance(candidates, list):
+        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    unique, seen = [], set()
+    for candidate in candidates:
+        candidate_id = candidate.get("candidate_id") if isinstance(candidate, dict) else None
+        if not isinstance(candidate_id, str) or not candidate_id:
+            raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+        if candidate_id in seen:
+            continue
+        seen.add(candidate_id)
+        unique.append(candidate)
+    return unique
+
+
 def validate_research_screening(candidates, decisions):
     """Validate one screening decision per unique candidate identity.
 
@@ -1065,15 +1087,16 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
     if len({r["index"] for r in discovery if r.get("status") == "ok"}) < min(2, len(indexes)):
         raise DomainError("RESEARCH_TWO_INDEXES_NOT_RETRIEVED", 422)
     screening_instruction = RESEARCH_STRATEGY_CONSUMER_INSTRUCTION if strategy else ""
-    screened, s_audit = _call(run_id, worker, epoch, state, "research_screening", {"candidates": candidates,
+    screening_candidates = unique_research_candidates(candidates)
+    screened, s_audit = _call(run_id, worker, epoch, state, "research_screening", {"candidates": screening_candidates,
         "criteria": {k: queries.get(k, []) for k in ("inclusion_criteria", "exclusion_criteria")},
         "research_strategy": strategy["content"] if strategy else None},
-        "Screen EVERY candidate exactly once. Return {decisions:[{candidate_id,decision:include|exclude,reason,access_priority_urls:[string]}]}. "
-        "Use only URLs present in that candidate. Explain relevance, publication context, duplicates and accessible scope. Include relevant open-fulltext academic "
+        "Screen the deduplicated candidate identity list exactly once. Return {decisions:[{candidate_id,decision:include|exclude,reason,access_priority_urls:[string]}]}. "
+        "There must be exactly one decision row for every candidate_id; do not add a row for a repeated occurrence. Use only URLs present in that candidate. Explain relevance, publication context, duplicates and accessible scope. Include relevant open-fulltext academic "
         "papers AND the formal official education framework. Metadata/abstract is discovery, not fulltext evidence. Prefer EuropePMC open fullTextXML for reading. "
         "Choose up to five non-duplicate relevant sources; do not include merely to reach a number. "
         + screening_instruction, provider_factory)
-    decisions = validate_research_screening(candidates, screened.get("decisions", []))
+    decisions = validate_research_screening(screening_candidates, screened.get("decisions", []))
     sources, attempts = [], []
     for decision in decisions:
         if decision["decision"] != "include":
