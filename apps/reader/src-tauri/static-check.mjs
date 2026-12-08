@@ -29,7 +29,7 @@ function validateRelativePath(value) {
 async function main() {
   const config = JSON.parse(await read("tauri.conf.json"));
   must(config.productName === "Reader", "productName must be Reader");
-  must(config.version === "0.1.3", "Reader version must be 0.1.3 for r7");
+  must(config.version === "0.1.4", "Reader version must be 0.1.4 for r8");
   must(config.identifier === "ai.edu.reader", "identifier must be ai.edu.reader");
   must(config.build?.devUrl === "http://127.0.0.1:1420", "devUrl must use port 1420");
   must(config.build?.frontendDist === "../dist", "frontendDist must be ../dist");
@@ -39,8 +39,8 @@ async function main() {
   must(config.bundle?.iOS?.minimumSystemVersion === "15.0", "iOS minimumSystemVersion must be 15.0");
 
   const androidVersion = await read("gen/android/app/tauri.properties");
-  must(androidVersion.includes("tauri.android.versionName=0.1.3"), "Android versionName must be 0.1.3");
-  must(androidVersion.includes("tauri.android.versionCode=1003"), "Android versionCode must be 1003");
+  must(androidVersion.includes("tauri.android.versionName=0.1.4"), "Android versionName must be 0.1.4");
+  must(androidVersion.includes("tauri.android.versionCode=1004"), "Android versionCode must be 1004");
   const csp = config.app?.security?.csp;
   must(typeof csp === "string", "CSP must be a string");
   if (typeof csp === "string") {
