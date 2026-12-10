@@ -136,6 +136,18 @@ export function rememberSyncEtag(etag: string, ownerId: string): void {
   } catch { /* optional cache */ }
 }
 
+export function clearSyncEtag(): void {
+  try {
+    localStorage.removeItem(SYNC_ETAG_KEY);
+    localStorage.removeItem(SYNC_OWNER_KEY);
+  } catch { /* optional cache */ }
+}
+
+export function compatibleSyncEtag(etag: string, cachedOwnerId: string, currentOwnerId: string): string {
+  if (!etag || (cachedOwnerId && cachedOwnerId !== currentOwnerId)) return "";
+  return etag;
+}
+
 export function syncTombstones(metadata?: ReaderSyncMetadata | null): ReaderSyncTombstone[] {
   return normalizeSyncMetadata(metadata ?? undefined).tombstones;
 }
@@ -165,6 +177,7 @@ export async function loadReaderSyncStatus(): Promise<ReaderSyncState> {
 export async function pairReader(serverUrl: string, code: string, deviceName: string): Promise<ReaderSyncState> {
   try {
     const status = await readerSyncLogin(serverUrl.trim(), code.trim(), deviceName.trim());
+    clearSyncEtag();
     return { status, lastSyncAt: status.lastSyncAt, lastError: null, online: navigator.onLine };
   } catch (error) {
     throw normalizeReaderError(error, "pairing");
@@ -487,6 +500,7 @@ export async function syncReaderLibrary(
   previousMaterials: readonly ReaderMaterial[] = [],
   tombstones: readonly ReaderSyncTombstone[] = [],
   etag = readSyncEtag(),
+  cachedOwnerId = "",
 ): Promise<SyncMergeResult> {
   let status: NativeSyncStatus;
   let response: Awaited<ReturnType<typeof readerSyncSnapshot>>;
@@ -496,7 +510,8 @@ export async function syncReaderLibrary(
     throw normalizeReaderError(error, "status");
   }
   try {
-    response = await readerSyncSnapshot(etag);
+    const requestEtag = compatibleSyncEtag(etag, cachedOwnerId, status.ownerId);
+    response = await readerSyncSnapshot(requestEtag);
   } catch (error) {
     throw normalizeReaderError(error, "snapshot");
   }

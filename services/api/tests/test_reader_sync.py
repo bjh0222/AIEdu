@@ -120,6 +120,9 @@ def test_pairing_sync_snapshot_etag_material_and_revoke(client):
     assert payload["tutorials"][0]["quality_scope"] == "correctness_only.v1"
     assert payload["materials"][0]["filename"] == "资料.md"
     etag = response.headers["ETag"]
+    assert etag.startswith('"') and etag.endswith('"'), etag
+    assert len(etag) == 66, etag
+    assert int(etag[1:-1], 16) >= 0
     replay = client.get("/api/v2/reader/sync", headers=auth | {"If-None-Match": etag})
     assert replay.status_code == 304
 

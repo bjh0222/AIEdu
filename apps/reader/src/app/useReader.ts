@@ -200,6 +200,19 @@ export function useReader(data: ReaderDataAdapter) {
   const pairDevice = useCallback(async (serverUrl: string, code: string, deviceName: string) => {
     try {
       const next = await pairReader(serverUrl, code, deviceName);
+      const repository = repositoryRef.current;
+      if (repository) {
+        const metadata = await repository.getSyncMetadata();
+        await repository.set("sync", "snapshot", {
+          schema: "aiedu.reader.sync.local.v1" as const,
+          etag: "",
+          ownerId: next.status.ownerId,
+          syncedAt: "",
+          issues: metadata?.issues ?? [],
+          tombstones: metadata?.tombstones ?? [],
+          lastError: null,
+        }).catch(() => undefined);
+      }
       setSyncState(next);
       setMessage("设备已配对");
       return next;
@@ -243,7 +256,7 @@ export function useReader(data: ReaderDataAdapter) {
     try {
       const metadata = await repository.getSyncMetadata();
       stage = "materialize";
-      const result = await syncReaderLibrary(books, materials, syncTombstones(metadata), metadata?.etag || readSyncEtag());
+      const result = await syncReaderLibrary(books, materials, syncTombstones(metadata), metadata?.etag || readSyncEtag(), metadata?.ownerId || "");
       stage = "local-commit";
       await commitReaderSync(repository, result);
       setBooks(result.books);
