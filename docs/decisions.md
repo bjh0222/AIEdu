@@ -955,3 +955,17 @@ Consequences:
 - The current KB can produce contested versions when claims share a field family
   but differ semantically. Conflict retention is intentional; retrieval and
   summarization quality still needs later evaluation.
+- `knowledge-acceptance.v1` is a strict deterministic gate. Only high-confidence
+  claims with a complete source/evidence/quote/hash chain enter the active KB;
+  metadata-only, abstract-only, incomplete, empty and uncalibrated limitation
+  claims are rejected. Rejected claims remain report audit data but are not
+  added to A's Research Bundle or active asset search.
+- A completed configured tutorial automatically promotes only structured
+  `knowledge_chain` and `misconceptions` fields from its frozen plan into KB
+  assets, bound to the final `TutorialVersion` content hash and field-level
+  evidence. The promotion is idempotent, requires no manual confirmation, and
+  may accept zero claims. Test/build tasks can set
+  `execution_policy.kb_promotion=false`; such conclusions must not be imported.
+- Build-process/test-run KB rows are not product knowledge. They must be purged
+  by explicit task/run provenance and the KB must retain zero active assets when
+  no claim passes the gate.

@@ -304,13 +304,13 @@ function Knowledge() {
   const pItems = p.items.filter((x) => !principleQuery || `${x.statement ?? ""} ${x.mechanism ?? ""} ${x.guidance ?? ""} ${x.status}`.toLowerCase().includes(principleQuery.toLowerCase()));
   return (
     <div style={{ display: "grid", gap: 24 }}>
+      <KnowledgeAssets />
       <ImportUnderstanding revision={understandingRevision} />
       <EvaluationFrameworks />
       <Drawer open={Boolean(editing)} onClose={() => setEditing(null)} title="修订设计原理">{editing && <PrincipleEditor key={`${editing.id}:${editing.version}`} source={editing} onSaved={() => { p.reload(); setEditing(null); }} />}</Drawer>
       <AssetImport kind="knowledge" onSaved={() => { q.reload(); p.reload(); b.reload(); setUnderstandingRevision((v) => v + 1); }} />
       <EvidenceNotice kind="candidate" compact detail="知识卡候选不等于已确认；即使确认整理，也不等于专业认证。" />
       <SourceCards />
-      <KnowledgeAssets />
       <section aria-labelledby="knowledge-batches-heading">
         <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
           <h2 className="sub" id="knowledge-batches-heading" style={{ margin: 0 }}>导入批次（{b.total}）</h2>

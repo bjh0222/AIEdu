@@ -136,6 +136,7 @@ class RunSnapshot(Output):
     research_reports: list[dict[str, Any]] = Field(default_factory=list)
     research_registration: dict[str, Any] = Field(default_factory=dict)
     research_limitations: list[Any] = Field(default_factory=list)
+    knowledge_promotion: dict[str, Any] | None = None
     research_status: str | None = None
     research_degradation: dict[str, Any] | None = None
     research_strategy: dict[str, Any] | None = None

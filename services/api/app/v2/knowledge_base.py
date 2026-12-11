@@ -34,6 +34,7 @@ from ..models import (
 )
 from .contracts import DomainError, canonical, digest, sha
 from .knowledge_assets import legacy_knowledge_asset_projections
+from .knowledge_quality import assess_claim_quality
 from .research_contracts import ResearchReport
 
 
@@ -556,6 +557,17 @@ def _version_payload(db: Session, version: KBAssetVersion, asset: KBAsset,
     return payload
 
 
+def _legacy_high_quality(item: Mapping[str, Any]) -> bool:
+    statement = _normal_text(item.get("statement"))
+    title = _normal_text(item.get("title"))
+    if len(statement) < 12 or statement.casefold() == title.casefold():
+        return False
+    refs = [row for row in [*(item.get("evidence_refs") or []), *(item.get("source_refs") or [])]
+            if isinstance(row, Mapping)]
+    return any(_normal_text(row.get("url")) or _normal_text(row.get("quote"))
+               or _normal_text(row.get("verification_level")) for row in refs)
+
+
 def _legacy_matches(item: Mapping[str, Any], query: str, *, domain_keys: list[str],
                     scenes: list[str], asset_types: list[str], statuses: list[str],
                     field_paths: list[str]) -> bool:
@@ -625,11 +637,25 @@ def search_knowledge(db: Session, query: str = "", *, domain_keys: Iterable[str]
             STATUS_ORDER.get(str(item.get("status")), 9), item.get("title") or ""))
     if include_legacy:
         legacy = [item for item in legacy_knowledge_asset_projections(db)
-                  if _legacy_matches(item, query, domain_keys=domains, scenes=scenes_clean,
-                                     asset_types=types_clean, statuses=statuses_clean,
-                                     field_paths=paths_clean)]
+                  if item.get("legacy_retrieval_eligible") is True
+                  and _legacy_high_quality(item)
+                  and _legacy_matches(item, query, domain_keys=domains, scenes=scenes_clean,
+                                      asset_types=types_clean, statuses=statuses_clean,
+                                      field_paths=paths_clean)]
         legacy.sort(key=lambda item: (item.get("title") or "", item.get("asset_id") or ""))
-        rows.extend(legacy)
+        deduped_legacy, seen_legacy = [], set()
+        for item in legacy:
+            identity = (
+                str(item.get("asset_type") or ""),
+                tuple(item.get("domain_keys") or []),
+                _normal_key(item.get("title")),
+                _normal_key(item.get("statement")),
+            )
+            if identity in seen_legacy:
+                continue
+            seen_legacy.add(identity)
+            deduped_legacy.append(item)
+        rows.extend(deduped_legacy)
     total = len(rows)
     return {
         "items": rows[offset:offset + limit], "total": total, "limit": limit,
@@ -678,12 +704,13 @@ def _registration_receipt(row: KBResearchReport, *, reused: bool = False) -> dic
         "report_hash": row.report_hash,
         "source_ids": registration.get("source_ids", []),
         "evidence_ids": registration.get("evidence_ids", []),
-        "asset_refs": registration.get("asset_refs", []), "reused": reused,
+        "asset_refs": registration.get("asset_refs", []),
+        "quality_audit": payload.get("quality_audit", {}), "reused": reused,
     }
 
 
 def _report_identity(report: ResearchReport) -> str:
-    core = report.model_dump(exclude={"registration", "report_hash", "created_at"})
+    core = report.model_dump(exclude={"registration", "quality_audit", "report_hash", "created_at"})
     return digest(core)
 
 
@@ -720,8 +747,18 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
         asset_refs: list[dict[str, Any]] = []
         claim_versions: dict[str, KBAssetVersion] = {}
         touched_versions: dict[str, KBAssetVersion] = {}
+        rejected_claims: list[dict[str, Any]] = []
+        accepted_claim_ids: list[str] = []
         for claim in value.claims:
             claim_data = claim.model_dump()
+            decision = assess_claim_quality(claim)
+            if not decision["accepted"]:
+                rejected_claims.append({
+                    "claim_id": decision.get("claim_id") or claim.claim_id,
+                    "reasons": list(decision.get("reasons") or []),
+                })
+                continue
+            accepted_claim_ids.append(claim.claim_id)
             source_refs = list(claim.source_refs)
             source_ids = {ref.source_id for ref in source_refs}
             for evidence_ref in claim.evidence_refs:
@@ -791,7 +828,7 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
                         source.model_dump() for source in source_refs
                         if hasattr(source, "model_dump")
                     ]),
-                    status="candidate", content_hash=content_hash,
+                    status="active", content_hash=content_hash,
                     supersedes_json=_dump(supersedes), related_asset_ids_json="[]",
                     retrieval_text="\n".join(filter(None, [
                         claim.statement, scope, claim.claim_type,
@@ -815,6 +852,8 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
                         )
             else:
                 version = same_version
+                if version.status == "candidate":
+                    version.status = "active"
             touched_versions[version.id] = version
             for evidence_row in evidence_rows:
                 _link_evidence(db, version, evidence_row)
@@ -842,7 +881,15 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
             "evidence_ids": evidence_ids, "asset_refs": asset_refs, "error_code": "",
         }
         stored = value.model_dump()
+        quality_audit = {
+            "policy_version": "knowledge-acceptance.v1",
+            "accepted_claim_ids": accepted_claim_ids,
+            "rejected_claims": rejected_claims,
+            "accepted_count": len(accepted_claim_ids),
+            "rejected_count": len(rejected_claims),
+        }
         stored["registration"] = registration
+        stored["quality_audit"] = quality_audit
         stored["report_hash"] = report_hash
         stored["created_at"] = value.created_at or _now()
         report_row = KBResearchReport(
@@ -911,7 +958,8 @@ def get_research_report(db: Session, report_ref: str) -> dict[str, Any]:
 
 
 def knowledge_summary(db: Session, *, include_legacy: bool = True) -> dict[str, Any]:
-    legacy = legacy_knowledge_asset_projections(db) if include_legacy else []
+    legacy = ([row for row in legacy_knowledge_asset_projections(db) if _legacy_high_quality(row)]
+              if include_legacy else [])
     by_type = dict(db.query(KBAsset.asset_type, func.count(KBAsset.id)).group_by(KBAsset.asset_type).all())
     by_status = dict(db.query(KBAssetVersion.status, func.count(KBAssetVersion.id))
                      .group_by(KBAssetVersion.status).all())

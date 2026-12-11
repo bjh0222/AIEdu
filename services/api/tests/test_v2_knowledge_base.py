@@ -175,7 +175,7 @@ def test_teaching_example_variants_coexist_without_conflict(client):
             domain_keys=["math_logic"],
         )
         detail = get_asset_detail(db, second["asset_refs"][0]["asset_id"])
-        assert [item["status"] for item in detail["versions"]] == ["candidate", "candidate"]
+        assert [item["status"] for item in detail["versions"]] == ["active", "active"]
         assert all(not item["conflicts"] for item in detail["versions"])
 
 
@@ -183,18 +183,35 @@ def test_explicit_supersedes_marks_old_version(client):
     with SessionLocal() as db:
         _clear_kb(db)
         first = register_research_report(
-            db, _report("old", "旧版本定义。", claim_id="old-claim"),
+            db, _report("old", "旧版本给出了该概念的完整定义。", claim_id="old-claim"),
             domain_keys=["general"],
         )
         old_version_id = first["asset_refs"][0]["version_id"]
         second = register_research_report(
-            db, _report("new", "新版本定义。", claim_id="new-claim"),
+            db, _report("new", "新版本给出了该概念的完整定义。", claim_id="new-claim"),
             domain_keys=["general"], supersedes_by_claim={"new-claim": [old_version_id]},
         )
         detail = get_asset_detail(db, second["asset_refs"][0]["asset_id"])
-        assert detail["versions"][0]["status"] == "candidate"
+        assert detail["versions"][0]["status"] == "active"
         assert detail["versions"][1]["status"] == "superseded"
         assert db.query(KBConflict).count() == 0
+
+
+def test_low_quality_claim_is_rejected_without_creating_assets(client):
+    with SessionLocal() as db:
+        _clear_kb(db)
+        report = _report("low-quality", "仅凭摘要猜测的结论。", claim_type="abstract")
+        report["claims"][0]["confidence"] = "low"
+        report["claims"][0]["evidence_level"] = "abstract"
+        report["claims"][0]["source_refs"][0]["access_level"] = "abstract"
+        report["claims"][0]["evidence_refs"][0]["quote"] = ""
+        receipt = register_research_report(db, report, domain_keys=["general"])
+        assert receipt["quality_audit"]["accepted_count"] == 0
+        assert receipt["quality_audit"]["rejected_count"] == 1
+        assert db.query(KBAsset).count() == 0
+        assert db.query(KBAssetVersion).count() == 0
+        assert db.query(KBEvidence).count() == 0
+        assert db.query(KBSource).count() == 0
 
 
 def test_fts_trigram_short_query_fallback_and_fts_unavailable_fallback(client, monkeypatch):
@@ -225,6 +242,7 @@ def test_legacy_projection_is_read_only_and_never_upgrades_authority(client):
         legacy = Concept(
             title="二次函数顶点", definition="顶点是抛物线对称轴与图像的交点。",
             domain_key="math_logic", domain_keys='["math_logic"]', status="active",
+            source_refs='[{"url":"https://example.org/concept","verification_level":"fixture"}]',
         )
         db.add(legacy)
         db.commit()
@@ -274,7 +292,7 @@ def test_rebuild_index_restores_search_after_documents_removed(client):
     with SessionLocal() as db:
         _clear_kb(db)
         register_research_report(
-            db, _report("rebuild", "牛顿第一定律描述惯性。"),
+            db, _report("rebuild", "牛顿第一定律描述了物体保持原有运动状态的惯性。"),
             domain_keys=["physics"],
         )
         db.query(KBSearchDocument).delete()

@@ -197,6 +197,9 @@ def _default_search_knowledge(need: Any, *, domain_keys: Sequence[str], scenes: 
         "field_paths": [need.field_path],
         "domain_keys": list(domain_keys),
         "scenes": list(scenes),
+        "statuses": ["active"],
+        "latest_only": True,
+        "include_legacy": False,
         "limit": limit,
     })
 
@@ -518,6 +521,8 @@ def _registration_summary(reports: Sequence[Any]) -> dict:
         "report_ids": [report.report_id for report in reports],
         "source_ids": sorted({source_id for report in reports for source_id in report.registration.source_ids}),
         "evidence_ids": sorted({evidence_id for report in reports for evidence_id in report.registration.evidence_ids}),
+        "accepted_claim_count": sum(report.quality_audit.accepted_count for report in reports),
+        "rejected_claim_count": sum(report.quality_audit.rejected_count for report in reports),
     }
 
 

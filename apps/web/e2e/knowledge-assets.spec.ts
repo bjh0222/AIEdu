@@ -90,8 +90,8 @@ return route.fulfill({ status: 404, contentType: "application/json", body: JSON.
 await page.goto("/library?tab=knowledge");
 const assets = page.getByTestId("knowledge-assets");
 await expect(assets).toBeVisible();
-await expect(assets).toContainText("KnowledgeAsset");
-await expect(assets).toContainText("Source / Evidence");
+await expect(assets).toContainText("本地知识资产");
+await expect(assets).toContainText("来源 / 证据");
 await expect(assets).toContainText("候选，尚未确认");
 await expect(assets).toContainText("存在冲突，双方均保留");
 await expect(assets).toContainText("旧数据投影，未核验");

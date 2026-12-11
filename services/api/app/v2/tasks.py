@@ -1078,8 +1078,11 @@ def snapshot(task_id, run_id=None):
                     "report_ids": list((state.get("research_registration") or {}).get("report_ids", [])),
                     "source_count": len((state.get("research_registration") or {}).get("source_ids", [])),
                     "evidence_count": len((state.get("research_registration") or {}).get("evidence_ids", [])),
+                    "accepted_claim_count": (state.get("research_registration") or {}).get("accepted_claim_count", 0),
+                    "rejected_claim_count": (state.get("research_registration") or {}).get("rejected_claim_count", 0),
                 },
                 "research_limitations": deepcopy(state.get("research_limitations", [])),
+                "knowledge_promotion": deepcopy(state.get("knowledge_promotion")),
                 "research_status": (state.get("research_result") or {}).get("status"),
                 "research_degradation": (
                     (state.get("research_result") or {}).get("degradation")

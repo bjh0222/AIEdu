@@ -3960,6 +3960,18 @@
             "title": "Input Revision",
             "type": "integer"
           },
+          "knowledge_promotion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Promotion"
+          },
           "next_actions": {
             "items": {
               "type": "string"

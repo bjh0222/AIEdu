@@ -117,6 +117,27 @@ def _persist_stage_result(run_id, worker, epoch, stage_id, result):
         obj.state_json, obj.state_revision = dump(current), obj.state_revision + 1
 
 
+def _promote_knowledge_after_final(run_id: str) -> dict:
+    """Best-effort automatic KB binding; never turns a usable tutorial into a failure."""
+    try:
+        with SessionLocal() as db:
+            obj = job(db, run_id)
+            state = load(obj.state_json)
+            if state.get("mode") != "configured" or state.get("review_only_source_version"):
+                return {"status": "skipped", "reason": "not_a_new_configured_tutorial"}
+            if state.get("execution_policy", {}).get("kb_promotion", True) is False:
+                return {"status": "skipped", "reason": "disabled_by_execution_policy"}
+            version_id = state.get("version_id")
+            version = db.get(TutorialVersion, version_id) if version_id else None
+            if version is None:
+                return {"status": "skipped", "reason": "final_version_missing"}
+            from .tutorial_knowledge import promote_tutorial_conclusions
+            return promote_tutorial_conclusions(db, state, version, run_id=run_id)
+    except Exception as exc:
+        return {"status": "failed", "error_code": "KB_PROMOTION_FAILED",
+                "diagnostics": safe_worker_diagnostics(exc)}
+
+
 def execute_run(run_id: str, provider_factory=None):
     worker = str(uuid4())
     try:
@@ -402,10 +423,12 @@ def execute_run(run_id: str, provider_factory=None):
         else:
             from .repairs import auto_repair
             auto_repair(run_id, worker, epoch, provider_factory)
+        knowledge_promotion = _promote_knowledge_after_final(run_id)
         with write() as db:
             obj = job(db, run_id)
             fence(obj, worker, epoch)
             latest = load(obj.state_json)
+            latest["knowledge_promotion"] = knowledge_promotion
             repair_reason = latest.get("repair_stop_reason")
             repair_stage = "not_run" if repair_reason else ("done" if latest.get("repair_rounds") else "not_applicable")
             latest["stages"] = {**latest.get("stages", {}), "generating": "done", "checking": "done" if state["mode"] == "configured" else "deterministic_only", "repairing": repair_stage, "verifying": "done" if state["mode"] == "configured" else "not_run"}

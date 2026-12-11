@@ -14,6 +14,7 @@ import unicodedata
 from typing import Any, Iterable, Mapping, Sequence
 
 from .contracts import digest, sha
+from .knowledge_quality import assess_claim_quality
 from .research_contracts import (
     RESEARCH_BUNDLE_VERSION,
     RESEARCH_REPORT_VERSION,
@@ -383,7 +384,7 @@ def _gap(code: str, message: str, need: Any, *, severity: str = "limitation",
 
 def _report_core(report: ResearchReport) -> dict:
     value = report.model_dump(mode="json")
-    for key in ("report_hash", "registration", "created_at"):
+    for key in ("report_hash", "registration", "quality_audit", "created_at"):
         value.pop(key, None)
     return value
 
@@ -520,7 +521,8 @@ def build_bundle(reports: Sequence[ResearchReport | Mapping[str, Any]]) -> Resea
             "report_hash": report.report_hash,
         })
         if report.answer_status in {"answered", "partial"}:
-            claims.extend(_sanitize_claim(claim) for claim in report.claims)
+            claims.extend(_sanitize_claim(claim) for claim in report.claims
+                          if assess_claim_quality(claim)["accepted"])
         gaps.extend(ResearchGap(
             code=gap.code,
             message=_strip_urls(gap.message),

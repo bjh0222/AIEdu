@@ -177,6 +177,14 @@ function reportValue(report: KnowledgeReport | null, keys: string[]): unknown {
   return null;
 }
 
+function qualityAuditLabel(report: KnowledgeReport | null): string {
+  const audit = asRecord(reportValue(report, ["quality_audit"]));
+  const accepted = firstNumber(audit.accepted_count);
+  const rejected = firstNumber(audit.rejected_count);
+  if (accepted === null && rejected === null) return "未提供";
+  return `接受 ${accepted ?? 0} 条；拒绝 ${rejected ?? 0} 条（严格质量门）`;
+}
+
 function reportText(report: KnowledgeReport | null, keys: string[]): string | null {
   for (const key of keys) {
     const value = asText(reportValue(report, [key]));
@@ -317,15 +325,15 @@ export default function KnowledgeAssets() {
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "start", flexWrap: "wrap" }}>
         <div>
           <h2 className="sub" id="knowledge-assets-heading" style={{ marginBottom: 4 }}>知识库资产</h2>
-          <p className="hint" style={{ margin: 0 }}>只读查看研究登记、来源审计、冲突与版本状态；不代表专业认证或质量通过。</p>
+          <p className="hint" style={{ margin: 0 }}>教程完成后自动把通过严格质量门、可绑定到最终版本的结构化结论写入本地知识库；未通过的内容不会进入资产，也不代表专业认证。</p>
         </div>
         <button className="btn btn-sm" type="button" onClick={() => { setSummaryLoading(true); setItemsLoading(true); setReloadToken((value) => value + 1); }} disabled={summaryLoading || itemsLoading}>刷新</button>
       </div>
 
       {summaryLoading && !summary ? <div className="skeleton" style={{ height: 84, marginTop: 14 }} aria-busy="true" /> : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginTop: 14 }}>
-          <div className="panel panel-pad"><div className="hint">KnowledgeAsset</div><strong>{displayCount(assetCount)}</strong></div>
-          <div className="panel panel-pad"><div className="hint">Source / Evidence</div><strong>{displayCount(sourceCount)} / {displayCount(evidenceCount)}</strong></div>
+          <div className="panel panel-pad"><div className="hint">本地知识资产</div><strong>{displayCount(assetCount)}</strong></div>
+          <div className="panel panel-pad"><div className="hint">来源 / 证据</div><strong>{displayCount(sourceCount)} / {displayCount(evidenceCount)}</strong></div>
           <div className="panel panel-pad"><div className="hint">研究报告</div><strong>{displayCount(reportCount)}</strong></div>
           <div className="panel panel-pad"><div className="hint">冲突</div><strong>{displayCount(conflictCount)}</strong></div>
         </div>
@@ -339,7 +347,7 @@ export default function KnowledgeAssets() {
         {Object.entries(statusCounts).length ? Object.entries(statusCounts).map(([status, count]) => {
           const copy = statusCopy(status);
           return <span key={status} className={`badge tone-${copy.tone}`} title={copy.label}>{status}：{count}</span>;
-        }) : <span className="hint">后端未提供状态分布。</span>}
+        }) : (legacyCount === null || legacyCount === 0) ? <span className="hint">后端未提供状态分布。</span> : null}
       </div>
 
       <form onSubmit={submit} style={{ display: "grid", gap: 10, marginTop: 18 }}>
@@ -362,7 +370,7 @@ export default function KnowledgeAssets() {
       <div style={{ marginTop: 16 }} aria-live="polite">
         {itemsLoading && items.length === 0 && <div className="skeleton" style={{ height: 150 }} aria-busy="true" />}
         {itemsError && <div className="banner banner-danger" role="alert"><div>{itemsError}</div><button className="btn btn-sm" type="button" onClick={() => { setItemsLoading(true); setReloadToken((value) => value + 1); }}>重试资产</button></div>}
-        {!itemsLoading && !itemsError && items.length === 0 && <div className="empty panel"><p>{submittedQuery ? "没有匹配的知识资产。" : "还没有可展示的知识资产。"}</p></div>}
+        {!itemsLoading && !itemsError && items.length === 0 && <div className="empty panel"><p>{submittedQuery ? "没有匹配的知识资产。" : "还没有通过严格质量门的知识资产。一个都不采纳也是允许的结果。"}</p></div>}
         {items.length > 0 && <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 10 }}>
           {items.map((asset, index) => {
             const view = assetView(asset);
@@ -415,6 +423,7 @@ export default function KnowledgeAssets() {
             <dt className="hint">状态</dt><dd style={{ margin: 0 }}>{reportText(report, ["answer_status", "status", "completion_status"]) ?? "未提供"}</dd>
             <dt className="hint">需求</dt><dd className="break-anywhere" style={{ margin: 0 }}>{reportText(report, ["need_id", "knowledge_need_id", "field_path"]) ?? "未提供"}</dd>
             <dt className="hint">登记</dt><dd style={{ margin: 0 }}>{reportText(asRecord(reportValue(report, ["registration"])), ["status"]) ?? reportText(report, ["registration_status"]) ?? "未提供"}</dd>
+            <dt className="hint">质量门</dt><dd style={{ margin: 0 }}>{qualityAuditLabel(report)}</dd>
           </dl>
           <ReportList title="来源" items={reportSourceItems(report)} />
           <ReportList title="研究结论" items={reportArray(report, ["claims"])} />

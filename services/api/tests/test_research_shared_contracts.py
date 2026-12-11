@@ -8,6 +8,7 @@ from app.v2.research_contracts import (
     ResearchClaim,
     ResearchReport,
 )
+from app.v2.research_reports import build_bundle
 
 
 def test_research_pipeline_version_freezes_on_new_task(client):
@@ -64,6 +65,21 @@ def test_research_contract_rejects_unknown_report_status():
     )
     assert bundle.has_raw_web_text is False
     assert bundle.has_source_urls is False
+
+def test_research_bundle_excludes_low_quality_claims():
+    report = ResearchReport.model_validate({
+        "report_id": "report-low", "need_id": "need-low", "answer_status": "partial",
+        "claims": [{
+            "claim_id": "claim-low", "statement": "Only a metadata note.",
+            "claim_type": "metadata", "evidence_level": "metadata", "confidence": "low",
+            "source_refs": [{"source_id": "s1", "source_kind": "paper", "url": "https://example.org/a"}],
+            "evidence_refs": [{"evidence_id": "e1", "source_id": "s1", "quote": "", "evidence_level": "metadata"}],
+        }],
+    })
+    bundle = build_bundle([report])
+    assert bundle.usable_claims == []
+    assert bundle.report_refs[0]["report_id"] == "report-low"
+
 
 def test_b_projection_excludes_new_research_bundle_and_source_identities():
     import json

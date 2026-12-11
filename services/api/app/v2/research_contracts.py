@@ -164,6 +164,14 @@ class ResearchRegistration(StrictContract):
     error_code: str = ""
 
 
+class ResearchQualityAudit(StrictContract):
+    policy_version: str = "knowledge-acceptance.v1"
+    accepted_claim_ids: list[str] = Field(default_factory=list)
+    rejected_claims: list[dict] = Field(default_factory=list)
+    accepted_count: int = 0
+    rejected_count: int = 0
+
+
 class ResearchReport(StrictContract):
     contract_version: Literal["research-report.v1"] = RESEARCH_REPORT_VERSION
     report_id: str = Field(min_length=1)
@@ -181,6 +189,7 @@ class ResearchReport(StrictContract):
     gaps: list[ResearchGap] = Field(default_factory=list)
     search_trace: ResearchSearchTrace = Field(default_factory=ResearchSearchTrace)
     registration: ResearchRegistration = Field(default_factory=ResearchRegistration)
+    quality_audit: ResearchQualityAudit = Field(default_factory=ResearchQualityAudit)
     report_hash: str = ""
     created_at: str = ""
 
