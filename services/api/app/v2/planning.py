@@ -12,6 +12,20 @@ from pydantic import BaseModel, Field, ValidationError, ConfigDict
 from .check_criteria import rule_criterion
 from .contracts import DomainError, sha, digest
 from .adaptive_format import DifficultyTarget, OutputDesign
+from .format_profiles import (
+    field_spec_for_path,
+    freeze_binding_extraction_profile,
+    required_top_level_fields,
+    researchable_field_for_path,
+    top_level_field_names,
+    validate_extraction_profile,
+)
+from .research_contracts import (
+    TASK_CONTRACT_VERSION,
+    FieldResolution,
+    TaskCommon,
+    validate_task_contract,
+)
 from ..learning.disciplines import canonical_domain_key
 
 
@@ -143,8 +157,45 @@ class TeachingArrangement(BaseModel):
     integration_plan: IntegrationPlan | None = None
 
 
+class TaskIntentArtifactContract(BaseModel):
+    """A-authored semantic fields; frozen identities are filled by the server."""
+
+    model_config = ConfigDict(extra="forbid")
+    binding_id: str = ""
+    fields: dict = Field(default_factory=dict)
+    field_resolution: list[FieldResolution] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    unresolved: list[str] = Field(default_factory=list)
+
+
+class TaskIntentKnowledgeNeed(BaseModel):
+    """Draft need before the server binds profile-owned research rules."""
+
+    model_config = ConfigDict(extra="forbid")
+    need_id: str = Field(min_length=1)
+    binding_id: str = ""
+    field_path: str = Field(min_length=1)
+    need_kind: Literal[
+        "definition", "fact", "theorem_rule", "official_behavior",
+        "curriculum_scope", "assessment_rule", "pedagogy", "context",
+        "version_difference",
+    ]
+    question: str = Field(min_length=1)
+    scope: str = Field(min_length=1)
+    required_evidence_level: Literal[
+        "metadata", "abstract", "full_text", "official_document", "partial_text",
+    ] = "full_text"
+    public_query_hint: str = ""
+    priority: Literal["critical", "useful", "background"] = "useful"
+
+
 class TaskIntentArtifact(BaseModel):
-    """First A stage: task intent skeleton only, never learner content."""
+    """First A stage: task intent skeleton only, never learner content.
+
+    The original top-level fields remain unchanged for historical outputs. The
+    added contract fields are optional defaults so old frozen intent artifacts
+    continue to validate byte-for-byte semantically.
+    """
 
     model_config = ConfigDict(extra="forbid")
     domain_key: str = Field(min_length=1)
@@ -158,6 +209,260 @@ class TaskIntentArtifact(BaseModel):
     requested_artifacts: list[str] = Field(default_factory=list)
     question_requirements: dict = Field(default_factory=dict)
     difficulty_requirements: dict = Field(default_factory=dict)
+    contract_version: Literal["A-task-contract.v1"] = TASK_CONTRACT_VERSION
+    task_common: TaskCommon = Field(default_factory=TaskCommon)
+    artifact_contracts: list[TaskIntentArtifactContract] = Field(default_factory=list)
+    knowledge_need_map: list[TaskIntentKnowledgeNeed] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    unresolved: list[str] = Field(default_factory=list)
+
+
+def _dedupe_text(values):
+    result = []
+    seen = set()
+    for value in values or []:
+        text = str(value).strip() if isinstance(value, str) else ""
+        if text and text not in seen:
+            seen.add(text)
+            result.append(text)
+    return result
+
+
+def _validate_question_blueprints(profile_id, fields):
+    if not isinstance(fields, dict):
+        raise DomainError("TASK_INTENT_FIELDS_INVALID", 422)
+    if profile_id == "exercise.extract.v1":
+        groups = fields.get("practice_groups")
+        if not isinstance(groups, list) or not groups:
+            raise DomainError("TASK_INTENT_PRACTICE_GROUPS_REQUIRED", 422)
+        for index, group in enumerate(groups):
+            if not isinstance(group, dict) or not isinstance(group.get("question_blueprint"), list) or not group["question_blueprint"]:
+                raise DomainError("TASK_INTENT_QUESTION_BLUEPRINT_REQUIRED", 422, index=index)
+    if profile_id == "exam_paper.extract.v1":
+        papers = fields.get("paper_definitions")
+        if not isinstance(papers, list) or not papers:
+            raise DomainError("TASK_INTENT_PAPER_DEFINITIONS_REQUIRED", 422)
+        for index, paper in enumerate(papers):
+            if not isinstance(paper, dict) or not isinstance(paper.get("question_blueprint"), list) or not paper["question_blueprint"]:
+                raise DomainError("TASK_INTENT_QUESTION_BLUEPRINT_REQUIRED", 422, index=index)
+
+
+def bind_task_intent_contract(
+    value,
+    context,
+    *,
+    raw_request=None,
+    material_ids=None,
+    require_artifact_contracts=True,
+):
+    """Bind A semantic drafts to frozen spec/profile identities.
+
+    A may author field values, resolution evidence, assumptions, unresolved
+    items and public research questions. It may not author spec/profile hashes,
+    research permission or material identity. This deterministic server step
+    fills the frozen identities, validates exact user quotes, and emits the
+    strict A-task-contract.v1 shape.
+    """
+    intent = TaskIntentArtifact.model_validate(value)
+    context = context or {}
+    raw = str(raw_request if raw_request is not None else context.get("raw_input") or "")
+    materials = {str(item) for item in (material_ids if material_ids is not None else context.get("material_ids", [])) if item}
+    bindings = deepcopy(context.get("spec_bindings") or [])
+    if not bindings:
+        raise DomainError("TASK_INTENT_SPEC_BINDING_REQUIRED", 422)
+
+    binding_map = {}
+    for index, binding in enumerate(bindings):
+        if not binding.get("extraction_profile"):
+            binding = freeze_binding_extraction_profile(binding, position=index)
+        profile = binding.get("extraction_profile") or {}
+        validate_extraction_profile(profile)
+        binding_id = str(binding.get("binding_id") or "").strip()
+        if not binding_id:
+            raise DomainError("TASK_INTENT_BINDING_ID_REQUIRED", 422, index=index)
+        if binding_id in binding_map:
+            raise DomainError("TASK_INTENT_BINDING_DUPLICATE", 422, binding_id=binding_id)
+        binding_map[binding_id] = binding
+
+    role_counts = {}
+    for binding in binding_map.values():
+        role = (binding.get("extraction_profile") or {}).get("artifact_role")
+        role_counts[role] = role_counts.get(role, 0) + 1
+    conflicts = [role for role, count in role_counts.items() if count > 1]
+    if conflicts:
+        raise DomainError("SPEC_CONFLICT", 422, artifact_roles=sorted(conflicts))
+
+    drafts = [row.model_dump() for row in intent.artifact_contracts]
+    if not drafts and require_artifact_contracts:
+        raise DomainError("TASK_INTENT_ARTIFACT_CONTRACT_REQUIRED", 422)
+
+    if len(drafts) == 1 and not drafts[0].get("binding_id"):
+        drafts[0]["binding_id"] = next(iter(binding_map))
+
+    selected = {}
+    for index, draft in enumerate(drafts):
+        binding_id = str(draft.get("binding_id") or "").strip()
+        if not binding_id or binding_id not in binding_map:
+            raise DomainError("TASK_INTENT_BINDING_MISMATCH", 422, index=index, binding_id=binding_id)
+        if binding_id in selected:
+            raise DomainError("TASK_INTENT_ARTIFACT_CONTRACT_DUPLICATE", 422, binding_id=binding_id)
+        selected[binding_id] = draft
+
+    if require_artifact_contracts and set(selected) != set(binding_map):
+        raise DomainError(
+            "TASK_INTENT_ARTIFACT_COVERAGE_INVALID",
+            422,
+            expected=sorted(binding_map),
+            actual=sorted(selected),
+        )
+
+    for need in intent.knowledge_need_map:
+        need_binding = str(need.binding_id or "").strip()
+        if not need_binding and len(binding_map) == 1:
+            need_binding = next(iter(binding_map))
+        if not need_binding or need_binding not in binding_map:
+            raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_BINDING_MISMATCH", 422,
+                              need_id=need.need_id, binding_id=need_binding)
+
+    final_contracts = []
+    final_needs = []
+    root_assumptions = list(intent.assumptions) + list(intent.task_common.assumptions)
+    root_unresolved = list(intent.unresolved) + list(intent.task_common.unresolved)
+    need_ids = set()
+    for binding_id, binding in binding_map.items():
+        profile = binding["extraction_profile"]
+        draft = selected.get(binding_id, {"binding_id": binding_id, "fields": {}, "field_resolution": []})
+        fields = deepcopy(draft.get("fields") or {})
+        if not isinstance(fields, dict):
+            raise DomainError("TASK_INTENT_FIELDS_INVALID", 422, binding_id=binding_id)
+        allowed_fields = top_level_field_names(profile)
+        unknown_fields = sorted(set(fields) - allowed_fields)
+        if unknown_fields:
+            raise DomainError("TASK_INTENT_FIELD_NOT_IN_PROFILE", 422,
+                              binding_id=binding_id, fields=unknown_fields)
+        missing = sorted(required_top_level_fields(profile) - set(fields))
+        if require_artifact_contracts and missing:
+            raise DomainError("TASK_INTENT_REQUIRED_FIELDS_MISSING", 422,
+                              binding_id=binding_id, fields=missing)
+        _validate_question_blueprints(profile.get("profile_id"), fields) if require_artifact_contracts else None
+
+        resolutions = []
+        resolution_by_path = {}
+        for resolution in draft.get("field_resolution") or []:
+            row = FieldResolution.model_validate(resolution).model_dump()
+            path = row["field_path"]
+            if not field_spec_for_path(profile, path):
+                raise DomainError("TASK_INTENT_FIELD_PATH_INVALID", 422,
+                                  binding_id=binding_id, field_path=path)
+            if path in resolution_by_path:
+                raise DomainError("TASK_INTENT_FIELD_RESOLUTION_DUPLICATE", 422,
+                                  binding_id=binding_id, field_path=path)
+            if row["basis"] == "explicit_user":
+                quote = row.get("quote") or ""
+                if not quote or quote not in raw:
+                    row.update(
+                        basis="derived",
+                        source_ref="",
+                        quote="",
+                        confidence="low",
+                        limitations=_dedupe_text(
+                            row.get("limitations", []) + ["explicit_user_quote_not_verified"]
+                        ),
+                        rationale=(row.get("rationale") or "") +
+                            " Downgraded because the quote was not an exact user-request substring.",
+                    )
+            elif row["basis"] == "material":
+                if row.get("source_ref") not in materials or not (row.get("quote") or "").strip():
+                    raise DomainError("TASK_INTENT_MATERIAL_BINDING_INVALID", 422,
+                                      binding_id=binding_id, field_path=path)
+            resolutions.append(row)
+            resolution_by_path[path] = row
+
+        for need in intent.knowledge_need_map:
+            need_binding = str(need.binding_id or "").strip()
+            if not need_binding and len(binding_map) == 1:
+                need_binding = binding_id
+            if need_binding != binding_id:
+                continue
+            researchable = researchable_field_for_path(profile, need.field_path)
+            if researchable is None:
+                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_FIELD_NOT_RESEARCHABLE", 422,
+                                  binding_id=binding_id, field_path=need.field_path)
+            resolution = resolution_by_path.get(need.field_path)
+            if resolution is None:
+                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_UNRESOLVED_FIELD_REQUIRED", 422,
+                                  binding_id=binding_id, field_path=need.field_path)
+            insufficient = (
+                resolution["basis"] in {"unknown", "assumption"}
+                or resolution["basis"] == "derived" and resolution.get("confidence") in {"low", "unknown"}
+            )
+            if not insufficient:
+                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_FIELD_RESOLVED", 422,
+                                  binding_id=binding_id, field_path=need.field_path)
+            if need.need_kind != researchable["need_kind"]:
+                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_KIND_MISMATCH", 422,
+                                  binding_id=binding_id, field_path=need.field_path,
+                                  expected=researchable["need_kind"], actual=need.need_kind)
+            if need.need_id in need_ids:
+                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_DUPLICATE", 422, need_id=need.need_id)
+            if any(material in need.public_query_hint for material in materials):
+                raise DomainError("TASK_INTENT_PUBLIC_QUERY_UNSAFE", 422, need_id=need.need_id)
+            if raw.strip() and need.public_query_hint.strip().casefold() == raw.strip().casefold():
+                raise DomainError("TASK_INTENT_PUBLIC_QUERY_UNSAFE", 422, need_id=need.need_id)
+            need_ids.add(need.need_id)
+            final_needs.append({
+                "need_id": need.need_id,
+                "binding_id": binding_id,
+                "field_path": need.field_path,
+                "need_kind": researchable["need_kind"],
+                "question": need.question,
+                "scope": need.scope,
+                "required_evidence_level": researchable["required_evidence_level"],
+                "sufficiency_rule": researchable["sufficiency_rule"],
+                "public_query_hint": need.public_query_hint,
+                "priority": need.priority,
+            })
+
+        root_assumptions.extend(draft.get("assumptions") or [])
+        root_unresolved.extend(draft.get("unresolved") or [])
+        final_contracts.append({
+            "binding_id": binding_id,
+            "spec_id": str(binding.get("spec_id") or ""),
+            "spec_version": binding.get("spec_version"),
+            "spec_snapshot_hash": profile["spec_snapshot_hash"],
+            "profile_id": profile["profile_id"],
+            "profile_version": profile["profile_version"],
+            "profile_hash": profile["profile_hash"],
+            "scene": str(binding.get("scene") or profile["scene"]),
+            "artifact_role": str(binding.get("artifact_role") or profile["artifact_role"]),
+            "fields": fields,
+            "field_resolution": resolutions,
+            "assumptions": _dedupe_text(draft.get("assumptions") or []),
+            "unresolved": _dedupe_text(draft.get("unresolved") or []),
+        })
+
+    assumptions = _dedupe_text(root_assumptions)
+    unresolved = _dedupe_text(root_unresolved)
+    non_conflicts = set(assumptions) | set(unresolved)
+    final_conflicts = [item for item in _dedupe_text(intent.conflicts) if item not in non_conflicts]
+    common = intent.task_common.model_dump()
+    common["assumptions"] = assumptions
+    common["unresolved"] = unresolved
+    final = {
+        "contract_version": TASK_CONTRACT_VERSION,
+        "domain_key": str(context.get("domain_key") or intent.domain_key),
+        "branch": str(context.get("branch") or intent.branch or ""),
+        "scene": str(context.get("scene") or intent.scene),
+        "artifact_role": str(context.get("artifact_role") or intent.artifact_role),
+        "generation_scope": context.get("generation_scope") or intent.generation_scope,
+        "task_common": common,
+        "artifact_contracts": final_contracts,
+        "knowledge_need_map": final_needs,
+        "assumptions": assumptions,
+        "unresolved": unresolved,
+        "conflicts": final_conflicts,
+    }
+    return validate_task_contract(final).model_dump()
 
 
 class TeachingArrangementArtifact(BaseModel):
@@ -752,6 +1057,8 @@ def research_source_catalog(state, context):
         if isinstance(value, dict) and value.get("profile_id"):
             catalog[str(value["profile_id"])] = value.get("profile_hash")
             catalog[f"quality-profile:{value['profile_id']}"] = value.get("profile_hash")
+            catalog[f"quality_profile:{value['profile_id']}"] = value.get("profile_hash")
+            catalog[f"quality_profile:{value['profile_id']}".casefold()] = value.get("profile_hash")
             catalog[f"quality_profiles:{value['profile_id']}"] = value.get("profile_hash")
             framework = value.get("item_quality_framework") or {}
             if framework.get("framework_id"):
@@ -773,6 +1080,25 @@ def research_source_catalog(state, context):
             catalog[str(claim["source_id"])] = claim.get("source_hash")
         if claim.get("claim_id"):
             catalog[str(claim["claim_id"])] = claim.get("source_hash")
+    bundle = state.get("research_bundle") or {}
+    if bundle.get("contract_version"):
+        bundle_id = f"a0-research-bundle:{bundle['contract_version']}"
+        catalog[bundle_id] = None
+        catalog[bundle_id.casefold()] = None
+        catalog[f"research-bundle:{bundle['contract_version']}"] = None
+        catalog[f"research-bundle:{bundle['contract_version']}".casefold()] = None
+        catalog[f"research_bundle:{bundle['contract_version']}"] = None
+        catalog[f"research_bundle:{bundle['contract_version']}".casefold()] = None
+    for claim in bundle.get("usable_claims", []):
+        if not isinstance(claim, dict):
+            continue
+        for ref in claim.get("source_refs", []) or []:
+            if not isinstance(ref, dict) or not ref.get("source_id"):
+                continue
+            catalog[str(ref["source_id"])] = ref.get("raw_hash") or ref.get("text_hash") or None
+        for ref in claim.get("evidence_refs", []) or []:
+            if isinstance(ref, dict) and ref.get("source_id"):
+                catalog[str(ref["source_id"])] = None
     trace = (state.get("plan") or {}).get("planning_network_research") or {}
     for receipt in trace.get("receipts", []):
         value = receipt.get("result") or {}

@@ -11,6 +11,7 @@ from uuid import uuid4
 from .contracts import DomainError, digest, sha
 from .quality_policy import DIFFICULTY_AXIS_DOMAINS, task_domains
 from .resolver import SCENES, canonical_scene
+from .research_contracts import RESEARCH_PIPELINE_VERSION
 from ..learning.disciplines import canonical_domain_key
 
 POLICY = {"policy_version": "aiedu.repair.v1", "enabled": True,
@@ -292,10 +293,13 @@ def compile_plan(task: dict, network_policy: dict | None = None, quality_layers:
                     "scenes": [profile_scene], "requires_items": True})
             items[-1]["quality_dimension"] = {"id": dimension_id, "criterion": dimension.get("criterion"),
                                                 "name": dimension.get("name"), "source_ref": dimension.get("source_ref")}
-    # Public research rubrics are frozen task assets, not global default
-    # dimensions. C executes these rows directly and can only pass them with
-    # literal candidate evidence; missing evidence remains undecidable.
-    for binding in task.get("research_rubrics", []):
+    # Public research rubrics are legacy frozen task assets, not global
+    # defaults. New knowledge-need local-first runs keep research gaps outside
+    # the quality gate and delivery decision.
+    research_rubrics = ([] if task.get("research_pipeline_version")
+                        == RESEARCH_PIPELINE_VERSION
+                        else task.get("research_rubrics", []))
+    for binding in research_rubrics:
         if not isinstance(binding, dict):
             conflicts.append({
                 "code": "RESEARCH_RUBRIC_BINDING_INVALID",

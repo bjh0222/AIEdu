@@ -60,6 +60,26 @@ def public_addresses(host):
     return addresses
 
 
+def validate_public_query(query):
+    """Validate text before it can become a public index request.
+
+    This is a lexical preflight only. It rejects content that commonly carries
+    private identifiers, but callers must still avoid passing user or material
+    text as a query.
+    """
+    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 180 or any(ord(c) < 32 for c in query):
+        raise DomainError("PUBLIC_SOURCE_QUERY_INVALID", 422)
+    value = query.strip()
+    if re.search(
+        r"https?://|file://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\bsk-[\w-]+|Bearer\s|"
+        r"(?<![A-Za-z])[A-Za-z]:[\\/]|\b\d{11,18}\b",
+        value,
+        re.I,
+    ):
+        raise DomainError("PUBLIC_SOURCE_QUERY_PRIVATE_DATA", 422)
+    return value
+
+
 def validate_url(url, *, resolve=True):
     if not isinstance(url, str) or len(url) > 2048 or "\\" in url or any(ord(c) <= 32 for c in url):
         raise DomainError("PUBLIC_SOURCE_URL_INVALID", 422)
@@ -190,10 +210,7 @@ def read_source(url, *, transport=None, resolve=True, json_allowed=False):
 
 
 def search_sources(query, index="crossref", *, transport=None, resolve=True, limit=3):
-    if not isinstance(query, str) or not 2 <= len(query) <= 180 or any(ord(c) < 32 for c in query):
-        raise DomainError("PUBLIC_SOURCE_QUERY_INVALID", 422)
-    if re.search(r"https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\bsk-[\w-]+|Bearer\s", query, re.I):
-        raise DomainError("PUBLIC_SOURCE_QUERY_PRIVATE_DATA", 422)
+    query = validate_public_query(query)
     if not isinstance(limit, int) or not 1 <= limit <= 10:
         raise DomainError("PUBLIC_SOURCE_LIMIT_INVALID", 422)
     if index == "crossref":

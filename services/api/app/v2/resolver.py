@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from ..learning.disciplines import SUBJECTS, canonical_domain_key
 from .contracts import DomainError, digest
+from .format_profiles import freeze_binding_extraction_profile
 from .profiles import domain_profile
 
 SCENES = {"default_tutorial", "knowledge_tutorial", "practical_tutorial", "reading_guide", "exam_paper", "exercise", "exam"}
@@ -186,11 +187,24 @@ def resolve_task(value, explicit_fields=None, proposal=None):
         fallback_evidence=["raw_request_breadth"] if scope_source == "local_candidate" else [],
     )
 
+    task_common = proposal.get("task_common") if isinstance(proposal.get("task_common"), dict) else {}
+    proposal_assumptions = [
+        str(item).strip() for item in
+        list(proposal.get("assumptions") or []) + list(task_common.get("assumptions") or [])
+        if isinstance(item, str) and item.strip()
+    ]
+    proposal_unresolved = [
+        str(item).strip() for item in
+        list(proposal.get("unresolved") or []) + list(task_common.get("unresolved") or [])
+        if isinstance(item, str) and item.strip()
+    ]
+    non_conflicts = set(proposal_assumptions) | set(proposal_unresolved)
     for conflict in proposal.get("conflicts", []) if isinstance(proposal.get("conflicts"), list) else []:
-        if isinstance(conflict, str) and conflict.strip():
-            conflicts.append({"code": "INTENT_CONFLICT", "description": conflict})
-        elif isinstance(conflict, dict) and conflict.get("description"):
-            conflicts.append({"code": "INTENT_CONFLICT", "description": str(conflict["description"])})
+        description = conflict.strip() if isinstance(conflict, str) else (
+            str(conflict.get("description", "")).strip() if isinstance(conflict, dict) else ""
+        )
+        if description and description not in non_conflicts:
+            conflicts.append({"code": "INTENT_CONFLICT", "description": description})
 
     known = {key for key, _, _ in SUBJECTS} | {"general"}
     detected = [key for key, words in HINTS.items() if any(word in raw for word in words)]
@@ -309,10 +323,13 @@ def resolve_task(value, explicit_fields=None, proposal=None):
     result["task_intent"] = {
         "schema_version": "aiedu.task-intent.v1",
         "resolution_reasons": reasons,
-        "assumptions": [],
+        "assumptions": proposal_assumptions,
+        "unresolved": proposal_unresolved,
         "conflicts": conflicts,
         "mode_source": "explicit" if "spec_bindings" in explicit or "requested_artifacts" in explicit else "resolved",
         "intent_resolution": resolution,
+        "artifact_contracts": deepcopy(proposal.get("artifact_contracts") or []),
+        "knowledge_need_map": deepcopy(proposal.get("knowledge_need_map") or []),
     }
     return result
 
@@ -324,7 +341,7 @@ def bind_specs(db, value):
     from .management_lifecycle import overlay_ids, visible
     hidden = set(db.scalars(overlay_ids("specs")))
     result = deepcopy(value)
-    for binding in result.get("spec_bindings", []):
+    for position, binding in enumerate(result.get("spec_bindings", [])):
         spec_id = binding.get("spec_id")
         snapshot = binding.get("snapshot") or {}
         if spec_id:
@@ -363,6 +380,9 @@ def bind_specs(db, value):
         binding["snapshot"] = snapshot
         binding["snapshot_hash"] = digest(snapshot)
         binding["spec_version"] = snapshot.get("version", binding.get("spec_version"))
+        frozen_binding = freeze_binding_extraction_profile(binding, position=position)
+        binding.clear()
+        binding.update(frozen_binding)
     from .math_framework import freeze_framework
     return freeze_framework(db, result)
 
@@ -372,6 +392,18 @@ def spec_entries(context, stage, role=None):
     for binding in context.get("spec_bindings", []):
         if role and binding["artifact_role"] not in {role, "tutorial"}:
             continue
+        profile = binding.get("extraction_profile")
+        if isinstance(profile, dict) and profile.get("profile_hash"):
+            entries.append({
+                "source_id": profile.get("profile_id") or "spec-extraction-profile",
+                "version": profile.get("profile_version"),
+                "field": "extraction_profile",
+                "sha256": profile["profile_hash"],
+                "selected": stage == "planning",
+                "reason": "frozen_spec_extraction_profile" if stage == "planning" else "out_of_scope",
+                "consumer": stage,
+                "message_position": f"context.spec_bindings.{binding['artifact_role']}.extraction_profile",
+            })
         for field, content in binding.get("snapshot", {}).items():
             if field not in SPEC_FIELDS:
                 continue

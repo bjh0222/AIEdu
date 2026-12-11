@@ -127,8 +127,10 @@ def _visible_task_title(db, task_id, fallback):
 def research_policy(context):
     """Freeze the requested research mode as a deterministic task identity."""
     enabled = context.get("research_request", {}).get("enabled") is True
+    from .research_contracts import RESEARCH_PIPELINE_VERSION, RESEARCH_POLICY_VERSION
     return {
-        "method_version": "task-research-policy.v1",
+        "method_version": RESEARCH_POLICY_VERSION,
+        "pipeline_version": RESEARCH_PIPELINE_VERSION,
         "enabled": enabled,
         "when_disabled": "no_public_web_retrieval_or_planning_source_tools",
     }
@@ -159,6 +161,8 @@ def create_task(payload, key, explicit_fields=None):
             return load(existing.task_state_json)["creation_receipt"]
         resolved = resolve_task(payload.model_dump(), explicit_fields if explicit_fields is not None else payload.model_fields_set)
         resolved["research_policy"] = research_policy(resolved)
+        from .research_contracts import RESEARCH_PIPELINE_VERSION
+        resolved["research_pipeline_version"] = RESEARCH_PIPELINE_VERSION
         from .knowledge import freeze_guidance
         from .insights import freeze_profile
         from .import_profiles import freeze_import_profiles
@@ -221,6 +225,8 @@ def mutate_input(task_id, payload, key, confirmation=False):
             from .knowledge_assets import freeze_evaluation_frameworks
             resolved = resolve_task(payload.input.model_dump(), payload.input.model_fields_set)
             resolved["research_policy"] = research_policy(resolved)
+            from .research_contracts import RESEARCH_PIPELINE_VERSION
+            resolved["research_pipeline_version"] = RESEARCH_PIPELINE_VERSION
             frozen = freeze_import_profiles(db, freeze_profile(db, freeze_guidance(db, bind_specs(db, resolved))))
             frozen = freeze_evaluation_frameworks(db, frozen)
             state["context"] = context_of(live_context(db, freeze_subject_understanding(frozen)), obj.input_revision)
@@ -1049,6 +1055,31 @@ def snapshot(task_id, run_id=None):
                 "delivery_decision": delivery_decision,
                 "run_metrics": summarize_calls(call_rows),
                 "research_policy": state.get("check_plan", {}).get("research_policy", {}),
+                "research_pipeline_version": state.get("context", {}).get("research_pipeline_version"),
+                "research_bundle": {
+                    "contract_version": (state.get("research_bundle") or {}).get("contract_version"),
+                    "report_count": len((state.get("research_bundle") or {}).get("report_refs", [])),
+                    "usable_claim_count": len((state.get("research_bundle") or {}).get("usable_claims", [])),
+                    "gap_count": len((state.get("research_bundle") or {}).get("gaps", [])),
+                    "limitation_count": len((state.get("research_bundle") or {}).get("limitations", [])),
+                    "has_raw_web_text": (state.get("research_bundle") or {}).get("has_raw_web_text", False),
+                    "has_source_urls": (state.get("research_bundle") or {}).get("has_source_urls", False),
+                },
+                "research_reports": [{
+                    "report_id": row.get("report_id"),
+                    "need_id": row.get("need_id"),
+                    "field_path": row.get("field_path"),
+                    "answer_status": row.get("answer_status"),
+                    "gap_count": len(row.get("gaps", [])),
+                    "registration_status": (row.get("registration") or {}).get("status"),
+                } for row in state.get("research_reports", []) if isinstance(row, dict)],
+                "research_registration": {
+                    "status": (state.get("research_registration") or {}).get("status"),
+                    "report_ids": list((state.get("research_registration") or {}).get("report_ids", [])),
+                    "source_count": len((state.get("research_registration") or {}).get("source_ids", [])),
+                    "evidence_count": len((state.get("research_registration") or {}).get("evidence_ids", [])),
+                },
+                "research_limitations": deepcopy(state.get("research_limitations", [])),
                 "research_status": (state.get("research_result") or {}).get("status"),
                 "research_degradation": (
                     (state.get("research_result") or {}).get("degradation")

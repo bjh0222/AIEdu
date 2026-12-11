@@ -910,8 +910,8 @@ export default function NewTask() {
               <p className="hint">理解、研究、生成、检查和优化共用此上限；留空表示不限。若设置上限，预算耗尽会停止并保留最佳草稿；无进展、取消和未知回执仍受保护。</p>
             </div>
             <div className="field">
-              <label><input type="checkbox" checked={research} onChange={(e) => setResearch(e.target.checked)} /> 联网查阅教育文献，建立任务适用的逐维量规</label>
-              <p className="hint">{research ? "研究会增加模型调用；仅把需求主题用于公共教育检索，不发送附件原文。" : "不联网检索；按任务已有绑定与已导入资料质检。"}</p>
+              <label><input type="checkbox" checked={research} onChange={(e) => setResearch(e.target.checked)} /> 允许联网研究</label>
+              <p className="hint">{research ? "优先使用当前任务材料和本地知识库；仅当本地证据不足时，才用公开主题检索外部来源。不会上传材料正文。" : "只使用当前任务材料和本地知识库，不发起外部研究请求；不会上传材料正文。"}</p>
             </div>
           </div>
         </details>

@@ -630,7 +630,7 @@ INVOKE_SITE_CONTRACTS: dict[str, str] = {
     "import_profiles.py::review_bound_profiles::invoke#1": "legacy.structured_json.v1",
     "import_profiles.py::review_research_rubrics::invoke#1": "legacy.structured_json.v1",
     "import_profiles.py::review_research_rubrics.invoke_correction::invoke#1": "legacy.structured_json.v1",
-    "inference.py::invoke::invoke#1": "legacy.structured_json.v1",
+    "inference.py::_invoke_once::invoke#1": "legacy.structured_json.v1",
     "insights.py::execute_cards::invoke#1": "legacy.structured_json.v1",
     "knowledge.py::run_analysis::invoke#1": "legacy.structured_json.v1",
     "knowledge.py::run_analysis::invoke#2": "legacy.structured_json.v1",

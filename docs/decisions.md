@@ -893,3 +893,65 @@ Consequences:
   no historical row is rewritten.
 - Existing user SQLite migration, live 3001/8010 integration and multi-process same-key
   contention remain explicit verification gaps.
+
+## ADR-2026-12-11-01: Local-first knowledge-need research and additive knowledge base
+
+Status: implemented in code; focused backend regression, fixture-backed frontend E2E, a real no-paid page check and one real configured task completed. The real task completed with `partial` research and `final_ready`; research gaps did not become delivery blockers.
+
+Context:
+
+The previous A0 research strategy and rubric path was not connected to the final
+request's concrete knowledge gaps. Research gaps could become quality-plan
+blockers, while successful research artifacts were fragmented across legacy
+source, concept, proposal, principle and framework records. The result was
+neither a reliable knowledge conversion path nor a reusable local knowledge
+base.
+
+Decision:
+
+- New tasks freeze `research_pipeline_version=knowledge-need-local-first.v1`.
+  Historical runs keep their old A0/rubric path and are never silently migrated.
+- A-intent authors `task_common`, profile-bound artifact contracts and
+  `knowledge_need_map`. It may not author research permission, material IDs,
+  spec hashes, quality authority or model roles.
+- Each frozen `SpecBinding` receives an independent `spec-extraction.v1`
+  profile for knowledge tutorial, practical tutorial, exercise, exam paper or
+  reading guide. `default_tutorial` is a compatibility alias of knowledge
+  tutorial; exercise and exam contracts require question blueprints.
+- Research resolves task-local materials and the local KB first. External
+  retrieval is attempted only for unresolved needs and only when the frozen
+  user switch is enabled. The current external capability is academic index
+  discovery plus validated direct public URL reads, not a general web search
+  API.
+- Every need produces a structured Research Report. Evidence deficiency,
+  unavailable sources, partial reports and conflicts remain auditable gaps and
+  do not enter run stop reasons, correctness checks, blocking reasons or final
+  delivery hard blockers. Unknown calls, cancellation, lease loss, actual
+  private-data transmission and database integrity/write failures remain hard
+  failures.
+- A1 receives the frozen A task contract and a sanitized Research Bundle. Raw
+  web bodies, source URLs, unbounded source lists and source identities used for
+  retrieval are not forwarded to B.
+- The additive KB uses `kb_sources`, `kb_evidence`, `kb_assets`,
+  `kb_asset_versions`, `kb_conflicts`, `kb_research_reports` and FTS-backed
+  search documents. Asset families are stable; content versions are immutable;
+  truth conflicts keep both sides and pedagogical/example variants can coexist
+  by scope. Legacy tables are read-only projections and are not promoted to
+  validated/professional truth.
+- `/api/v2/knowledge/*` exposes read-only summary, search, assets and report
+  views. The web library adds only that read-only surface; the new-task page has
+  one “允许联网研究” switch.
+
+Consequences:
+
+- A partial or empty research result is an explicit limitation, not a reason to
+  ask the user a second question or stop delivery.
+- The old research-rubric quality items remain only for historical frozen
+  tasks. New tasks do not compile research gaps into the correctness-only check
+  plan.
+- The first live configured task completed with 8 model calls, 4 units,
+  `research_status=partial`, no blocking reasons and `delivery_decision.final_allowed=true`; it produced an exportable Markdown file without quality-report
+  text. Pricing remained unknown and no professional calibration is claimed.
+- The current KB can produce contested versions when claims share a field family
+  but differ semantically. Conflict retention is intentional; retrieval and
+  summarization quality still needs later evaluation.
