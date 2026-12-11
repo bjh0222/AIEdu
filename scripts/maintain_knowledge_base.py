@@ -29,14 +29,15 @@ def main() -> int:
     parser.add_argument("--purge-task-id", action="append", default=[])
     parser.add_argument("--purge-run-id", action="append", default=[])
     parser.add_argument("--purge-report-id", action="append", default=[])
+    parser.add_argument("--clear-kb", action="store_true")
     parser.add_argument("--rebuild-index", action="store_true")
     args = parser.parse_args()
-    if not (args.purge_task_id or args.purge_run_id or args.purge_report_id):
-        parser.error("at least one purge selector is required")
+    if not (args.clear_kb or args.purge_task_id or args.purge_run_id or args.purge_report_id):
+        parser.error("at least one clear or purge selector is required")
     if args.database_url:
         os.environ["DATABASE_URL"] = args.database_url
 
-    from sqlalchemy import or_
+    from sqlalchemy import or_, text
     from app.db import SessionLocal, init_db
     from app.models import (
         KBAsset, KBAssetEvidence, KBAssetVersion, KBConflict, KBEvidence,
@@ -46,6 +47,23 @@ def main() -> int:
 
     init_db()
     with SessionLocal() as db:
+        if args.clear_kb:
+            before = knowledge_summary(db)
+            if args.dry_run:
+                print(json.dumps({"dry_run": True, "clear_kb": True, "database_url": str(db.bind.url),
+                                  "before": before}, ensure_ascii=False, indent=2, sort_keys=True))
+                return 0
+            for model in (KBAssetEvidence, KBConflict, KBResearchReportLink, KBSearchDocument,
+                          KBAssetVersion, KBAsset, KBEvidence, KBSource, KBResearchReport):
+                db.query(model).delete(synchronize_session=False)
+            db.execute(text("DELETE FROM kb_search_fts"))
+            db.commit()
+            rebuilt = rebuild_knowledge_index(db)
+            db.commit()
+            print(json.dumps({"dry_run": False, "clear_kb": True, "database_url": str(db.bind.url),
+                              "before": before, "rebuilt": rebuilt,
+                              "after": knowledge_summary(db)}, ensure_ascii=False, indent=2, sort_keys=True))
+            return 0
         query = db.query(KBResearchReport)
         clauses = []
         if args.purge_task_id:

@@ -96,6 +96,7 @@ await expect(assets).toContainText("候选，尚未确认");
 await expect(assets).toContainText("存在冲突，双方均保留");
 await expect(assets).toContainText("旧数据投影，未核验");
 await expect(assets).not.toContainText("专业通过");
+await expect.poll(() => calls.some((call) => call.startsWith("/knowledge/assets?") && call.includes("include_legacy=false"))).toBe(true);
 
 await assets.getByLabel("类型筛选").selectOption("concept");
 await assets.getByRole("button", { name: "应用筛选" }).click();

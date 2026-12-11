@@ -94,14 +94,14 @@ function withFilters(params: URLSearchParams, filters: KnowledgeFilters): URLSea
 
 export const knowledgeApi = {
   summary(signal?: AbortSignal) {
-    return get<KnowledgeSummary>("/knowledge/summary", { signal });
+    return get<KnowledgeSummary>("/knowledge/summary?include_legacy=false", { signal });
   },
   assets(filters: KnowledgeFilters, offset: number, limit: number, signal?: AbortSignal) {
-    const params = withFilters(new URLSearchParams({ offset: String(offset), limit: String(limit) }), filters);
+    const params = withFilters(new URLSearchParams({ offset: String(offset), limit: String(limit), include_legacy: "false" }), filters);
     return get<KnowledgeAssetPage>(`/knowledge/assets?${params}`, { signal });
   },
   search(query: string, filters: KnowledgeFilters, offset: number, limit: number, signal?: AbortSignal) {
-    const params = withFilters(new URLSearchParams({ q: query, offset: String(offset), limit: String(limit) }), filters);
+    const params = withFilters(new URLSearchParams({ q: query, offset: String(offset), limit: String(limit), include_legacy: "false" }), filters);
     return get<KnowledgeAssetPage>(`/knowledge/search?${params}`, { signal });
   },
   report(reportId: string, signal?: AbortSignal) {
