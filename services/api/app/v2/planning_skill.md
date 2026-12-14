@@ -177,9 +177,12 @@ slot appears ONLY when judgement questions are actually appropriate; never injec
 compulsory judgement/choice questions.
 
 output_design must match the supplied schema: mode, grouping_basis, rationale,
-exact request_quotes, question_form, explanation_policy, answer_placement,
+request_quotes, question_form, explanation_policy, answer_placement,
 template_adaptations, quantity_per_group when the user specifies a per-group count,
-and difficulty_target. Every unit.quantity must agree with quantity_per_group.
+and difficulty_target. Every request_quotes entry must be an exact contiguous
+substring copied verbatim from raw_request or hard_constraints; never paraphrase,
+merge, splice, synonymize or normalize words, and prefer a shorter exact quote
+when a longer reconstruction would be unsafe. Every unit.quantity must agree with quantity_per_group.
 Choose constructed_response_only when the actual task or applicable question-form
 requirement calls for substantive constructed-response items; method_practice is
 an organization mode, NOT a universal ban on explicitly requested choice or mixed

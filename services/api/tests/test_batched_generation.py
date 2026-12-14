@@ -267,6 +267,51 @@ def test_adaptive_blueprint_forms_are_bound_per_slot(monkeypatch):
     assert audit["coverage_assembly"]["status"] == "accepted"
 
 
+def test_explicit_blueprint_ids_are_slot_bound_and_projected(monkeypatch):
+    import app.v2.generation_tools as tools
+
+    monkeypatch.setenv("AIEDU_BATCH_MAX_SLOTS", "4")
+    plan = planned_item(quantity=2)
+    plan["teaching_arrangement"]["question_blueprint"] = [
+        {"group": f"B3-EX-{index:02d}", "question_form": "constructed_response", "quantity": 1}
+        for index in range(1, 3)
+    ]
+    calls = []
+
+    def generation_with_sources(*args, **kwargs):
+        slots = kwargs["data"]["output_batch"]["slots"]
+        calls.append(slots)
+        items = []
+        for slot in reversed(slots):
+            item = item_for(slot, len(items) + 1)
+            item["blueprint_id"] = slot["blueprint_id"]
+            item["difficulty_basis"] = {
+                "prerequisites": ["synthetic prerequisite"],
+                "cognitive_operations": ["construct a route"],
+                "nonroutine_operations": ["select a non-routine route"],
+                "concept_interactions": ["combine two concepts"],
+                "dependency_depth": 3,
+                "rationale": "the item requires a multi-step construction",
+            }
+            items.append(item)
+        return {"items": items}, {
+            "call_id": "blueprint-id-batch", "request_hash": "blueprint-id-hash",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "usage_source": "provider"},
+        }, {"calls": [], "receipts": []}
+
+    monkeypatch.setattr(tools, "generation_with_sources", generation_with_sources)
+    items, body, _, audit, _ = generate_batched_item_unit(
+        "run", "worker", 1, {"plan": {}, "execution_policy": {}}, plan,
+        messages(), output_schema(), {"entries": []}, SimpleNamespace(llm_model="fixture"), None,
+    )
+    assert [slot["blueprint_id"] for call in calls for slot in call] == [
+        "B3-EX-01", "B3-EX-02",
+    ]
+    assert [item["blueprint_id"] for item in items] == ["B3-EX-01", "B3-EX-02"]
+    assert "[B3-EX-01]" in body and "[B3-EX-02]" in body
+    assert audit["coverage_assembly"]["status"] == "accepted"
+
+
 def test_exercise_batches_defer_global_columns_and_sections_to_final_gate(monkeypatch):
     import app.v2.generation_tools as tools
     from app.v2.format_runtime import EXERCISE_LAYOUT
