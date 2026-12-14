@@ -50,7 +50,7 @@ def normalize_items(output, role, unit_id, format_contract=None, source_sections
                  "stem_markdown": stem, "answer": {k: answer[k] for k in ("final", "reasoning")}}
         from .adaptive_format import LAYOUT, validate_item
         if format_contract == LAYOUT:
-            value.update(validate_item(candidate, task_contract or {}))
+            value.update(validate_item(candidate, task_contract or {}, ordinal=ordinal))
             display = answer.get("display_reasoning", "")
             if not isinstance(display, str):
                 raise DomainError("TASK_DISPLAY_REASONING_INVALID", 422)

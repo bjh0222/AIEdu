@@ -383,6 +383,34 @@ def test_blueprint_rejects_evidence_that_cannot_be_located_in_source_spans():
     assert exc.value.code == "BLUEPRINT_EVIDENCE_LOCATION_UNBOUND"
 
 
+def test_blueprint_discards_unbound_evidence_when_source_catalog_is_empty():
+    from app.v2.planning import bind_a1_artifact
+
+    state = {"research_result": {"sources": [], "source_claims": []}, "plan": {}}
+    context = {
+        "context_hash": "c" * 64,
+        "material_ids": [],
+        "import_understanding": [],
+        "spec_bindings": [],
+        "quality_profiles": [],
+    }
+    artifact = bind_a1_artifact(
+        {"blueprint": _blueprint(), "evidence_records": [_evidence()]},
+        teaching_content=_teaching(), context=context, state=state,
+    )
+    assert artifact["evidence_records"] == []
+    assert artifact["content"]["decisions"][0]["evidence_ids"] == []
+    assert artifact["content"]["research_summary"]["evidence_ids"] == []
+    assert any(
+        item.get("reason") == "unbound_evidence_removed_without_source_catalog"
+        for item in artifact["normalizations"]
+    )
+    assert any(
+        "no source catalog" in item
+        for item in artifact["content"]["research_summary"]["unresolved_questions"]
+    )
+
+
 def test_blueprint_rejects_unbound_evidence_and_layout_mismatch():
     from app.v2.planning import bind_a1_artifact
 
