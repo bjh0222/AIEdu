@@ -91,6 +91,45 @@ def test_B_item_forms_must_match_question_blueprint_group_counts():
         normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
 
 
+def _identity_blueprint_unit():
+    unit, output = planned(), candidates()
+    unit["teaching_arrangement"]["question_blueprint"] = [
+        {"group": f"B3-EX-{index:02d}", "question_form": "constructed_response", "quantity": 1}
+        for index in range(1, 4)
+    ]
+    return unit, output
+
+
+@pytest.mark.parametrize("fault,code", [
+    ("missing", "ITEM_BLUEPRINT_ID_REQUIRED"),
+    ("wrong", "ITEM_BLUEPRINT_ID_MISMATCH"),
+])
+def test_explicit_blueprint_id_cannot_be_missing_or_redistributed(fault, code):
+    unit, output = _identity_blueprint_unit()
+    for index, candidate in enumerate(output["items"], 1):
+        candidate["blueprint_id"] = f"B3-EX-{index:02d}"
+    if fault == "missing":
+        output["items"][0].pop("blueprint_id")
+    else:
+        output["items"][0]["blueprint_id"] = "B3-EX-02"
+    with pytest.raises(DomainError, match=code):
+        normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
+
+
+def test_explicit_blueprint_ids_and_difficulty_basis_reach_final_projection():
+    unit, output = _identity_blueprint_unit()
+    for index, candidate in enumerate(output["items"], 1):
+        candidate["blueprint_id"] = f"B3-EX-{index:02d}"
+    items = normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
+    unit["items"] = items
+    body = render_unit_items(items, unit)
+    assert [item["blueprint_id"] for item in items] == [
+        "B3-EX-01", "B3-EX-02", "B3-EX-03",
+    ]
+    assert all(item["difficulty_basis"]["rationale"] for item in items)
+    assert all(f"[B3-EX-{index:02d}]" in body for index in range(1, 4))
+
+
 @pytest.mark.parametrize("fault,code", [("quote", "OUTPUT_DESIGN_REQUEST_UNBOUND"), ("low", "HARD_TASK_DIFFICULTY_TARGET_TOO_LOW"),
     ("quantity", "EXPLICIT_PER_GROUP_QUANTITY_NOT_BOUND")])
 def test_A_cannot_weaken_explicit_task_or_invent_request_quote(fault, code):
@@ -162,6 +201,47 @@ def test_negated_inline_answer_request_does_not_override_unit_end_placement():
     assert "参考答案" in render_unit_items(unit["items"], unit)
 
 
+def test_output_design_request_quote_accepts_terminal_punctuation_only():
+    ctx = context() | {"hard_constraints": ["不得复读原文代替导读"]}
+    value = validated_design(
+        design(request_quotes=["不得复读原文代替导读。"]), ctx,
+    )
+    assert value["request_quotes"] == ["不得复读原文代替导读。"]
+
+
+def test_output_design_request_quote_rejects_single_word_paraphrase_with_details():
+    ctx = context() | {
+        "raw_input": "最终教程必须包含 20 道题。子问不拆开计数。",
+        "hard_constraints": [],
+    }
+    with pytest.raises(DomainError) as exc:
+        validated_design(
+            design(request_quotes=["最终教程必须包含 20 道题。子问不拆分计数。"]),
+            ctx,
+        )
+    assert exc.value.details["unbound_request_quotes"] == [
+        "最终教程必须包含 20 道题。子问不拆分计数。"
+    ]
+
+
+def test_paper_item_form_aliases_are_canonicalized():
+    from app.v2.adaptive_format import validate_item
+    unit = {
+        "artifact_role": "paper",
+        "output_design": {"question_form": "mixed", "difficulty_target": None},
+    }
+    basis = {
+        "prerequisites": ["concept"],
+        "cognitive_operations": ["judge"],
+        "nonroutine_operations": ["check condition"],
+        "concept_interactions": ["two concepts"],
+        "dependency_depth": 2,
+        "rationale": "requires a condition check",
+    }
+    assert validate_item({"question_form": "true_false", "difficulty_basis": basis}, unit)["question_form"] == "judgement"
+    assert validate_item({"question_form": "single_choice", "difficulty_basis": basis}, unit)["question_form"] == "choice"
+
+
 def test_selected_sources_cannot_disappear_in_adaptive_plan():
     ctx, value = context(), teaching()
     ctx["material_ids"] = ["s"]
@@ -206,6 +286,34 @@ def test_no_universal_step_count_can_replace_actual_challenge_evidence():
     value["difficulty_target"]["minimum_dependency_depth"] = 2
     # This only validates A's declaration. It never signs this as a difficult item.
     assert validated_design(value, context())["difficulty_target"]["minimum_dependency_depth"] == 2
+
+
+def test_negated_hard_difficulty_phrase_does_not_reject_d1_target():
+    value = design()
+    value["request_quotes"] = ["不得把简单套公式题冒充高难"]
+    value["difficulty_target"].update(
+        level="D1 基础常考",
+        minimum_nonroutine_operations=0,
+        rationale="D1 基础常考，要求直接运用本章定义与标准判定步骤。",
+    )
+    ctx = context() | {
+        "raw_input": "生成第1批D1基础常考练习。不得把简单套公式题冒充高难。",
+        "hard_constraints": ["不得把简单套公式题冒充高难"],
+    }
+    validated = validated_design(value, ctx)
+    assert validated["difficulty_target"]["minimum_nonroutine_operations"] == 0
+
+
+def test_positive_hard_difficulty_request_still_requires_nonroutine_target():
+    value = design()
+    value["request_quotes"] = ["请生成一组高难数学题"]
+    value["difficulty_target"]["minimum_nonroutine_operations"] = 0
+    ctx = context() | {
+        "raw_input": "请生成一组高难数学题，要求使用非常规方法。",
+        "hard_constraints": [],
+    }
+    with pytest.raises(DomainError, match="HARD_TASK_DIFFICULTY_TARGET_TOO_LOW"):
+        validated_design(value, ctx)
 
 
 def test_frozen_subject_understanding_is_an_allowed_knowledge_evidence_ref():
@@ -389,7 +497,30 @@ def test_quality_ref_hash_is_normalized_only_when_frozen_rule_identity_is_unique
     }]}
     normalized, rows = rebind_quality_target_refs(content, ctx, ctx)
     assert normalized["quality_target_refs"][0]["profile_hash"] == profile["profile_hash"]
-    assert rows[0]["reason"] == "frozen_quality_ref_identity_normalized"
+    assert rows[0]["reason"] == "A_intent_resolution_rebound_complete_frozen_quality_target_set"
+    assert rows[0]["authority"] == "server_owned_frozen_quality_profile"
+
+    invented = {"quality_target_refs": [{
+        "profile_id": "model-invented-profile",
+        "profile_version": 99,
+        "profile_hash": "invented",
+        "rule_id": "model-invented-rule",
+        "rule_version": 99,
+        "criterion_hash": "invented",
+    }]}
+    normalized, rows = rebind_quality_target_refs(invented, ctx, ctx)
+    assert normalized["quality_target_refs"] == [
+        {
+            "profile_id": profile["profile_id"],
+            "profile_version": profile["version"],
+            "profile_hash": profile["profile_hash"],
+            "rule_id": item["rule_id"],
+            "rule_version": item["version"],
+            "criterion_hash": item["criterion_hash"],
+        }
+        for item in profile["rules"]
+    ]
+    assert rows[0]["proposed_refs"][0]["profile_id"] == "model-invented-profile"
 
 
 def test_blueprint_avoid_rule_detects_forbidden_method_overview():
@@ -436,6 +567,148 @@ def test_missing_output_design_is_derived_from_existing_blueprint_and_question_p
     assert validated["design_hash"] == digest({
         key: item for key, item in validated.items() if key != "design_hash"
     })
+
+
+def test_missing_output_design_is_derived_from_arrangement_without_blueprint():
+    from app.v2.adaptive_format import (
+        derive_output_design_from_arrangement,
+        validated_design,
+    )
+
+    ctx = {
+        "raw_input": "写一份知识性教程，系统解释可恢复生成工作流。",
+        "hard_constraints": [],
+        "requested_artifacts": ["tutorial"],
+        "material_ids": [],
+        "spec_bindings": [],
+        "scene": "default_tutorial",
+    }
+    content = {
+        "scope": "focused",
+        "quality_targets": ["事实、工程建议与 unknown 三态分离"],
+        "generation_prompt": "按冻结的知识单元生成教程正文。",
+        "execution_contract": {
+            "must_follow": ["每个实质断言必须带证据状态标签"],
+            "must_not": ["不得把 Lab 的实现写成 AI Edu 产品能力"],
+            "completion_checks": ["全部单元覆盖证据边界"],
+        },
+        "units": [{
+            "title": "任务状态机与不可变事件",
+            "artifact_role": "chapter",
+            "difficulty_target": None,
+        }],
+    }
+    derived = derive_output_design_from_arrangement(ctx, content)
+    assert derived["mode"] == "tutorial"
+    assert derived["request_quotes"] == [ctx["raw_input"]]
+    assert derived["design_hash"] == validated_design(derived, ctx)["design_hash"]
+
+
+def test_arrangement_promotes_top_level_generation_prompt():
+    value = teaching()["content"]
+    top_level = value.pop("generation_prompt")
+    result = arrangement({
+        "teaching_arrangement": value,
+        "generation_prompt": top_level,
+    })
+    assert result["content"]["generation_prompt"] == top_level
+    assert result["normalizations"] == [{
+        "path": ["generation_prompt"],
+        "reason": "promote_top_level_generation_prompt",
+    }]
+
+
+def test_reading_allows_standalone_reading_route_after_declared_synthesis():
+    ctx = context() | {
+        "raw_input": "read the book and suggest a reading route",
+        "requested_artifacts": ["tutorial"],
+        "material_ids": ["s"],
+        "scene": "reading_guide",
+    }
+    output = design(
+        mode="reading", question_form="not_applicable", difficulty_target=None,
+        quantity_per_group=None, request_quotes=[ctx["raw_input"]],
+    )
+    value = teaching(output, titles=(
+        "Chapter 1", "Chapter 2", "Cross-chapter synthesis", "Reading route",
+    ))
+    chapter1, chapter2, synthesis, route = value["content"]["units"]
+    for chapter in (chapter1, chapter2):
+        chapter.update(
+            artifact_role="chapter", material_mapping=["s"],
+            summary_heading="Chapter summary", required_sections=["Chapter summary"],
+        )
+    synthesis.update(
+        artifact_role="book_level", material_mapping=[],
+        depends_on_titles=["Chapter 1", "Chapter 2"],
+    )
+    route.update(
+        artifact_role="book_level", material_mapping=[],
+        depends_on_titles=["Cross-chapter synthesis"],
+        required_sections=["Suggested reading order"],
+    )
+    value["content"]["integration_plan"] = {
+        "required": True,
+        "decision_basis": "synthesize the two chapters into a reading route",
+        "whole_tutorial_summary": False,
+        "sections": [{
+            "title": "Cross-chapter synthesis",
+            "kind": "cross_chapter_synthesis",
+            "covers_titles": ["Chapter 1", "Chapter 2"],
+            "required_content": ["connect the two chapter arguments"],
+            "rationale": "the route depends on the synthesis rather than hiding it",
+        }],
+    }
+    plan = apply_design(ctx, {}, value, [{"source_id": "s", "chunk_id": "s:0"}])
+    route_unit = next(unit for unit in plan["units"] if unit["title"] == "Reading route")
+    assert "integration_section" not in route_unit
+    assert plan["units"][-1]["title"] == "Reading route"
+
+
+def test_reading_allows_undeclared_prechapter_whole_volume_orientation():
+    ctx = context() | {
+        "raw_input": "读完整本书并逐章导读，最后综合概念与论证。",
+        "requested_artifacts": ["tutorial"],
+        "material_ids": ["s"],
+        "scene": "reading_guide",
+    }
+    output = design(
+        mode="reading", question_form="not_applicable", difficulty_target=None,
+        quantity_per_group=None,
+        request_quotes=["读完整本书并逐章导读，最后综合概念与论证。"],
+    )
+    value = teaching(output, titles=("全卷认知地图", "第一章", "第二章", "概念综合"))
+    overview, chapter1, chapter2, synthesis = value["content"]["units"]
+    overview.update(
+        artifact_role="book_level", material_mapping=[], depends_on_titles=[],
+    )
+    for chapter in (chapter1, chapter2):
+        chapter.update(
+            artifact_role="chapter", material_mapping=["s"],
+            summary_heading="本章概要", required_sections=["本章概要"],
+        )
+    synthesis.update(
+        artifact_role="book_level", material_mapping=[],
+        depends_on_titles=["第一章", "第二章"],
+    )
+    value["content"]["integration_plan"] = {
+        "required": True,
+        "decision_basis": "用户要求从两章已经生成的内容中综合概念与论证。",
+        "whole_tutorial_summary": False,
+        "sections": [{
+            "title": "概念综合",
+            "kind": "cross_chapter_synthesis",
+            "covers_titles": ["第一章", "第二章"],
+            "required_content": ["只综合两章已经写出的概念与论证。"],
+            "rationale": "该单元必须消费两章实际生成内容，不能由单章独立完成。",
+        }],
+    }
+    plan = apply_design(ctx, {}, value, [{"source_id": "s", "chunk_id": "s:0"}])
+    assert [unit["title"] for unit in plan["units"]] == [
+        "全卷认知地图", "第一章", "第二章", "概念综合",
+    ]
+    assert "integration_section" not in plan["units"][0]
+    assert plan["units"][-1]["integration_section"]["title"] == "概念综合"
 
 
 def test_reading_adapts_headings_but_keeps_all_chapter_digest_dependencies():

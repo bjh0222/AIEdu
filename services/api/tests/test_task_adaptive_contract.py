@@ -135,3 +135,66 @@ def test_constructed_response_description_is_normalized_but_other_forms_are_not(
     assert value["question_form"] == "constructed_response"
     with pytest.raises(DomainError, match="TASK_QUESTION_FORM_REQUIRED"):
         validate_item(candidate | {"question_form": "constructed_response_or_choice"}, {})
+
+def test_paper_difficulty_target_is_not_applied_as_per_item_quantitative_gate():
+    from app.v2.adaptive_format import validate_item
+    from app.v2.contracts import DomainError
+
+    candidate = {
+        "question_form": "judgement",
+        "difficulty_basis": {
+            "prerequisites": ["gas laws"],
+            "cognitive_operations": ["judge a statement"],
+            "nonroutine_operations": ["distinguish two concepts"],
+            "concept_interactions": ["temperature", "kinetic energy"],
+            "dependency_depth": 1,
+            "rationale": "A one-point item can still test a condition-sensitive distinction.",
+        },
+    }
+    target = {
+        "minimum_nonroutine_operations": 10,
+        "minimum_concept_interactions": 12,
+        "minimum_dependency_depth": 5,
+    }
+    value = validate_item(candidate, {
+        "artifact_role": "paper",
+        "output_design": {"question_form": "mixed", "difficulty_target": target},
+    })
+    assert value["question_form"] == "judgement"
+    with pytest.raises(DomainError, match="ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET"):
+        validate_item(candidate, {
+            "artifact_role": "exercise",
+            "output_design": {"question_form": "mixed", "difficulty_target": target},
+        })
+
+def test_paper_fill_blank_is_projected_to_constructed_response_form():
+    from app.v2.adaptive_format import validate_item, validate_quantity
+
+    candidate = {
+        "question_form": "fill_blank",
+        "difficulty_basis": {
+            "prerequisites": ["concept"],
+            "cognitive_operations": ["recall"],
+            "nonroutine_operations": ["select a condition"],
+            "concept_interactions": ["two facts"],
+            "dependency_depth": 1,
+            "rationale": "short-answer blank",
+        },
+    }
+    unit = {
+        "artifact_role": "paper",
+        "output_design": {
+            "question_form": "mixed",
+            "difficulty_target": {
+                "minimum_nonroutine_operations": 10,
+                "minimum_concept_interactions": 10,
+                "minimum_dependency_depth": 5,
+            },
+        },
+        "teaching_arrangement": {
+            "question_blueprint": [{"question_form": "fill_blank", "quantity": 1}],
+        },
+    }
+    assert validate_item(candidate, unit)["question_form"] == "constructed_response"
+    assert validate_item(candidate | {"question_form": "fill_in"}, unit)["question_form"] == "constructed_response"
+    validate_quantity([{"question_form": "constructed_response"}], unit)

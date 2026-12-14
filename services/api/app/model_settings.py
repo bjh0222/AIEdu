@@ -15,7 +15,6 @@ from .config import BACKEND_ROOT, GENERATION_TIMEOUT_SECONDS, settings
 
 _lock = threading.RLock()
 DEFAULT_DELIVERY_POLICY = {"auto_waiver_enabled": True}
-DEFAULT_MAX_CONCURRENCY = 5
 
 
 class ModelProfile(BaseModel):
@@ -32,6 +31,9 @@ class ModelProfile(BaseModel):
     reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
     model_family: str = "unknown"
     output_limit_tokens: int | None = Field(default=None, ge=1)
+    max_context_tokens: int | None = Field(default=None, ge=1)
+    max_input_tokens: int | None = Field(default=None, ge=1)
+    provider_concurrency: int | None = Field(default=None, ge=1)
 
     @field_validator("base_url")
     @classmethod
@@ -74,7 +76,6 @@ def read_config() -> dict:
             eval_cfg.setdefault("enabled", settings.independent_eval_enabled)
             eval_cfg.setdefault("api_key", "")
             config.setdefault("delivery_policy", dict(DEFAULT_DELIVERY_POLICY))
-            config.setdefault("max_concurrency", DEFAULT_MAX_CONCURRENCY)
             return config
         profiles = []
         if settings.llm_configured:
@@ -90,7 +91,6 @@ def read_config() -> dict:
                 "api_key": "",
             },
             "delivery_policy": dict(DEFAULT_DELIVERY_POLICY),
-            "max_concurrency": DEFAULT_MAX_CONCURRENCY,
         }
 
 
@@ -114,6 +114,7 @@ def public_config() -> dict:
     masked_key = ""
     if key:
         masked_key = f"...{key[-4:]}" if len(key) > 8 else "..."
+    capacity = concurrency_capacity(config)
     return {
         "active_id": config["active_id"],
         "user_profile": config.get("user_profile", ""),
@@ -136,7 +137,9 @@ def public_config() -> dict:
             ),
         },
         "delivery_policy": delivery_policy(config),
-        "max_concurrency": configured_concurrency(config),
+        "max_concurrency": capacity["provider_concurrency"],
+        "max_active_roots": capacity["max_active_roots"],
+        "capacity": capacity,
     }
 
 
@@ -152,15 +155,20 @@ def delivery_policy(config: dict | None = None) -> dict:
     }
 
 
+def concurrency_capacity(config: dict | None = None) -> dict:
+    """Return the resolved dynamic provider/root capacity contract.
+
+    The resolver is imported lazily so model settings remain usable during
+    application startup without creating an import cycle through v2 contracts.
+    """
+    from .v2.capacity import concurrency_capacity as resolve
+
+    return resolve(config if config is not None else read_config())
+
+
 def configured_concurrency(config: dict | None = None) -> int:
-    """User-facing provider/check concurrency, bounded to the supported 1-5."""
-    value = (config if config is not None else read_config()).get(
-        "max_concurrency", DEFAULT_MAX_CONCURRENCY)
-    try:
-        value = int(value)
-    except (TypeError, ValueError):
-        value = DEFAULT_MAX_CONCURRENCY
-    return max(1, min(5, value))
+    """Effective provider-call capacity; never a guessed business ceiling."""
+    return concurrency_capacity(config)["provider_concurrency"]
 
 
 def save_independent_eval(enabled: bool, api_key: str | None = None) -> dict:
@@ -188,8 +196,9 @@ def resolve_profile(profile: ModelProfile) -> dict:
     previous = next((p for p in read_config()["profiles"] if p["id"] == profile.id), None)
     if "read_timeout" not in profile.model_fields_set and previous:
         result["read_timeout"] = previous.get("read_timeout")
-    if "output_limit_tokens" not in profile.model_fields_set and previous:
-        result["output_limit_tokens"] = previous.get("output_limit_tokens")
+    for field_name in ("output_limit_tokens", "max_context_tokens", "max_input_tokens", "provider_concurrency"):
+        if field_name not in profile.model_fields_set and previous:
+            result[field_name] = previous.get(field_name)
     if profile.api_key is None:
         # Never forward a retained credential to a newly typed endpoint.
         result["api_key"] = previous.get("api_key", "") if previous and previous["base_url"] == profile.base_url else ""
@@ -256,6 +265,10 @@ def profile_settings(profile: dict):
     snapshot.llm_reasoning_effort = profile.get("reasoning_effort")
     snapshot.llm_model_family = profile.get("model_family", "unknown")
     snapshot.llm_output_limit_tokens = profile.get("output_limit_tokens")
+    # These are operator-declared display/audit fields. Runtime capacity still
+    # comes exclusively from model_capacities.json via get_capacity().
+    snapshot.llm_max_context_tokens = profile.get("max_context_tokens")
+    snapshot.llm_max_input_tokens = profile.get("max_input_tokens")
     snapshot.allow_no_key = True  # Local endpoints may not require authentication.
     return snapshot
 

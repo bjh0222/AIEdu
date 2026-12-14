@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from .contracts import DomainError, canonical
@@ -84,4 +85,93 @@ def planned_output_tokens(profile, requested_tokens=None, capacity=None):
         "capacity_max_output_tokens": maximum,
         "output_limit_parameter": parameter,
         "capacity_source": capacity.get("source_uri_or_config"),
+    }
+
+
+def _positive_int(value, *, source):
+    """Validate an explicitly supplied concurrency integer.
+
+    No upper bound is encoded here: a provider/key may legitimately expose a
+    different limit.  Unknown or malformed values fail closed instead of being
+    silently replaced by a guessed business number.
+    """
+    if type(value) is bool:
+        raise DomainError("CONCURRENCY_INVALID", 422, source=source)
+    if isinstance(value, str):
+        value = value.strip()
+        if not value.isdigit():
+            raise DomainError("CONCURRENCY_INVALID", 422, source=source)
+        value = int(value)
+    if type(value) is not int or value < 1:
+        raise DomainError("CONCURRENCY_INVALID", 422, source=source)
+    return value
+
+
+def concurrency_capacity(config=None):
+    """Resolve provider and root capacity without assuming a business limit.
+
+    Precedence is deliberately explicit:
+      1. ``AIEDU_PROVIDER_CONCURRENCY`` environment override;
+      2. persisted top-level ``max_concurrency`` (the existing settings UI);
+      3. the active profile's ``provider_concurrency`` declaration;
+      4. a conservative one-slot, explicitly unknown fallback.
+
+    ``AIEDU_MAX_ACTIVE_ROOTS`` and top-level ``max_active_roots`` can further
+    reduce root admission independently of provider-call concurrency.  A root
+    value above the provider value is capped by the provider value.
+    """
+    config = config or {}
+    provider = None
+    provider_source = None
+    known = False
+
+    raw_env = os.getenv("AIEDU_PROVIDER_CONCURRENCY")
+    if raw_env is not None and raw_env.strip():
+        provider = _positive_int(raw_env, source="environment.AIEDU_PROVIDER_CONCURRENCY")
+        provider_source = "environment.AIEDU_PROVIDER_CONCURRENCY"
+        known = True
+    else:
+        configured = config.get("max_concurrency")
+        if configured is not None:
+            provider = _positive_int(configured, source="config.max_concurrency")
+            provider_source = "config.max_concurrency"
+            known = True
+        else:
+            active_id = config.get("active_id")
+            profile = next((item for item in (config.get("profiles") or [])
+                            if item.get("id") == active_id), None)
+            if profile is not None:
+                declared = profile.get("provider_concurrency")
+                if declared is not None:
+                    provider = _positive_int(
+                        declared, source="profile.provider_concurrency")
+                    provider_source = "profile.provider_concurrency:" + str(active_id)
+                    known = True
+
+    if provider is None:
+        # This is not a claim that the provider supports one request.  It is a
+        # conservative admission policy until the operator declares capacity.
+        provider = 1
+        provider_source = "conservative_unknown_fallback"
+
+    root_limit = provider
+    root_source = "provider_concurrency"
+    raw_root_env = os.getenv("AIEDU_MAX_ACTIVE_ROOTS")
+    if raw_root_env is not None and raw_root_env.strip():
+        root_limit = _positive_int(raw_root_env, source="environment.AIEDU_MAX_ACTIVE_ROOTS")
+        root_source = "environment.AIEDU_MAX_ACTIVE_ROOTS"
+    elif config.get("max_active_roots") is not None:
+        root_limit = _positive_int(
+            config.get("max_active_roots"), source="config.max_active_roots")
+        root_source = "config.max_active_roots"
+    root_limit = min(root_limit, provider)
+    return {
+        "method_version": "dynamic-concurrency-capacity.v1",
+        "provider_concurrency": provider,
+        "max_active_roots": root_limit,
+        "known": known,
+        "source": provider_source,
+        "provider_source": provider_source,
+        "root_source": root_source,
+        "conservative_fallback": not known,
     }
