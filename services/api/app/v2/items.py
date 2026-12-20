@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+import json
 import re
 from uuid import uuid4
 
@@ -15,6 +16,131 @@ EXERCISE_SCHEMA = {"items": [{"question_type": "|".join(QUESTION_TYPES), "stem_m
     "source_sections": ["exact source section title covered by this question"],
     "answer": {"final": "answer only", "reasoning": "full internal checking reasoning",
                "display_reasoning": "1-3 concise lines for 拔高题/综合题; empty string for other types"}}]}
+
+
+LA_QUESTION_META_MARKER = "LA-QUESTION-META"
+LA_QUESTION_META_REQUIRED_FIELDS = (
+    "blueprint_id", "space", "topic_id", "chapter", "source_chapters",
+    "source_section", "difficulty_level", "difficulty_basis",
+    "prerequisites", "answer_basis",
+)
+_LA_QUESTION_META_RE = re.compile(r"<!--\s*LA-QUESTION-META\s*(\{.*?\})\s*-->", re.S)
+
+
+def _blueprint_topic_id(row):
+    """Read only an explicit frozen topic binding; never infer from a suffix."""
+    if not isinstance(row, dict):
+        return None
+    topic_id = row.get("topic_id")
+    basis = row.get("difficulty_basis") if isinstance(row.get("difficulty_basis"), dict) else {}
+    if topic_id is None:
+        topic_id = basis.get("topic_id")
+    if not isinstance(topic_id, str) or not topic_id.strip():
+        return None
+    return topic_id.strip().upper()
+
+
+def _space_for_topic(topic_id, blueprint_id):
+    if isinstance(topic_id, str):
+        if topic_id.startswith("LS-"):
+            return "linear_space"
+        if topic_id.startswith("ES-"):
+            return "euclidean_space"
+    if isinstance(blueprint_id, str):
+        if "-LS-" in blueprint_id:
+            return "linear_space"
+        if "-ES-" in blueprint_id:
+            return "euclidean_space"
+    return None
+
+
+def item_metadata_contract(task_contract):
+    """Return the deterministic per-item comment contract requested by the task."""
+    if not isinstance(task_contract, dict):
+        return None
+    if LA_QUESTION_META_MARKER not in json.dumps(task_contract, ensure_ascii=False):
+        return None
+    arrangement = task_contract.get("teaching_arrangement")
+    arrangement = arrangement if isinstance(arrangement, dict) else {}
+    blueprints = arrangement.get("question_blueprint") or task_contract.get("question_blueprint") or []
+    expected = []
+    for row in blueprints if isinstance(blueprints, list) else []:
+        if not isinstance(row, dict):
+            continue
+        blueprint_id = row.get("group") or row.get("blueprint_id")
+        if not isinstance(blueprint_id, str) or not blueprint_id.strip():
+            continue
+        blueprint_id = blueprint_id.strip()
+        topic_id = _blueprint_topic_id(row)
+        if topic_id is None:
+            raise DomainError(
+                "ITEM_METADATA_TOPIC_BINDING_REQUIRED", 422,
+                blueprint_id=blueprint_id,
+                reason="explicit_frozen_topic_id_required_no_suffix_inference",
+            )
+        expected.append({
+            "blueprint_id": blueprint_id,
+            "topic_id": topic_id,
+            "space": _space_for_topic(topic_id, blueprint_id),
+        })
+    allowed_topic_ids = list(dict.fromkeys(
+        row["topic_id"] for row in expected if row.get("topic_id")
+    ))
+    return {
+        "marker": LA_QUESTION_META_MARKER,
+        "placement": "stem_prefix_exactly_once",
+        "required_fields": list(LA_QUESTION_META_REQUIRED_FIELDS),
+        "topic_policy": "EXACT_BLUEPRINT_TO_FROZEN_TOPIC_MAPPING",
+        "allowed_topic_ids": allowed_topic_ids,
+        "items": expected,
+    }
+
+
+def validate_item_metadata_contract(items, task_contract, unit_id):
+    """Fail closed on missing, duplicate, malformed or mismatched item metadata."""
+    if (isinstance(task_contract, dict)
+            and task_contract.get("marker") == LA_QUESTION_META_MARKER
+            and isinstance(task_contract.get("required_fields"), list)):
+        contract = task_contract
+    else:
+        contract = item_metadata_contract(task_contract)
+    if contract is None:
+        return
+    expected_by_id = {row["blueprint_id"]: row for row in contract["items"] if row.get("blueprint_id")}
+    for index, item in enumerate(items or [], 1):
+        stem = item.get("stem_markdown") if isinstance(item, dict) else None
+        matches = _LA_QUESTION_META_RE.findall(stem) if isinstance(stem, str) else []
+        if len(matches) == 0:
+            raise DomainError("ITEM_METADATA_COMMENT_REQUIRED", 422, unit_id=unit_id, ordinal=index)
+        if len(matches) > 1:
+            raise DomainError("ITEM_METADATA_COMMENT_DUPLICATE", 422, unit_id=unit_id, ordinal=index, count=len(matches))
+        if not re.match(r"^\s*<!--\s*LA-QUESTION-META\s*\{.*?\}\s*-->", stem, re.S):
+            raise DomainError("ITEM_METADATA_COMMENT_PLACEMENT_INVALID", 422, unit_id=unit_id, ordinal=index)
+        try:
+            metadata = json.loads(matches[0])
+        except (TypeError, ValueError):
+            raise DomainError("ITEM_METADATA_JSON_INVALID", 422, unit_id=unit_id, ordinal=index) from None
+        if not isinstance(metadata, dict):
+            raise DomainError("ITEM_METADATA_JSON_INVALID", 422, unit_id=unit_id, ordinal=index)
+        missing = [field for field in contract["required_fields"] if field not in metadata]
+        if missing:
+            raise DomainError("ITEM_METADATA_FIELD_MISSING", 422, unit_id=unit_id, ordinal=index, fields=missing)
+        blueprint_id = item.get("blueprint_id")
+        if not blueprint_id and contract["items"]:
+            blueprint_id = contract["items"][index - 1].get("blueprint_id") if index <= len(contract["items"]) else None
+        if metadata.get("blueprint_id") != blueprint_id:
+            raise DomainError("ITEM_METADATA_BLUEPRINT_MISMATCH", 422, unit_id=unit_id, ordinal=index, expected=blueprint_id, received=metadata.get("blueprint_id"))
+        expected = expected_by_id.get(blueprint_id)
+        if expected:
+            if not expected.get("topic_id"):
+                raise DomainError(
+                    "ITEM_METADATA_TOPIC_BINDING_REQUIRED", 422,
+                    unit_id=unit_id, ordinal=index, blueprint_id=blueprint_id,
+                )
+            if metadata.get("topic_id") != expected["topic_id"]:
+                raise DomainError("ITEM_METADATA_TOPIC_MISMATCH", 422, unit_id=unit_id, ordinal=index, expected=expected["topic_id"], received=metadata.get("topic_id"), allowed_topic_ids=contract.get("allowed_topic_ids") or [])
+            if expected.get("space") and metadata.get("space") != expected["space"]:
+                raise DomainError("ITEM_METADATA_SPACE_MISMATCH", 422, unit_id=unit_id, ordinal=index, expected=expected["space"], received=metadata.get("space"))
 
 
 def normalize_items(output, role, unit_id, format_contract=None, source_sections=None, task_contract=None, *, item_ids=None, batch_mode=False):
@@ -50,7 +176,7 @@ def normalize_items(output, role, unit_id, format_contract=None, source_sections
                  "stem_markdown": stem, "answer": {k: answer[k] for k in ("final", "reasoning")}}
         from .adaptive_format import LAYOUT, validate_item
         if format_contract == LAYOUT:
-            value.update(validate_item(candidate, task_contract or {}))
+            value.update(validate_item(candidate, task_contract or {}, ordinal=ordinal))
             display = answer.get("display_reasoning", "")
             if not isinstance(display, str):
                 raise DomainError("TASK_DISPLAY_REASONING_INVALID", 422)
@@ -97,6 +223,7 @@ def normalize_items(output, role, unit_id, format_contract=None, source_sections
     from .adaptive_format import LAYOUT, validate_quantity
     if format_contract == LAYOUT:
         validate_quantity(items, task_contract or {})
+    validate_item_metadata_contract(items, task_contract or {}, unit_id)
     return items
 
 

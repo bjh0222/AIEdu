@@ -23,6 +23,7 @@ from .research_contracts import (
     ResearchConflict,
     ResearchEvidenceRef,
     ResearchGap,
+    ResearchQualityAudit,
     ResearchRegistration,
     ResearchReport,
     ResearchSearchTrace,
@@ -564,6 +565,7 @@ def report_from_existing(value: Mapping[str, Any] | ResearchReport) -> ResearchR
 
 
 def registration_with_report(report: ResearchReport, value: Mapping[str, Any] | None) -> ResearchReport:
+    quality_audit = report.quality_audit
     if value is None:
         registration = ResearchRegistration(status="registered")
     elif isinstance(value, ResearchRegistration):
@@ -574,9 +576,11 @@ def registration_with_report(report: ResearchReport, value: Mapping[str, Any] | 
         registration = ResearchRegistration.model_validate(filtered)
         if not filtered.get("status"):
             registration = ResearchRegistration(status="registered", **registration.model_dump(exclude={"status"}))
+        if isinstance(value.get("quality_audit"), Mapping):
+            quality_audit = ResearchQualityAudit.model_validate(value["quality_audit"])
     else:
         raise ValueError("register_research_report must return a mapping, registration or None")
-    updated = report.model_copy(update={"registration": registration})
+    updated = report.model_copy(update={"registration": registration, "quality_audit": quality_audit})
     return ResearchReport.model_validate(updated.model_dump(mode="python"))
 
 

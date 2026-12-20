@@ -67,15 +67,17 @@ def candidate():
 
 
 def run(need_value, *, knowledge=None, external=False, register=False, registration=None,
-        materials=None, monkeypatch=None):
+        materials=None, monkeypatch=None, context=None):
     from app.v2.research_pipeline import run_research_pipeline
+    task_context = {"research_request": {"enabled": external}}
+    task_context.update(context or {})
     return run_research_pipeline(
         "run:1",
         "worker:1",
         0,
         {
             "goal_id": "task:1",
-            "context": {"research_request": {"enabled": external}},
+            "context": task_context,
             "raw_input": "private raw request sentinel",
         },
         knowledge_needs=[need_value],
@@ -238,3 +240,166 @@ def test_lazy_knowledge_base_calls_and_registration_are_mockable(monkeypatch):
     )
     assert report_calls == [result["reports"][0]["report_id"]]
     assert result["reports"][0]["registration"]["status"] == "registered"
+
+def test_external_full_text_preserves_quote_and_passes_strict_gate(monkeypatch):
+    from app.v2 import research_pipeline
+    from app.v2.contracts import sha
+    text = ("The pathlib.Path.walk method yields directory paths and file paths. "
+            "This official documentation sentence can be quoted as bounded evidence.")
+    monkeypatch.setattr(research_pipeline.public_sources, "read_source", lambda *a, **k: {
+        "status": "ok",
+        "source_id": "public:test-doc",
+        "url": "https://docs.python.org/3/library/pathlib.html",
+        "final_url": "https://docs.python.org/3/library/pathlib.html",
+        "source_hash": "a" * 64,
+        "text_hash": sha(text),
+        "text": text,
+        "access_level": "full_text",
+    })
+    result = run(
+        need(
+            need_kind="official_behavior",
+            question="What is the documented pathlib.Path.walk behavior?",
+            required_evidence_level="full_text",
+            sufficiency_rule="best_available",
+            public_query_hint="https://docs.python.org/3/library/pathlib.html",
+        ),
+        external=True,
+    )
+    report = result["reports"][0]
+    assert report["answer_status"] == "answered"
+    claim = report["claims"][0]
+    assert claim["confidence"] == "high"
+    assert claim["claim_type"] == "quotation"
+    assert claim["evidence_refs"][0]["quote"] == claim["statement"]
+    assert claim["evidence_refs"][0]["quote_hash"] == sha(claim["statement"])
+    assert len(result["bundle"]["usable_claims"]) == 1
+
+def test_external_full_text_claim_registers_and_is_searchable(client, monkeypatch):
+    from app.db import SessionLocal
+    from app.v2 import research_pipeline
+    from app.v2.contracts import sha
+    from app.v2.knowledge_base import register_research_report, search_knowledge
+
+    text = ("The pathlib.Path.walk method yields directory paths and file paths. "
+            "This official documentation sentence can be quoted as bounded evidence.")
+    monkeypatch.setattr(research_pipeline.public_sources, "read_source", lambda *a, **k: {
+        "status": "ok",
+        "source_id": "public:registration-test",
+        "url": "https://docs.python.org/3/library/pathlib.html",
+        "final_url": "https://docs.python.org/3/library/pathlib.html",
+        "source_hash": "b" * 64,
+        "text_hash": sha(text),
+        "text": text,
+        "access_level": "full_text",
+    })
+    observed = {}
+
+    def registration(report):
+        with SessionLocal() as db:
+            receipt = register_research_report(
+                db, report, domain_keys=["cs_it"], scenes=["knowledge_tutorial"],
+            )
+            observed["receipt"] = receipt
+            observed["search"] = search_knowledge(
+                db, "pathlib", domain_keys=["cs_it"],
+                scenes=["knowledge_tutorial"], include_legacy=False,
+            )
+            return receipt
+
+    result = run(
+        need(
+            need_kind="official_behavior",
+            question="What is the documented pathlib.Path.walk behavior?",
+            required_evidence_level="full_text",
+            sufficiency_rule="best_available",
+            public_query_hint="https://docs.python.org/3/library/pathlib.html",
+        ),
+        external=True,
+        register=True,
+        registration=registration,
+    )
+    assert result["reports"][0]["quality_audit"]["accepted_count"] == 1
+    assert observed["receipt"]["asset_refs"]
+    assert observed["search"]["total"] >= 1
+
+def test_default_registration_preserves_context_domain_and_scene(client, monkeypatch):
+    from app.db import SessionLocal
+    from app.v2 import research_pipeline
+    from app.v2.contracts import sha
+    from app.v2.knowledge_base import search_knowledge
+
+    text = ("The pathlib.Path.walk method yields directory paths and file paths. "
+            "This official documentation sentence can be quoted as bounded evidence.")
+    monkeypatch.setattr(research_pipeline.public_sources, "read_source", lambda *a, **k: {
+        "status": "ok",
+        "source_id": "public:default-registration-test",
+        "url": "https://docs.python.org/3/library/pathlib.html",
+        "final_url": "https://docs.python.org/3/library/pathlib.html",
+        "source_hash": "c" * 64,
+        "text_hash": sha(text),
+        "text": text,
+        "access_level": "full_text",
+    })
+    result = run(
+        need(
+            need_kind="official_behavior",
+            question="What is the documented pathlib.Path.walk behavior?",
+            required_evidence_level="full_text",
+            sufficiency_rule="best_available",
+            public_query_hint="https://docs.python.org/3/library/pathlib.html",
+        ),
+        external=True,
+        register=True,
+        context={"domain_key": "cs_it", "scene": "knowledge_tutorial"},
+    )
+    assert result["reports"][0]["quality_audit"]["accepted_count"] == 1
+    with SessionLocal() as db:
+        search = search_knowledge(
+            db, "pathlib", domain_keys=["cs_it"],
+            scenes=["knowledge_tutorial"], include_legacy=False,
+        )
+    assert search["total"] >= 1
+
+def test_idempotent_registration_enriches_domain_and_scene(client, monkeypatch):
+    from app.db import SessionLocal
+    from app.v2 import research_pipeline
+    from app.v2.contracts import sha
+    from app.v2.knowledge_base import register_research_report, search_knowledge
+
+    text = ("The pathlib.Path.walk method yields directory paths and file paths. "
+            "This official documentation sentence can be quoted as bounded evidence.")
+    monkeypatch.setattr(research_pipeline.public_sources, "read_source", lambda *a, **k: {
+        "status": "ok",
+        "source_id": "public:provenance-test",
+        "url": "https://docs.python.org/3/library/pathlib.html",
+        "final_url": "https://docs.python.org/3/library/pathlib.html",
+        "source_hash": "d" * 64,
+        "text_hash": sha(text),
+        "text": text,
+        "access_level": "full_text",
+    })
+    result = run(
+        need(
+            need_kind="official_behavior",
+            question="What is the documented pathlib.Path.walk behavior?",
+            required_evidence_level="full_text",
+            sufficiency_rule="best_available",
+            public_query_hint="https://docs.python.org/3/library/pathlib.html",
+        ),
+        external=True,
+    )
+    report = result["reports"][0]
+    with SessionLocal() as db:
+        first = register_research_report(db, report, domain_keys=["general"])
+    with SessionLocal() as db:
+        second = register_research_report(
+            db, report, domain_keys=["cs_it"], scenes=["knowledge_tutorial"],
+        )
+    with SessionLocal() as db:
+        search = search_knowledge(
+            db, "pathlib", domain_keys=["cs_it"],
+            scenes=["knowledge_tutorial"], include_legacy=False,
+        )
+    assert first["asset_refs"] and second["reused"] is True
+    assert search["total"] >= 1

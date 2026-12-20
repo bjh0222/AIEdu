@@ -9,8 +9,17 @@ vi.mock("./platform", () => ({
   readerSyncStatus: vi.fn(),
 }));
 
-import { readerSyncLogin } from "./platform";
-import { compatibleSyncEtag, normalizeReaderError, pairReader, SYNC_ETAG_KEY } from "./sync";
+import { readerSyncLogin, readerSyncSnapshot, readerSyncStatus } from "./platform";
+import {
+  compatibleSyncEtag,
+  normalizeReaderError,
+  normalizeSyncEtag,
+  pairReader,
+  readSyncEtag,
+  rememberSyncEtag,
+  SYNC_ETAG_KEY,
+  syncReaderLibrary,
+} from "./sync";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -54,6 +63,48 @@ describe("normalizeReaderError", () => {
     expect(compatibleSyncEtag('"hash"', "owner-old", "owner-new")).toBe("");
     expect(compatibleSyncEtag('"hash"', "owner-current", "owner-current")).toBe('"hash"');
     expect(compatibleSyncEtag("", "owner-current", "owner-current")).toBe("");
+  });
+
+  it("normalizes legacy and weak ETags to the quoted snapshot contract", () => {
+    const digest = "a".repeat(64);
+    expect(normalizeSyncEtag(digest)).toBe(`"${digest}"`);
+    expect(normalizeSyncEtag(`W/"${digest}"`)).toBe(`"${digest}"`);
+    expect(normalizeSyncEtag(`"${digest}"`)).toBe(`"${digest}"`);
+    expect(normalizeSyncEtag("legacy-cache-value")).toBe("");
+    expect(normalizeSyncEtag("")).toBe("");
+  });
+
+  it("persists a normalized ETag and reads it back for the second sync", () => {
+    const digest = "b".repeat(64);
+    rememberSyncEtag(digest, "owner-current");
+    expect(localStorage.getItem(SYNC_ETAG_KEY)).toBe(`"${digest}"`);
+    expect(readSyncEtag()).toBe(`"${digest}"`);
+  });
+
+  it("reuses the persisted ETag on a second sync and accepts a 304 response", async () => {
+    const digest = "c".repeat(64);
+    const status = {
+      configured: true,
+      serverUrl: "http://127.0.0.1:8010",
+      deviceId: "device-1",
+      deviceName: "Reader",
+      ownerId: "owner-current",
+      ownerDisplayName: "当前用户",
+      lastSyncAt: "",
+    };
+    rememberSyncEtag(digest, "owner-current");
+    vi.mocked(readerSyncStatus).mockResolvedValue(status);
+    vi.mocked(readerSyncSnapshot).mockResolvedValue({
+      notModified: true,
+      etag: `"${digest}"`,
+      snapshot: null,
+    });
+
+    const result = await syncReaderLibrary([], [], [], readSyncEtag(), "owner-current");
+
+    expect(readerSyncSnapshot).toHaveBeenCalledWith(`"${digest}"`);
+    expect(result.notModified).toBe(true);
+    expect(result.etag).toBe(`"${digest}"`);
   });
 
   it("clears both local ETag cache keys after successful pairing", async () => {

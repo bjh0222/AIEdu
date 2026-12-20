@@ -218,6 +218,7 @@ TEMPLATES = {
             _field("fields.document_identity", required=True, value_type="object"),
             _field("fields.chapter_scope", value_type="array"),
             _field("fields.chapter_count", value_type="integer"),
+            _field("fields.chapter_count_basis", value_type="string"),
             _field("fields.whole_book_sections", value_type="array"),
             _field("fields.chapter_sections", required=True, value_type="array"),
             _field("fields.chapter_sections[].summary_fields", value_type="object"),
@@ -258,6 +259,35 @@ def _normalize_field_path(path: str) -> str:
     return re.sub(r"\[\d+\]", "[]", str(path or "").strip())
 
 
+_EXAM_QUESTION_BLUEPRINT_ROW_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["item_number"],
+    "properties": {
+        "item_number": {"type": "integer", "minimum": 1},
+        "item_no": {"type": "integer", "minimum": 1},
+        "number": {"type": "integer", "minimum": 1},
+        "group": {"type": "string"},
+        "group_id": {"type": "string"},
+        "blueprint_id": {"type": "string"},
+        "question_type": {"type": "string"},
+        "question_form": {"type": "string"},
+        "target": {"type": "string"},
+        "quantity": {"type": "integer", "minimum": 0},
+        "score": {"type": "number", "minimum": 0},
+        "difficulty": {"type": "string"},
+        "difficulty_basis": {"type": "object"},
+        "source_scope": {"type": "array", "items": {"type": "string"}},
+        "concepts": {"type": "array", "items": {"type": "string"}},
+        "knowledge_points": {"type": "array", "items": {"type": "string"}},
+        "answer_requirement": {"type": "string"},
+        "reasoning_requirement": {"type": "string"},
+        "required_sections": {"type": "array", "items": {"type": "string"}},
+        "material_mapping": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+
 def _contract_schema(field_specs: list[dict]) -> dict:
     properties: dict[str, dict] = {}
     required: list[str] = []
@@ -271,8 +301,26 @@ def _contract_schema(field_specs: list[dict]) -> dict:
             properties[top] = {"type": row["value_type"]}
             if row.get("required"):
                 required.append(top)
-        elif row.get("required") and top not in required:
-            required.append(top)
+        else:
+            item_top = top[:-2] if top.endswith("[]") else top
+            if row.get("required") and item_top not in required:
+                required.append(item_top)
+            if direct == "fields.paper_definitions[].question_blueprint":
+                properties[item_top] = {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["question_blueprint"],
+                        "properties": {
+                            "question_blueprint": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": deepcopy(_EXAM_QUESTION_BLUEPRINT_ROW_SCHEMA),
+                            },
+                        },
+                    },
+                }
     return {
         "type": "object",
         "additionalProperties": False,

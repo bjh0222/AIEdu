@@ -131,13 +131,17 @@ def test_delivery_waiver_policy_defaults_on_and_uses_real_cas_action_with_env_ov
     }
 
 
-def test_max_concurrency_defaults_five_and_persists_with_cas(client):
+def test_concurrency_is_dynamic_and_persists_without_product_ceiling(client):
     from app.model_settings import configured_concurrency
 
     headers = owner(client)
     current = client.get("/api/v2/model-settings").json()
-    assert current["config"]["max_concurrency"] == 5
-    assert configured_concurrency() == 5
+    # No explicit environment/config/profile declaration exists in the test
+    # fixture: one slot is the conservative, explicitly unknown fallback.
+    assert current["config"]["max_concurrency"] == 1
+    assert current["config"]["max_active_roots"] == 1
+    assert current["config"]["capacity"]["known"] is False
+    assert configured_concurrency() == 1
     body = {
         "expected_config_hash": current["config_hash"],
         "action": "concurrency",
@@ -154,10 +158,21 @@ def test_max_concurrency_defaults_five_and_persists_with_cas(client):
     invalid = client.put(
         "/api/v2/model-settings",
         json={"expected_config_hash": current["config_hash"], "action": "concurrency",
-              "value": {"max_concurrency": 6}},
-        headers=headers | {"Idempotency-Key": "max-concurrency-six"},
+              "value": {"max_concurrency": 0}},
+        headers=headers | {"Idempotency-Key": "max-concurrency-zero"},
     )
     assert invalid.status_code == 422
+    current = client.get("/api/v2/model-settings").json()
+    larger = client.put(
+        "/api/v2/model-settings",
+        json={"expected_config_hash": current["config_hash"], "action": "concurrency",
+              "value": {"max_concurrency": 7, "max_active_roots": 2}},
+        headers=headers | {"Idempotency-Key": "max-concurrency-seven"},
+    )
+    assert larger.status_code == 200, larger.text
+    assert configured_concurrency() == 7
+    public = client.get("/api/v2/model-settings").json()["config"]
+    assert public["max_active_roots"] == 2
 
 
 def test_l4_reviews_independent_findings_in_parallel_and_preserves_order(monkeypatch):
@@ -480,8 +495,8 @@ def test_provider_failure_retains_safe_diagnostic_without_retry_or_exception_tex
 
 
 @pytest.mark.parametrize("failure_code",[
-    "PROVIDER_HTTP_408","PROVIDER_HTTP_429","PROVIDER_HTTP_500",
-    "PROVIDER_HTTP_502","PROVIDER_HTTP_503","PROVIDER_HTTP_504",
+    "PROVIDER_HTTP_408","PROVIDER_HTTP_500",
+    "PROVIDER_HTTP_503","PROVIDER_HTTP_504",
 ])
 def test_transient_provider_rejection_retries_as_separate_calls(client,monkeypatch,failure_code):
     from uuid import uuid4

@@ -149,3 +149,31 @@ describe("ReaderScreen", () => {
     await waitFor(() => expect(HTMLElement.prototype.scrollTo).toHaveBeenCalled());
   });
 });
+
+  it("shows every chapter and section in the whole-tutorial table of contents", async () => {
+    setViewport(390, 844);
+    const onChapterSelect = vi.fn();
+    render(
+      <ReaderScreen
+        document={{
+          id: "unit-1",
+          title: "第一章",
+          markdown: "# 第一章\n\n## 第一节\n\n内容",
+          activeChapterId: "unit-1",
+          chapters: [
+            { id: "unit-1", title: "第一章", markdown: "# 第一章\n\n## 第一节\n\n内容" },
+            { id: "unit-2", title: "第二章", markdown: "# 第二章\n\n## 第二节\n\n内容" },
+          ],
+        }}
+        onChapterSelect={onChapterSelect}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "目录" }));
+    const dialog = screen.getByRole("dialog", { name: "目录" });
+    expect(within(dialog).getByText("第一章")).toBeInTheDocument();
+    expect(within(dialog).getByText("第二章")).toBeInTheDocument();
+    expect(within(dialog).getByText("第一节")).toBeInTheDocument();
+    expect(within(dialog).getByText("第二节")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByText("第二节"));
+    expect(onChapterSelect).toHaveBeenCalledWith("unit-2", "第二节");
+  });

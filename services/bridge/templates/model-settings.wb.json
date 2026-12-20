@@ -1,0 +1,36 @@
+{
+  "active_id": "wb-bridge",
+  "profiles": [
+    {
+      "id": "wb-bridge",
+      "name": "WorkBuddy 桥接",
+      "base_url": "http://127.0.0.1:8787/v1",
+      "model": "wb-bridge",
+      "api_key": "",
+      "timeout": 5400,
+      "read_timeout": 5400,
+      "temperature": 0.3,
+      "json_mode": true,
+      "model_family": "workbuddy-bridge",
+      "output_limit_tokens": null
+    }
+  ],
+  "user_profile": "",
+  "independent_eval": {
+    "enabled": false,
+    "api_key": ""
+  },
+  "delivery_policy": {
+    "auto_waiver_enabled": true
+  },
+  "max_concurrency": 1,
+  "model_roles": {
+    "generation": "wb-bridge",
+    "repair": "wb-bridge",
+    "understanding": "wb-bridge",
+    "planning": "wb-bridge",
+    "knowledge": "wb-bridge",
+    "review": "wb-bridge",
+    "chat": "wb-bridge"
+  }
+}

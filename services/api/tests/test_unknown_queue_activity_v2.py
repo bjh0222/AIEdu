@@ -97,7 +97,9 @@ def test_dispatcher_uses_active_provider_predicate(client, monkeypatch):
     assert executed == []
 
 
-def test_stale_stop_releases_authorized_but_preserves_sent(client):
+def test_stale_stop_marks_sent_unknown_and_releases_authorized(client, monkeypatch):
+    monkeypatch.setenv("AIEDU_PROVIDER_CONCURRENCY", "2")
+    monkeypatch.setenv("AIEDU_MAX_ACTIVE_ROOTS", "2")
     from app.v2.runtime import (
         authorize_call,
         claim_root,
@@ -129,10 +131,20 @@ def test_stale_stop_releases_authorized_but_preserves_sent(client):
     with write() as db:
         released = reconcile_stale_jobs(db, now=time.time() + 120)
     assert released[0]["preserved_sent_call_ids"] == [sent]
+    assert released[0]["unknown_call_ids"] == [sent]
+    assert released[0]["error_code"] == "WORKER_LEASE_EXPIRED"
     with write() as db:
         assert db.get(CallDispatch, authorized).status == "not_sent"
-        assert db.get(CallDispatch, sent).status == "sent"
-        assert job(db, run["run_id"]).status == "interrupted"
+        orphan = db.get(CallDispatch, sent)
+        assert orphan.status == "unknown"
+        assert orphan.outcome == "unknown"
+        assert orphan.receipt_json
+        interrupted = job(db, run["run_id"])
+        assert interrupted.status == "interrupted"
+        assert interrupted.error_code == "WORKER_LEASE_EXPIRED"
+        diagnostics = load(interrupted.state_json)["worker_error_diagnostics"]
+        assert diagnostics["code"] == "WORKER_LEASE_EXPIRED"
+        assert diagnostics["remote_outcome"] == "unknown"
 
 
 def test_unknown_snapshot_exposes_six_hour_warning_without_automatic_action(client):

@@ -40,6 +40,82 @@ def test_publish_idempotency_compares_content_quality_and_base(client):
         publish(run["run_id"], "worker", lease["epoch"], units, report | {"quality_status": "passed"}, "publication")
 
 
+def test_worker_publication_identity_is_scoped_by_base_version_not_payload():
+    from app.v2.worker import publication_operation_id
+
+    first = publication_operation_id("run", "u1", "base-a")
+    second = publication_operation_id("run", "u1", "base-a")
+    other_base = publication_operation_id("run", "u1", "base-b")
+    other_scope = publication_operation_id("run", "u2", "base-a")
+    assert first == second
+    assert first != other_base
+    assert first != other_scope
+
+
+def test_implicit_provider_fallback_scope_distinguishes_payloads(monkeypatch):
+    from types import SimpleNamespace
+    from app.v2 import inference
+
+    profiles = [
+        SimpleNamespace(llm_profile_id="review-a"),
+        SimpleNamespace(llm_profile_id="review-b"),
+    ]
+    seen = []
+
+    monkeypatch.setattr(inference, "_invoke_candidates", lambda role, profile: profiles)
+    monkeypatch.setattr(inference, "_quota_failed_profile_ids_for_run", lambda run_id: set())
+
+    def fake_invoke_once(*args, **kwargs):
+        seen.append(kwargs["key"])
+        return {}, {"call_id": f"call-{len(seen)}"}
+
+    monkeypatch.setattr(inference, "_invoke_once", fake_invoke_once)
+
+    kwargs = {
+        "stage": "item_correctness",
+        "unit_id": "unit-a",
+        "system": "review this group",
+        "role": "review",
+        "output_schema": {"items": "review rows"},
+        "entries": [],
+    }
+    inference.invoke("run", "worker", 1, {}, data={"items": ["group-a"]}, **kwargs)
+    inference.invoke("run", "worker", 1, {}, data={"items": ["group-b"]}, **kwargs)
+    inference.invoke("run", "worker", 1, {}, data={"items": ["group-a"]}, **kwargs)
+
+    assert len(seen) == 3
+    assert seen[0] != seen[1]
+    assert seen[0] == seen[2]
+
+
+def test_publish_base_scope_allows_new_version_and_rejects_same_base_content_change(client):
+    from app.v2.contracts import DomainError, sha
+    from app.v2.runtime import claim_root, publish
+    from app.v2.worker import publication_operation_id
+
+    created, run = queued(client)
+    lease = claim_root(run["run_id"], "worker")
+    units = [{"unit_id": str(uuid4()), "body": "same", "content_hash": sha("same")}]
+    quality = {"quality_status": "needs_review"}
+
+    first = publish(
+        run["run_id"], "worker", lease["epoch"], units, quality,
+        publication_operation_id(run["run_id"], "unit-a", None), base_version=None,
+    )
+    second = publish(
+        run["run_id"], "worker", lease["epoch"], units, quality,
+        publication_operation_id(run["run_id"], "unit-a", first), base_version=first,
+    )
+    assert second != first
+
+    changed = [{"unit_id": units[0]["unit_id"], "body": "changed", "content_hash": sha("changed")}]
+    with pytest.raises(DomainError, match="IDEMPOTENCY_CONFLICT"):
+        publish(
+            run["run_id"], "worker", lease["epoch"], changed, quality,
+            publication_operation_id(run["run_id"], "unit-a", first), base_version=first,
+        )
+
+
 def test_partial_plan_and_missing_injection_never_satisfy_coverage():
     from app.v2.quality import check_snapshot, compile_plan
     from app.v2.contracts import sha

@@ -197,7 +197,7 @@ def test_minimum_single_slot_length_failure_never_returns_final(monkeypatch):
     assert exc.value.details["call_id"] == "failed-single"
     assert exc.value.details["failure_diagnostics"]["finish_reason"] == "length"
 
-def test_blueprint_human_decision_never_enters_contract_correction(monkeypatch):
+def test_blueprint_correction_required_enters_current_unit_contract_correction(monkeypatch):
     import app.v2.generation_tools as tools
     import app.v2.inference as inference
     import app.v2.planning as planning
@@ -210,25 +210,39 @@ def test_blueprint_human_decision_never_enters_contract_correction(monkeypatch):
         }, {"calls": [{"call_id": "blueprint-1"}], "receipts": []}
 
     correction_calls = []
+    validations = 0
 
     def correction_invoke(*args, **kwargs):
         correction_calls.append(kwargs)
-        raise AssertionError("contract correction must not run for a human blueprint decision")
+        slots = kwargs["data"]["original_task"]["output_batch"]["slots"]
+        return {"items": [item_for(slot, index + 1) for index, slot in enumerate(slots)]}, {
+            "call_id": "correction-1", "request_hash": "correction-hash",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "usage_source": "provider"},
+        }
 
     def validate_blueprint_execution(*args, **kwargs):
-        raise DomainError("BLUEPRINT_REQUIRES_HUMAN_DECISION", 409)
+        nonlocal validations
+        validations += 1
+        if validations == 1:
+            raise DomainError(
+                "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED", 409,
+                correction_scope={"scope": "current_unit"}, decision_id="d1",
+            )
+        return {"status": "compliant", "deviations": []}
 
     monkeypatch.setattr(tools, "generation_with_sources", generation_with_sources)
     monkeypatch.setattr(inference, "invoke", correction_invoke)
     monkeypatch.setattr(planning, "validate_blueprint_execution", validate_blueprint_execution)
-    with pytest.raises(DomainError) as exc:
-        generate_batched_item_unit(
-            "run", "worker", 1, {"plan": {"blueprint": {"status": "draft"}}, "execution_policy": {}},
-            planned_item(quantity=1), messages(), output_schema(), {"entries": []},
-            SimpleNamespace(llm_model="fixture"), None,
-        )
-    assert exc.value.code == "BLUEPRINT_REQUIRES_HUMAN_DECISION"
-    assert correction_calls == []
+    items, _, _, audit, _ = generate_batched_item_unit(
+        "run", "worker", 1, {"plan": {"blueprint": {"status": "draft"}}, "execution_policy": {}},
+        planned_item(quantity=1), messages(), output_schema(), {"entries": []},
+        SimpleNamespace(llm_model="fixture"), None,
+    )
+    assert len(items) == 1
+    assert len(correction_calls) == 1
+    assert correction_calls[0]["data"]["validation_error"]["code"] == "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED"
+    assert "never require a human decision" in correction_calls[0]["system"]
+    assert audit["batches"][0]["calls"][-1]["call_id"] == "correction-1"
 
 def test_adaptive_blueprint_forms_are_bound_per_slot(monkeypatch):
     import app.v2.generation_tools as tools
@@ -264,6 +278,52 @@ def test_adaptive_blueprint_forms_are_bound_per_slot(monkeypatch):
     expected_forms = ["constructed_response", "judgement", "choice"]
     assert [slot["question_form"] for call in calls for slot in call] == expected_forms
     assert [item["question_form"] for item in items] == expected_forms
+    assert audit["coverage_assembly"]["status"] == "accepted"
+
+
+def test_explicit_blueprint_ids_are_slot_bound_and_projected(monkeypatch):
+    import app.v2.generation_tools as tools
+
+    monkeypatch.setenv("AIEDU_BATCH_MAX_SLOTS", "4")
+    plan = planned_item(quantity=2)
+    plan["teaching_arrangement"]["question_blueprint"] = [
+        {"group": f"B3-EX-{index:02d}", "question_form": "constructed_response", "quantity": 1}
+        for index in range(1, 3)
+    ]
+    calls = []
+
+    def generation_with_sources(*args, **kwargs):
+        slots = kwargs["data"]["output_batch"]["slots"]
+        calls.append(slots)
+        items = []
+        for slot in reversed(slots):
+            item = item_for(slot, len(items) + 1)
+            item["blueprint_id"] = slot["blueprint_id"]
+            item["difficulty_basis"] = {
+                "prerequisites": ["synthetic prerequisite"],
+                "cognitive_operations": ["construct a route"],
+                "nonroutine_operations": ["select a non-routine route"],
+                "concept_interactions": ["combine two concepts"],
+                "dependency_depth": 3,
+                "rationale": "the item requires a multi-step construction",
+            }
+            items.append(item)
+        return {"items": items}, {
+            "call_id": "blueprint-id-batch", "request_hash": "blueprint-id-hash",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "usage_source": "provider"},
+        }, {"calls": [], "receipts": []}
+
+    monkeypatch.setattr(tools, "generation_with_sources", generation_with_sources)
+    items, body, _, audit, _ = generate_batched_item_unit(
+        "run", "worker", 1, {"plan": {}, "execution_policy": {}}, plan,
+        messages(), output_schema(), {"entries": []}, SimpleNamespace(llm_model="fixture"), None,
+    )
+    assert [slot["blueprint_id"] for call in calls for slot in call] == [
+        "B3-EX-01", "B3-EX-02",
+    ]
+    assert [item["blueprint_id"] for item in items] == ["B3-EX-01", "B3-EX-02"]
+    assert "[B3-EX-01]" not in body and "[B3-EX-02]" not in body
+    assert "B3-EX-01" not in body and "B3-EX-02" not in body
     assert audit["coverage_assembly"]["status"] == "accepted"
 
 

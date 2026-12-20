@@ -501,6 +501,12 @@ class OpenAICompatibleProvider:
         self.max_tokens = int(getattr(settings, "llm_max_tokens", 0) or 0)
         self.thinking = getattr(settings, "llm_thinking", None)
         self.reasoning_effort = getattr(settings, "llm_reasoning_effort", None)
+        # local_cli 传输（S12）：cli://<backend> 形态的 base_url 走本地账号 CLI。
+        # 默认 http 时所有新属性为 None/缺省，行为与历史版本逐字节一致。
+        self.transport = getattr(settings, "llm_transport", "http") or "http"
+        self.cli_command = getattr(settings, "llm_cli_command", None)
+        self.cli_provider_id = getattr(settings, "llm_cli_provider_id", None)
+        self.cli_workspace_dir = getattr(settings, "llm_cli_workspace_dir", None)
 
     def _headers(self) -> dict:
         headers = {"Content-Type": "application/json"}
@@ -534,6 +540,12 @@ class OpenAICompatibleProvider:
     def _post(
         self, messages: list[dict], json_mode: bool, response_format: dict | None = None
     ) -> tuple[str, int, dict[str, Any] | None, str]:
+        if self.transport == "local_cli":
+            # S12 零 key 订阅通道：本地账号 CLI 后端（zcode app-server / codex exec）。
+            # 失败映射与 http 分支同语义（429/401/5xx/unknown），由 transports 统一实现。
+            from .transports import local_cli_post
+
+            return local_cli_post(self, messages, response_format)
         url = f"{self.base_url}/chat/completions"
         payload = {
             "model": self.model,

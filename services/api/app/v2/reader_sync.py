@@ -426,11 +426,29 @@ def pair_device(payload: PairDeviceRequest):
         }
 
 
+def _etag_candidates(value: str) -> set[str]:
+    candidates: set[str] = set()
+    for raw in value.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if item == "*":
+            candidates.add("*")
+            continue
+        weak = item[:2].lower() == "w/"
+        token = item[2:].strip() if weak else item
+        candidates.add(token)
+        if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+            candidates.add(token[1:-1])
+    return candidates
+
+
 @router.get("/sync")
 def sync_snapshot(request: Request, _: ReaderDevice = Depends(reader_device)):
     payload = build_snapshot()
     etag = '"' + payload["snapshot_id"] + '"'
-    if request.headers.get("if-none-match") == etag:
+    candidates = _etag_candidates(request.headers.get("if-none-match", ""))
+    if "*" in candidates or etag in candidates or payload["snapshot_id"] in candidates:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private,no-cache"})
     return JSONResponse(payload, headers={"ETag": etag, "Cache-Control": "private,no-cache"})
 

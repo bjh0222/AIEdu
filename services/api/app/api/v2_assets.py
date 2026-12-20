@@ -161,16 +161,19 @@ def compatibility():
 @router.get("/model-settings")
 def models():
     from ..model_settings import public_config,read_config
-    from ..v2.model_roles import public_roles,public_workflow_roles,role_config,workflow_assignments
+    from ..v2.model_roles import public_roles,public_workflow_roles,role_config,workflow_assignments,workflow_role_fallbacks
     config = public_config()
     saved = read_config()
     available,assignments = role_config()
     workflows = workflow_assignments(saved)
+    fallbacks = workflow_role_fallbacks(saved)
     choices = [{"id":p["id"],"name":p.get("name",p["id"]),"model":p.get("model"),"model_family":p.get("model_family","unknown")} for p in available.values()]
     return {"config":config,"config_hash":digest({"config":config,"roles":assignments,"workflow_roles":workflows,
+                                                   "workflow_role_fallbacks":fallbacks,
                                                    "choices":choices,"revision":saved.get("v2_revision",0)}),
             "roles":public_roles(),"role_assignments":assignments,"role_profiles":choices,
-            "workflow_roles":public_workflow_roles(),"workflow_role_assignments":workflows}
+            "workflow_roles":public_workflow_roles(),"workflow_role_assignments":workflows,
+            "workflow_role_fallbacks":fallbacks}
 
 
 class ConfigWrite(Contract):
@@ -240,11 +243,37 @@ def configure_models(payload:ConfigWrite,key=Depends(action_key)):
                 if value is None:
                     merged.pop(key, None)
             config["workflow_roles"] = merged
+        elif payload.action == "workflow_role_fallbacks":
+            from ..v2.model_roles import WORKFLOW_ROLE_GROUPS
+            available,_ = role_config()
+            chains = payload.value
+            if set(chains) - set(WORKFLOW_ROLE_GROUPS):
+                raise DomainError("MODEL_ROLE_INVALID",422)
+            normalized = {}
+            for group, profile_ids in chains.items():
+                if profile_ids is None:
+                    normalized[group] = []
+                    continue
+                if not isinstance(profile_ids, list):
+                    raise DomainError("MODEL_ROLE_INVALID",422)
+                if any(not isinstance(profile_id, str) or profile_id not in available
+                       for profile_id in profile_ids):
+                    raise DomainError("MODEL_ROLE_INVALID",422)
+                normalized[group] = list(dict.fromkeys(profile_ids))
+            config["workflow_role_fallbacks"] = normalized
         elif payload.action == "concurrency":
-            value = payload.value.get("max_concurrency")
-            if type(value) is not int or not 1 <= value <= 5:
+            values = payload.value
+            if not values or set(values) - {"max_concurrency", "max_active_roots"}:
                 raise DomainError("CONCURRENCY_INVALID", 422)
-            config["max_concurrency"] = value
+            # Capacity is provider/key-specific. The backend validates a positive
+            # integer but deliberately does not encode one product-wide ceiling.
+            for name in ("max_concurrency", "max_active_roots"):
+                if name not in values:
+                    continue
+                value = values[name]
+                if type(value) is not int or value < 1:
+                    raise DomainError("CONCURRENCY_INVALID", 422)
+                config[name] = value
         elif payload.action == "delivery_policy":
             if set(payload.value) - {"auto_waiver_enabled"}:
                 raise DomainError("MODEL_CONFIG_ACTION_INVALID", 422)

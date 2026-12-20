@@ -125,6 +125,9 @@ def test_pairing_sync_snapshot_etag_material_and_revoke(client):
     assert int(etag[1:-1], 16) >= 0
     replay = client.get("/api/v2/reader/sync", headers=auth | {"If-None-Match": etag})
     assert replay.status_code == 304
+    for variant in (etag[1:-1], f"W/{etag}", f"W/{etag[1:-1]}", f"{etag}, {etag}"):
+        conditional = client.get("/api/v2/reader/sync", headers=auth | {"If-None-Match": variant})
+        assert conditional.status_code == 304, variant
 
     text = client.get("/api/v2/reader/materials/material-sync/text", headers=auth)
     assert text.status_code == 200

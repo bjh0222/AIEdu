@@ -519,6 +519,77 @@ def test_A0_repairs_incomplete_research_strategy_once_with_bounded_contract_call
     assert correction["corrected_call_id"] == "A0-corrected"
 
 
+def test_generation_contract_correction_scope_locks_unit_quantity_and_blueprints():
+    from app.v2.adaptive_format import LAYOUT
+    from app.v2.contracts import DomainError
+    from app.v2.worker import generation_contract_correction_scope
+
+    planned = {
+        "unit_id": "unit-frozen",
+        "artifact_role": "exercise",
+        "format_contract": LAYOUT,
+        "teaching_arrangement": {
+            "quantity": 2,
+            "question_blueprint": [
+                {"group": "LA-B01-LS-01", "question_form": "constructed_response", "quantity": 1},
+                {"group": "LA-B01-LS-02", "question_form": "constructed_response", "quantity": 1},
+            ],
+        },
+    }
+    scope = generation_contract_correction_scope(planned, is_items=True)
+    assert scope["unit_id"] == "unit-frozen"
+    assert scope["required_quantity"] == 2
+    assert scope["required_blueprint_ids"] == ["LA-B01-LS-01", "LA-B01-LS-02"]
+    assert scope["scope_policy"] == "CURRENT_UNIT_ONLY_NO_CROSS_UNIT_EXPANSION"
+
+    ambiguous = deepcopy(planned)
+    ambiguous["teaching_arrangement"]["quantity"] = 1
+    with pytest.raises(DomainError, match="GENERATION_CONTRACT_CORRECTION_SCOPE_INVALID"):
+        generation_contract_correction_scope(ambiguous, is_items=True)
+
+
+def test_generation_contract_correction_scope_carries_blueprint_topic_mapping():
+    from app.v2.adaptive_format import LAYOUT
+    from app.v2.worker import generation_contract_correction_instruction, generation_contract_correction_scope
+
+    planned = {
+        "unit_id": "unit-topic-variant",
+        "artifact_role": "exercise",
+        "format_contract": LAYOUT,
+        "generation_requirements": ["Every item requires literal LA-QUESTION-META."],
+        "teaching_arrangement": {
+            "quantity": 2,
+            "question_blueprint": [
+                {
+                    "group": "LA-B01-ES-08",
+                    "question_form": "constructed_response",
+                    "quantity": 1,
+                    "topic_id": "ES-01",
+                    "difficulty_basis": {"topic_id": "ES-01"},
+                },
+                {
+                    "group": "LA-B01-ES-09",
+                    "question_form": "constructed_response",
+                    "quantity": 1,
+                    "topic_id": "ES-03",
+                    "difficulty_basis": {"topic_id": "ES-03"},
+                },
+            ],
+        },
+    }
+    scope = generation_contract_correction_scope(planned, is_items=True)
+    assert scope["schema_version"] == "aiedu.generation-contract-correction-scope.v2"
+    assert scope["allowed_topic_ids"] == ["ES-01", "ES-03"]
+    assert scope["expected_blueprint_topics"] == [
+        {"blueprint_id": "LA-B01-ES-08", "topic_id": "ES-01", "space": "euclidean_space"},
+        {"blueprint_id": "LA-B01-ES-09", "topic_id": "ES-03", "space": "euclidean_space"},
+    ]
+    assert scope["topic_policy"] == "EXACT_BLUEPRINT_TO_FROZEN_TOPIC_MAPPING"
+    instruction = generation_contract_correction_instruction(scope)
+    assert "LA-B01-ES-08" in instruction and "ES-01" in instruction
+    assert "Never infer topic_id from a blueprint suffix" in instruction
+
+
 def test_B_repairs_invalid_body_contract_once_and_records_new_call(client, monkeypatch):
     from types import SimpleNamespace
     from app.v2 import inference, generation_tools as g, worker
@@ -574,6 +645,11 @@ def test_B_repairs_incomplete_item_contract_once_without_replacing_valid_answer(
     planned = deepcopy(state["plan"]["units"][0]) | {
         "artifact_role": "exercise", "format_contract": None,
     }
+    planned["teaching_arrangement"] = {
+        **(planned.get("teaching_arrangement") or {}),
+        "quantity": 1,
+        "question_blueprint": [],
+    }
     initial = {"items": [{
         "stem_markdown": "计算 1+1。", "answer": {"final": "", "reasoning": ""},
     }]}
@@ -597,6 +673,98 @@ def test_B_repairs_incomplete_item_contract_once_without_replacing_valid_answer(
     assert unit["items"][0]["answer"]["final"] == "2"
     assert corrections[0]["data"]["validation_error"]["code"] == "ITEM_ANSWER_INCOMPLETE"
     assert corrections[0]["data"]["previous_output_untrusted"] == initial
+    assert corrections[0]["data"]["correction_scope"]["unit_id"] == planned["unit_id"]
+    assert corrections[0]["data"]["correction_scope"]["required_quantity"] == 1
+    assert "Do not import, merge, copy, regenerate" in corrections[0]["system"]
+    assert "Return exactly 1 item objects" in corrections[0]["system"]
+
+
+def test_B_generation_correction_failure_records_scope_and_candidate_identities(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.v2 import inference, generation_tools as g, worker
+    from app.v2.contracts import DomainError
+    from app.v2.adaptive_format import LAYOUT
+
+    rid, epoch = queued(client, monkeypatch, research=False)
+    monkeypatch.setattr(
+        inference, "invoke",
+        lambda *args, **kw: (proposal(state_of(rid)), {"call_id": "A-for-scope-repair"}),
+    )
+    worker.resolve_run_intent(rid, "A-source-fixture", epoch)
+    state = state_of(rid)
+    planned = deepcopy(state["plan"]["units"][0]) | {
+        "artifact_role": "exercise",
+        "format_contract": LAYOUT,
+        "teaching_arrangement": {
+            "quantity": 2,
+            "question_blueprint": [
+                {"group": "LA-B01-LS-01", "question_form": "constructed_response", "quantity": 1},
+                {"group": "LA-B01-LS-02", "question_form": "constructed_response", "quantity": 1},
+            ],
+        },
+        "output_design": {
+            "mode": "exercise",
+            "question_form": "constructed_response_only",
+            "difficulty_target": None,
+            "answer_placement": "unit_end",
+            "explanation_policy": "full",
+        },
+    }
+
+    def item(blueprint, stem):
+        return {
+            "question_form": "constructed_response",
+            "blueprint_id": blueprint,
+            "stem_markdown": stem,
+            "difficulty_basis": {
+                "prerequisites": ["线性空间"],
+                "cognitive_operations": ["构造证明"],
+                "nonroutine_operations": ["选择合适分解"],
+                "concept_interactions": ["基与线性映射"],
+                "dependency_depth": 2,
+                "rationale": "需要多步推理并连接两个概念。",
+            },
+            "answer": {"final": "答案", "reasoning": "完整推导", "display_reasoning": ""},
+        }
+
+    initial = {"items": [item("LA-B01-LS-01", "初始只给一题。")]}
+    corrected = {"items": [
+        item("LA-B01-LS-02", "错误扩题一。"),
+        item("LA-B01-LS-03", "错误扩题二。"),
+    ]}
+
+    def generate(*args, **kw):
+        return initial, {"call_id": "B-initial-scope", "usage": None}, {"receipts": []}
+
+    corrections = []
+    def invoke(*args, **kw):
+        corrections.append(deepcopy(kw))
+        return corrected, {"call_id": "B-corrected-scope", "usage": None, "request_hash": "scope-hash"}
+
+    monkeypatch.setattr(g, "generation_with_sources", generate)
+    monkeypatch.setattr(inference, "invoke", invoke)
+    profile = SimpleNamespace(
+        llm_model="deepseek-flash", llm_base_url="https://api.deepseek.com/v1",
+        llm_model_family="deepseek", llm_thinking="enabled", llm_reasoning_effort="high",
+        llm_api_key="", llm_timeout=10, llm_temperature=None, llm_json_mode=True, llm_max_tokens=64,
+    )
+    with pytest.raises(DomainError) as caught:
+        worker.generate_planned_unit(rid, "A-source-fixture", epoch, state, planned, [], [], profile)
+    error = caught.value
+    assert error.code == "GENERATION_CONTRACT_CORRECTION_INVALID"
+    assert error.details["unit_id"] == planned["unit_id"]
+    assert error.details["correction_scope"]["required_quantity"] == 2
+    assert error.details["correction_scope"]["required_blueprint_ids"] == [
+        "LA-B01-LS-01", "LA-B01-LS-02",
+    ]
+    assert error.details["corrected_error"]["code"] == "GENERATION_CONTRACT_CORRECTION_BLUEPRINT_MISMATCH"
+    assert error.details["initial_output"]["item_count"] == 1
+    assert error.details["corrected_output"]["item_count"] == 2
+    assert error.details["corrected_output"]["blueprint_ids"] == [
+        "LA-B01-LS-02", "LA-B01-LS-03",
+    ]
+    assert corrections[0]["data"]["correction_scope"]["unit_id"] == planned["unit_id"]
+    assert "current unit_id" in corrections[0]["system"]
 
 
 def test_source_package_rejects_tampering_and_excludes_model_judgements():

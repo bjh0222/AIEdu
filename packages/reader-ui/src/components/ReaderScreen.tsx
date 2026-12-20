@@ -51,6 +51,7 @@ export interface ReaderScreenProps {
   onAddBookmark?: (draft: ReaderBookmarkDraft) => void;
   onRemoveBookmark?: (bookmark: ReaderBookmark) => void;
   onBookmarkOpen?: (bookmark: ReaderBookmark) => void;
+  onChapterSelect?: (chapterId: string, headingId?: string) => void;
   onPreviousChapter?: () => void;
   onNextChapter?: () => void;
   previousChapterLabel?: string;
@@ -144,6 +145,7 @@ export function ReaderScreen({
   onAddBookmark,
   onRemoveBookmark,
   onBookmarkOpen,
+  onChapterSelect,
   onPreviousChapter,
   onNextChapter,
   previousChapterLabel,
@@ -159,6 +161,13 @@ export function ReaderScreen({
 }: ReaderScreenProps) {
   const layout = useLayoutMode();
   const headings = useMemo(() => extractHeadings(document.markdown), [document.markdown]);
+  const bookChapters = useMemo(() => {
+    if (!document.chapters || document.chapters.length <= 1) return undefined;
+    return document.chapters.map((chapter) => ({
+      ...chapter,
+      headings: chapter.headings?.length ? chapter.headings : extractHeadings(chapter.markdown),
+    }));
+  }, [document.chapters]);
   const [internalSettings, setInternalSettings] = useState<ReaderSettings>(() =>
     normalizeReaderSettings({ ...DEFAULT_READER_SETTINGS, ...defaultSettings, ...settings }),
   );
@@ -356,6 +365,19 @@ export function ReaderScreen({
     window.requestAnimationFrame(() => scrollToHeading(headingId));
   };
 
+  const selectChapterHeading = (chapterId: string, headingId?: string) => {
+    setOverlayPanel(null);
+    if (chapterId === document.activeChapterId) {
+      if (headingId) {
+        window.requestAnimationFrame(() => scrollToHeading(headingId));
+      } else {
+        scrollRef.current?.scrollTo?.({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      }
+      return;
+    }
+    onChapterSelect?.(chapterId, headingId);
+  };
+
   const selectSearchResult = (result: ReaderSearchResult) => {
     setOverlayPanel(null);
     setHighlightQuery(searchQuery);
@@ -442,6 +464,9 @@ export function ReaderScreen({
           headings={headings}
           activeHeadingId={activeHeadingId}
           onSelect={(heading) => selectHeading(heading.id)}
+          chapters={bookChapters}
+          activeChapterId={document.activeChapterId ?? null}
+          onSelectChapter={onChapterSelect ? selectChapterHeading : undefined}
           onClose={close}
           variant={variant}
           open

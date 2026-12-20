@@ -115,6 +115,23 @@ def _best_quote(text: Any, terms: Sequence[str], limit: int = 1600) -> str:
     return quote[:limit].strip()
 
 
+_CLAIM_STATEMENT_LIMIT = 800
+
+
+def _evidence_payload(*, source_id: str, quote: str, evidence_level: str, locator: str) -> dict:
+    return {
+        "evidence_id": "evidence:" + digest({
+            "source_id": source_id, "quote": quote, "locator": locator,
+        })[:24],
+        "source_id": source_id,
+        "quote": quote,
+        "quote_hash": sha(quote),
+        "locator": locator,
+        "evidence_level": evidence_level,
+        "status": "candidate",
+    }
+
+
 def _material_rows(materials: Sequence[Mapping[str, Any]] | None) -> list[dict]:
     rows = []
     for material in materials or []:
@@ -237,16 +254,17 @@ def _abstract_text(candidate: Mapping[str, Any]) -> str:
 def _candidate_hit(candidate: Mapping[str, Any], need: Any, terms: Sequence[str], index: str) -> dict | None:
     title = str(candidate.get("title") or "").strip()
     abstract = _abstract_text(candidate).strip()
-    quote = abstract or title
+    quote = (abstract or title).strip()[:_CLAIM_STATEMENT_LIMIT]
     if not quote:
         return None
-    statement = abstract or title
+    statement = quote
     urls = [candidate.get("url"), *(candidate.get("open_urls") or [])]
     url = next((item for item in urls if isinstance(item, str) and item.startswith("https://")), "")
     candidate_identity = str(candidate.get("candidate_id") or candidate.get("doi") or digest(candidate))
     level = "abstract" if abstract else "metadata"
+    source_id = "public:" + digest({"index": index, "candidate_id": candidate_identity})[:24]
     raw = {
-        "source_id": "public:" + digest({"index": index, "candidate_id": candidate_identity})[:24],
+        "source_id": source_id,
         "source_kind": "paper",
         "title": title,
         "url": url,
@@ -256,8 +274,11 @@ def _candidate_hit(candidate: Mapping[str, Any], need: Any, terms: Sequence[str]
         "text_hash": sha(quote),
         "access_level": level,
         "evidence_level": level,
-        "quote": quote[:1600],
-        "statement": statement[:1200],
+        "evidence": _evidence_payload(
+            source_id=source_id, quote=quote, evidence_level=level,
+            locator=f"index:{index}:candidate:{candidate_identity}",
+        ),
+        "statement": statement,
         "field_paths": [need.field_path],
         "scope": need.scope,
         "limitations": ["Index metadata/abstract only; not full-text or professional verification."],
@@ -279,12 +300,18 @@ def _candidate_urls(candidate: Mapping[str, Any]) -> list[str]:
 
 def _read_hit(result: Mapping[str, Any], need: Any, terms: Sequence[str], *, source_kind: str = "web_page") -> dict | None:
     text = result.get("text") if isinstance(result.get("text"), str) else ""
-    quote = _best_quote(text, terms)
+    quote = _best_quote(text, terms, limit=_CLAIM_STATEMENT_LIMIT)
     if not quote:
         return None
     host = urlsplit(str(result.get("final_url") or result.get("url") or "")).hostname or ""
+    source_id = str(result.get("source_id") or "")
+    char_start = text.find(quote)
+    if char_start < 0:
+        return None
+    byte_start = len(text[:char_start].encode("utf-8"))
+    locator = f"utf8:{byte_start}:{byte_start + len(quote.encode('utf-8'))}"
     raw = {
-        "source_id": str(result.get("source_id") or ""),
+        "source_id": source_id,
         "source_kind": source_kind,
         "title": host,
         "url": str(result.get("url") or ""),
@@ -294,13 +321,16 @@ def _read_hit(result: Mapping[str, Any], need: Any, terms: Sequence[str], *, sou
         "text_hash": str(result.get("text_hash") or ""),
         "access_level": "full_text",
         "evidence_level": "full_text",
-        "quote": quote,
+        "claim_type": "quotation",
+        "evidence": _evidence_payload(
+            source_id=source_id, quote=quote, evidence_level="full_text", locator=locator,
+        ),
         "statement": quote,
         "field_paths": [need.field_path],
         "scope": need.scope,
         "limitations": ["Extracted from a public page; not professionally verified."],
-        "confidence": "medium",
-        "locator": f"utf8:{0}:{len(quote.encode('utf-8'))}",
+        "confidence": "high",
+        "locator": locator,
     }
     return hit_from_raw(raw, need, default_source_kind=source_kind)
 
@@ -497,13 +527,28 @@ def _existing_reports(values: Sequence[Mapping[str, Any] | Any] | None) -> dict[
     return result
 
 
-def _default_register_research_report(report: dict):
+def _default_register_research_report(report: dict, *, domain_keys=None, scenes=None):
     from .knowledge_base import register_research_report
     parameters = inspect.signature(register_research_report).parameters
     argument = "report" if "report" in parameters or any(item.kind == inspect.Parameter.VAR_KEYWORD for item in parameters.values()) else (
         "report_data" if "report_data" in parameters else "payload"
     )
-    return _invoke_kb(register_research_report, {argument: report}, commit=True)
+    return _invoke_kb(
+        register_research_report,
+        {argument: report, "domain_keys": list(domain_keys or []), "scenes": list(scenes or [])},
+        commit=True,
+    )
+
+
+def _call_report_registration(function, *, report, domain_keys, scenes):
+    parameters = inspect.signature(function).parameters
+    accepts_kwargs = any(item.kind == inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+    kwargs = {"report": report}
+    if accepts_kwargs or "domain_keys" in parameters:
+        kwargs["domain_keys"] = list(domain_keys)
+    if accepts_kwargs or "scenes" in parameters:
+        kwargs["scenes"] = list(scenes)
+    return function(**kwargs)
 
 
 def _registration_summary(reports: Sequence[Any]) -> dict:
@@ -635,7 +680,12 @@ def run_research_pipeline(run_id: str, worker: str, epoch: int, state: Mapping[s
 
         if register and report.registration.status != "registered":
             try:
-                registered = register_report(report=deepcopy(report.model_dump(mode="json")))
+                registered = _call_report_registration(
+                    register_report,
+                    report=deepcopy(report.model_dump(mode="json")),
+                    domain_keys=domain_keys,
+                    scenes=scenes,
+                )
             except DomainError:
                 raise
             report = registration_with_report(report, registered)

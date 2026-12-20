@@ -5,7 +5,7 @@ mutate the knowledge base.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from ..db import SessionLocal
 from ..v2.knowledge_base import (
@@ -15,7 +15,7 @@ from ..v2.knowledge_base import (
     list_knowledge_assets,
     search_knowledge,
 )
-from ..v2.security import owner
+from ..v2.security import action_key, owner
 
 
 router = APIRouter(
@@ -23,6 +23,28 @@ router = APIRouter(
     tags=["knowledge.v2"],
     dependencies=[Depends(owner)],
 )
+
+
+@router.post("/report-imports", status_code=201)
+def report_imports(request: Request, payload: dict, key: str = Depends(action_key)):
+    """Controlled service-layer import of one or more vetted Research Reports.
+
+    The request body is the strict ``kb-bridge-batch.v1`` contract. Writes stay
+    inside the AI Edu ORM transaction and never accept direct DB paths.
+    """
+    from ..v2.knowledge_bridge import BridgeBatch, import_report_batch
+
+    batch = BridgeBatch.model_validate(payload)
+    with SessionLocal() as db:
+        return import_report_batch(db, batch, idempotency_key=key, operator="owner_session")
+
+
+@router.get("/report-imports/{receipt_id}")
+def report_import_receipt(receipt_id: str):
+    from ..v2.knowledge_bridge import get_import_receipt
+
+    with SessionLocal() as db:
+        return get_import_receipt(db, receipt_id)
 
 
 def _csv(value: str) -> list[str]:

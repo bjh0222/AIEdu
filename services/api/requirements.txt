@@ -12,3 +12,5 @@ defusedxml>=0.7.1,<1
 # DOCX/PPTX/PDF 转换：PyMuPDF / pymupdf4llm 为 AGPL-3.0 或 Artifex 商业双许可。
 pymupdf==2.1
 pymupdf4llm==2.1
+# Official Python MCP SDK for the standalone AI Edu stdio adapter.
+mcp==2.3.0

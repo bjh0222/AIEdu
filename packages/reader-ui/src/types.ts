@@ -32,6 +32,14 @@ export interface ReaderHeading {
   line: number;
 }
 
+/** A chapter/unit entry used by the whole-tutorial table of contents. */
+export interface ReaderDocumentChapter {
+  id: string;
+  title: string;
+  markdown: string;
+  headings?: ReaderHeading[];
+}
+
 export interface ReaderDocument {
   id: string;
   title: string;
@@ -41,6 +49,10 @@ export interface ReaderDocument {
   versionLabel?: string;
   statusLabel?: string;
   qualityLabel?: string;
+  /** When present, the TOC spans every chapter in the tutorial. */
+  chapters?: ReaderDocumentChapter[];
+  /** Stable id of the chapter currently rendered in the reader. */
+  activeChapterId?: string;
 }
 
 export interface ReaderPosition {

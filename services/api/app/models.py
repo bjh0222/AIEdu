@@ -921,6 +921,30 @@ class KBResearchReport(Base):
     created_at = Column(String(40), default=lambda: _now().isoformat(), index=True)
 
 
+class KBImportReceipt(Base):
+    __tablename__ = "kb_import_receipts"
+    __table_args__ = (
+        Index("uq_kb_import_receipts_idempotency", "idempotency_key", unique=True),
+        Index("ix_kb_import_receipts_report_hash", "report_hash"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    idempotency_key = Column(String(128), default="")
+    request_hash = Column(String(64), default="")
+    payload_sha256 = Column(String(64), default="")
+    report_id = Column(String(100), default="")
+    report_hash = Column(String(64), default="")
+    origin_task_id = Column(String(64), default="")
+    origin_run_id = Column(String(64), default="")
+    origin_artifact_sha256 = Column(String(64), default="")
+    origin_version_id = Column(String(64), default="")
+    operator = Column(String(100), default="")
+    receipt_json = Column(Text, default="{}")
+    before_summary_json = Column(Text, default="{}")
+    after_summary_json = Column(Text, default="{}")
+    created_at = Column(String(40), default=lambda: _now().isoformat(), index=True)
+
+
 class KBResearchReportLink(Base):
     __tablename__ = "kb_research_report_links"
     __table_args__ = (

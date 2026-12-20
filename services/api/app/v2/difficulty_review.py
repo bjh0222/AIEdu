@@ -320,7 +320,11 @@ def evaluate_difficulty(run_id, worker, epoch, state, units, version_id, provide
                 stopped.set()
             raise
 
-    concurrency = max(1, min(5, state.get("execution_policy", {}).get("check_concurrency", 1)))
+    concurrency_value = state.get("execution_policy", {}).get("check_concurrency", 1)
+    try:
+        concurrency = max(1, int(concurrency_value))
+    except (TypeError, ValueError):
+        concurrency = 1
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="difficulty-review") as pool:
         results = []
         # authorize_call admits at most one in-flight call per unit. Wave by

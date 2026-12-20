@@ -144,3 +144,48 @@ def test_post_planning_material_evidence_is_not_reopened_for_new_runs():
         "plan": {"units": []},
     }
     assert selected_material_evidence(state) is None
+
+def test_task_wide_difficulty_target_is_bound_to_item_unit():
+    from app.v2.contracts import DomainError, digest
+    from app.v2.planning import bind_unit_difficulty_targets, validate_self_contained_plan
+
+    target = {
+        "level": "high-difficulty comprehensive",
+        "minimum_nonroutine_operations": 1,
+        "minimum_concept_interactions": 2,
+        "minimum_dependency_depth": 2,
+        "rationale": "Requires a proof or construction across two prerequisite concepts.",
+        "empirical_status": "not_measured",
+    }
+    content = {
+        "output_design": {"difficulty_target": target},
+        "execution_contract": {
+            "must_follow": ["Produce one constructed-response task."],
+            "must_not": ["Do not add a true/false item."],
+            "completion_checks": ["Check the one task against the frozen target."],
+        },
+        "units": [{
+            "title": "Linear-space practice",
+            "artifact_role": "exercise",
+            "material_mapping": [],
+            "generation_requirements": ["Use two concept interactions."],
+            "knowledge_chain": [],
+        }],
+    }
+
+    bindings = bind_unit_difficulty_targets(content)
+
+    assert bindings == [{
+        "unit": "Linear-space practice",
+        "source": "output_design.difficulty_target",
+        "target_hash": digest(target),
+    }]
+    assert content["units"][0]["difficulty_target"] == target
+    validate_self_contained_plan(content, ["source-a"])
+
+    unbound = deepcopy(content)
+    unbound["units"][0].pop("difficulty_target")
+    unbound.pop("output_design")
+    assert bind_unit_difficulty_targets(unbound) == []
+    with pytest.raises(DomainError, match="UNIT_DIFFICULTY_TARGET_REQUIRED"):
+        validate_self_contained_plan(unbound, ["source-a"])

@@ -61,6 +61,10 @@ class Misconception(BaseModel):
 class QuestionBlueprint(BaseModel):
     model_config = ConfigDict(extra="forbid")
     group: str = Field(min_length=1)
+    # A topic is a frozen coverage identity, not a second blueprint number.
+    # Variant blueprints (for example *-08) must map back to one of the
+    # explicitly frozen topic IDs instead of inventing a new topic.
+    topic_id: str | None = Field(default=None)
     target: str = Field(min_length=1)
     question_form: Literal["constructed_response", "judgement", "choice"]
     quantity: int | None = Field(default=None, ge=0)
@@ -228,23 +232,523 @@ def _dedupe_text(values):
     return result
 
 
-def _validate_question_blueprints(profile_id, fields):
+def _merge_need_text(*values):
+    return " | ".join(_dedupe_text(values))
+
+
+_NEED_PRIORITY = {"background": 0, "useful": 1, "critical": 2}
+
+
+_CONTRACT_DRAFT_METADATA = ("field_resolution", "assumptions", "unresolved")
+
+
+def _promote_nested_contract_metadata(draft):
+    """Promote contract-level audit fields misplaced under A's free-form ``fields``.
+
+    The A model occasionally emits ``field_resolution``, ``assumptions`` and
+    ``unresolved`` inside ``fields`` even though those are beside it in the
+    frozen artifact-contract shape.  Moving only these known metadata keys is
+    deterministic and lossless; an actual profile field with the same name is
+    not present in any current extraction profile and remains rejected when
+    the schema later adds one.
+    """
+    fields = draft.get("fields")
+    if not isinstance(fields, dict):
+        return draft
+    for key in _CONTRACT_DRAFT_METADATA:
+        if key not in fields:
+            continue
+        nested = fields.pop(key)
+        current = draft.get(key)
+        if not isinstance(nested, list):
+            raise DomainError(
+                "TASK_INTENT_CONTRACT_METADATA_INVALID",
+                422,
+                fields=[key],
+                expected="array",
+            )
+        if current not in (None, [], {}):
+            if current != nested:
+                raise DomainError(
+                    "TASK_INTENT_CONTRACT_METADATA_CONFLICT",
+                    422,
+                    fields=[key],
+                )
+        else:
+            draft[key] = nested
+    return draft
+
+
+_BLUEPRINT_ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*-\d{2,}$")
+_BLUEPRINT_RANGE_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?P<prefix>[A-Za-z][A-Za-z0-9_.-]*?)-(?P<start>\d{2,})"
+    r"\s*(?:至|到|\.\.|…|—|–|~|～|through|to)\s*"
+    r"(?P=prefix)-(?P<end>\d{2,})(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
+
+# Topic IDs are short frozen coverage labels such as ``LS-01`` or ``ES-07``.
+# The negative lookarounds deliberately exclude the suffix of a blueprint ID
+# such as ``LA-B01-LS-08``; a blueprint suffix is not a topic statement.
+_TOPIC_TOKEN_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?P<topic>[A-Za-z]{1,12}-\d{2,})(?![A-Za-z0-9_-])"
+)
+_TOPIC_RANGE_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?P<prefix>[A-Za-z]{1,12})-(?P<start>\d{2,})"
+    r"\s*(?:至|到|\.\.|…|—|–|~|～|through|to)\s*"
+    r"(?:(?P=prefix)-)?(?P<end>\d{2,})(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+
+def _blueprint_identifier(row):
+    if isinstance(row, str):
+        value = row
+    elif isinstance(row, dict):
+        value = row.get("blueprint_id") or row.get("group") or row.get("group_id")
+    else:
+        value = None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _expected_blueprint_ids(raw_request):
+    text = str(raw_request or "")
+    topic_ids = set(_expected_topic_ids(text))
+    expected = []
+    for match in _BLUEPRINT_RANGE_PATTERN.finditer(text):
+        prefix = match.group("prefix")
+        start_text = match.group("start")
+        end_text = match.group("end")
+        start, end = int(start_text), int(end_text)
+        if end < start or end - start > 999:
+            raise DomainError(
+                "TASK_INTENT_QUESTION_BLUEPRINT_RANGE_INVALID", 422,
+                prefix=prefix, start=start_text, end=end_text,
+            )
+        width = max(len(start_text), len(end_text))
+        tokens = [f"{prefix}-{number:0{width}d}" for number in range(start, end + 1)]
+        # Topic coverage ranges (for example LS-01..LS-07) are not blueprint
+        # identities. Only ranges distinct from the frozen topic vocabulary
+        # participate in blueprint coverage.
+        expected.extend(token for token in tokens if token.upper() not in topic_ids)
+    # The request and frozen hard constraints commonly restate the same range.
+    # Coverage is a set obligation with multiplicity one, not a text-occurrence count.
+    return list(dict.fromkeys(expected))
+
+
+def _expected_topic_ids(raw_request):
+    """Extract explicit topic IDs without treating blueprint suffixes as topics."""
+    text = str(raw_request or "")
+    topics: list[str] = []
+    for match in _TOPIC_TOKEN_PATTERN.finditer(text):
+        topics.append(match.group("topic").upper())
+    for match in _TOPIC_RANGE_PATTERN.finditer(text):
+        prefix = match.group("prefix").upper()
+        start_text = match.group("start")
+        end_text = match.group("end")
+        start, end = int(start_text), int(end_text)
+        if end < start or end - start > 999:
+            continue
+        width = max(len(start_text), len(end_text))
+        topics.extend(f"{prefix}-{number:0{width}d}" for number in range(start, end + 1))
+    return list(dict.fromkeys(topics))
+
+
+def _topic_sequences_from_request(raw_request):
+    """Read a frozen topic sequence and deterministic variant-prose mapping.
+
+    Some prompts provide an explicit ``LS topic序列: ...`` list; others state
+    ``A组覆盖 LS-01..07，并对 LS-02、LS-04、LS-06 各追加1道变式``. Both are
+    deterministic frozen inputs. The latter must be expanded in the same
+    blueprint order rather than requiring the model to invent topic IDs.
+    """
+    text = str(raw_request or "")
+    pattern = re.compile(
+        r"(?P<prefix>[A-Za-z]{1,12})\s*(?:topic|主题)序列\s*[:：]\s*(?P<tail>.*?)(?=；|;|\n|$)",
+        re.IGNORECASE,
+    )
+    sequences = {}
+    for match in pattern.finditer(text):
+        prefix = match.group("prefix").upper()
+        tokens = re.findall(
+            rf"(?<![A-Za-z0-9_-]){re.escape(prefix)}-\d{{2,}}(?![A-Za-z0-9_-])",
+            match.group("tail"),
+            re.IGNORECASE,
+        )
+        tokens = [token.upper() for token in tokens]
+        if tokens:
+            sequences[prefix] = tokens
+    if sequences:
+        return sequences
+
+    # Deterministic fallback for the R5 variant wording. The base topics are
+    # sorted coverage labels; the three variants follow the explicit ``对 ...
+    # 各追加`` clause in source order.
+    labels = {"LS": "A组", "ES": "B组"}
+    for prefix, label in labels.items():
+        match = (
+            re.search(r"A组\s*必须覆盖(?P<body>.*?)(?=(?:B组|$))", text, re.S)
+            if prefix == "LS" else
+            re.search(r"B组\s*必须覆盖(?P<body>.*)$", text, re.S)
+        )
+        if not match:
+            continue
+        body = match.group("body")
+        token_pattern = rf"(?<![A-Za-z0-9_-]){re.escape(prefix)}-\d{{2,}}(?![A-Za-z0-9_-])"
+        all_tokens = [value.upper() for value in re.findall(token_pattern, body, re.IGNORECASE)]
+        variant_tokens = []
+        for variant_match in re.finditer(r"对\s*(?P<variants>.*?)\s*各追加", body, re.S):
+            variant_tokens.extend(
+                value.upper() for value in re.findall(token_pattern, variant_match.group("variants"), re.IGNORECASE)
+            )
+        numeric = sorted({int(token.rsplit("-", 1)[1]) for token in all_tokens if token.rsplit("-", 1)[-1].isdigit()})
+        base = [f"{prefix}-{number:02d}" for number in numeric]
+        sequence = base + variant_tokens
+        if base and len(sequence) > len(base):
+            sequences[prefix] = sequence
+    return sequences
+
+def _normalize_question_blueprint_topic_sequences(fields, raw_request):
+    """Fill missing topic IDs from an explicit frozen topic sequence."""
+    sequences = _topic_sequences_from_request(raw_request)
+    if not sequences or not isinstance(fields, dict):
+        return []
+    normalizations = []
+    groups = fields.get("practice_groups")
+    if not isinstance(groups, list):
+        return normalizations
+    for group_index, group in enumerate(groups):
+        rows = group.get("question_blueprint") if isinstance(group, dict) else None
+        if not isinstance(rows, list):
+            continue
+        for row_index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            blueprint_id = _blueprint_identifier(row)
+            if not blueprint_id:
+                continue
+            match = re.search(r"(?<![A-Za-z0-9_])(?P<prefix>[A-Za-z]{1,12})-\d{2,}\s*$", blueprint_id)
+            if not match:
+                continue
+            prefix = match.group("prefix").upper()
+            sequence = sequences.get(prefix)
+            if not sequence or row_index >= len(sequence):
+                continue
+            expected = sequence[row_index]
+            current = row.get("topic_id")
+            basis = row.get("difficulty_basis") if isinstance(row.get("difficulty_basis"), dict) else {}
+            if current is None:
+                current = basis.get("topic_id")
+            current_text = str(current).strip().upper() if isinstance(current, str) and current.strip() else None
+            row["topic_id"] = expected
+            row["difficulty_basis"] = {**basis, "topic_id": expected}
+            if current_text != expected:
+                normalizations.append({
+                    "code": "BLUEPRINT_TOPIC_SEQUENCE_NORMALIZED",
+                    "group_index": group_index,
+                    "row_index": row_index,
+                    "blueprint_id": blueprint_id,
+                    "from": current_text,
+                    "to": expected,
+                    "source": "explicit_frozen_topic_sequence",
+                })
+    return normalizations
+
+
+def _question_blueprint_rows(fields, profile_id):
+    rows = []
+    if not isinstance(fields, dict):
+        return rows
+    if profile_id == "exercise.extract.v1":
+        groups = fields.get("practice_groups")
+        if isinstance(groups, list):
+            for group in groups:
+                if isinstance(group, dict) and isinstance(group.get("question_blueprint"), list):
+                    rows.extend(row for row in group["question_blueprint"] if isinstance(row, dict))
+    elif profile_id == "exam_paper.extract.v1":
+        papers = fields.get("paper_definitions")
+        if isinstance(papers, list):
+            for paper in papers:
+                if isinstance(paper, dict) and isinstance(paper.get("question_blueprint"), list):
+                    rows.extend(row for row in paper["question_blueprint"] if isinstance(row, dict))
+    return rows
+
+
+def _validate_question_blueprint_topics(fields, profile_id, *, raw_request):
+    """Require explicit topic IDs to come from the frozen request vocabulary.
+
+    The request may contain blueprint ranges (``LA-B01-LS-01..10``) alongside
+    the legal coverage topics (``LS-01..07``). Only the latter are accepted as
+    ``topic_id`` values. If an item-metadata contract was requested, every
+    blueprint row must carry a topic binding; no suffix inference is allowed.
+    """
+    rows = _question_blueprint_rows(fields, profile_id)
+    if not rows:
+        return
+    allowed = set(_expected_topic_ids(raw_request))
+    requires_topic = "LA-QUESTION-META" in str(raw_request or "")
+    topics = []
+    for index, row in enumerate(rows):
+        topic = row.get("topic_id")
+        basis = row.get("difficulty_basis") if isinstance(row.get("difficulty_basis"), dict) else {}
+        if topic is None:
+            topic = basis.get("topic_id")
+        if topic is None or not str(topic).strip():
+            blueprint_id = _blueprint_identifier(row)
+            # Prose groups such as "基础练习" are not stable blueprints and do
+            # not own a topic mapping. Only explicit stable blueprint IDs can
+            # require a topic binding.
+            is_stable_blueprint = bool(blueprint_id and _BLUEPRINT_ID_PATTERN.fullmatch(blueprint_id))
+            if requires_topic and is_stable_blueprint:
+                raise DomainError(
+                    "TASK_INTENT_QUESTION_BLUEPRINT_TOPIC_REQUIRED", 422,
+                    profile_id=profile_id, index=index,
+                    blueprint_id=blueprint_id,
+                )
+            continue
+        topic = str(topic).strip().upper()
+        topics.append(topic)
+        if allowed and topic not in allowed:
+            raise DomainError(
+                "TASK_INTENT_QUESTION_BLUEPRINT_TOPIC_INVALID", 422,
+                profile_id=profile_id, index=index,
+                blueprint_id=_blueprint_identifier(row),
+                topic_id=topic, allowed_topic_ids=sorted(allowed),
+            )
+    return topics
+
+
+def _expected_paper_item_numbers(raw_request):
+    """Extract an explicit paper item count/range without guessing filenames."""
+    text = str(raw_request or "")
+    counts = [
+        int(value) for value in re.findall(r"(?<!\d)(\d{1,4})\s*题", text)
+    ]
+    if counts:
+        count = max(counts)
+        if 1 <= count <= 999:
+            return list(range(1, count + 1))
+    ranges = re.findall(
+        r"(?<!\d)1\s*(?:-|–|—|~|～|至|到)\s*(\d{1,4})(?!\d)", text
+    )
+    if ranges:
+        count = max(int(value) for value in ranges)
+        if 1 <= count <= 999:
+            return list(range(1, count + 1))
+    return []
+
+
+_EXAM_BLUEPRINT_NUMBER_ALIASES = ("item_number", "item_no", "number")
+_EXAM_BLUEPRINT_ROW_FIELDS = frozenset({
+    *_EXAM_BLUEPRINT_NUMBER_ALIASES,
+    "group", "group_id", "blueprint_id", "question_type", "question_form",
+    "target", "quantity", "score", "difficulty", "difficulty_basis", "topic_id",
+    "source_scope", "concepts", "knowledge_points", "answer_requirement",
+    "reasoning_requirement", "required_sections", "material_mapping",
+})
+
+
+def _question_item_number(row, *, path, index):
+    """Return a strict item number with three compatible integer aliases."""
+    if not isinstance(row, dict):
+        return None
+    present = [name for name in _EXAM_BLUEPRINT_NUMBER_ALIASES if name in row]
+    values = {name: row[name] for name in present}
+    if values and any(row[name] != values[present[0]] for name in present[1:]):
+        raise DomainError(
+            "TASK_INTENT_QUESTION_BLUEPRINT_ID_CONFLICT", 422,
+            path=path,
+            index=index,
+            **values,
+        )
+    value = values[present[0]] if present else None
+    if type(value) is not int or value < 1:
+        return None
+    return value
+
+
+def _validate_question_item_numbers(rows, expected, *, path):
+    numbers = []
+    all_valid = True
+    for index, row in enumerate(rows):
+        value = _question_item_number(row, path=path, index=index)
+        if value is None:
+            all_valid = False
+            continue
+        numbers.append(value)
+    if not all_valid:
+        return False
+    if expected:
+        if numbers != expected:
+            raise DomainError(
+                "TASK_INTENT_QUESTION_BLUEPRINT_COVERAGE_INVALID", 422,
+                path=path,
+                expected=expected,
+                actual=numbers,
+            )
+        return True
+    return False
+
+
+def _validate_blueprint_identifier_coverage(identifiers, expected, *, path):
+    if not expected:
+        if len(identifiers) != len(set(identifiers)):
+            raise DomainError(
+                "TASK_INTENT_QUESTION_BLUEPRINT_DUPLICATE", 422,
+                path=path,
+            )
+        return
+    counts = {}
+    for value in identifiers:
+        counts[value] = counts.get(value, 0) + 1
+    duplicate = sorted(value for value, count in counts.items() if count != 1)
+    missing = sorted(set(expected) - set(identifiers))
+    extra = sorted(set(identifiers) - set(expected))
+    if duplicate or missing or extra or len(identifiers) != len(expected):
+        raise DomainError(
+            "TASK_INTENT_QUESTION_BLUEPRINT_COVERAGE_INVALID", 422,
+            path=path,
+            expected=expected,
+            actual=identifiers,
+            missing=missing,
+            extra=extra,
+            duplicate_or_repeated=duplicate,
+        )
+
+
+def _expand_blueprint_series(value: str) -> list[str]:
+    match = re.fullmatch(
+        r"(?P<prefix>[A-Za-z][A-Za-z0-9_.-]*?)-\s*(?P<start>\d{2,})"
+        r"\s*(?:\.\.|…|—|–|~|～|至|到|-)\s*(?P<end>\d{2,})",
+        str(value or "").strip(),
+    )
+    if not match:
+        return []
+    start = int(match.group("start"))
+    end = int(match.group("end"))
+    if end < start or end - start > 999:
+        return []
+    width = max(len(match.group("start")), len(match.group("end")))
+    return [f"{match.group('prefix')}-{number:0{width}d}" for number in range(start, end + 1)]
+
+
+def _normalize_exercise_blueprint_placeholders(fields, expected):
+    """Expand an explicit series placeholder into its exact blueprint IDs.
+
+    A provider sometimes returns ``required_blueprint_series`` plus an
+    ``unresolved_required_slot`` marker even when the request contains an
+    exact, unambiguous ID range.  That is a binding defect, not a reason to
+    ask a human or create a new task: bind the exact IDs from the frozen
+    request and let the normal coverage validator reject any mismatch.
+    """
+    if not isinstance(fields, dict):
+        return []
+    groups = fields.get("practice_groups")
+    if not isinstance(groups, list):
+        return []
+    expected_ids = set(expected or [])
+    normalizations = []
+    for group_index, group in enumerate(groups):
+        if not isinstance(group, dict):
+            continue
+        rows = group.get("question_blueprint")
+        if not isinstance(rows, list):
+            continue
+        expanded = []
+        changed = False
+        for row_index, row in enumerate(rows):
+            if isinstance(row, str) or (isinstance(row, dict) and _blueprint_identifier(row)):
+                expanded.append(row)
+                continue
+            if not isinstance(row, dict):
+                expanded.append(row)
+                continue
+            series = row.get("required_blueprint_series")
+            identifiers = _expand_blueprint_series(series)
+            if not identifiers or (expected_ids and not set(identifiers) <= expected_ids):
+                expanded.append(row)
+                continue
+            expanded.extend({"blueprint_id": identifier} for identifier in identifiers)
+            changed = True
+            normalizations.append({
+                "code": "EXERCISE_BLUEPRINT_SERIES_NORMALIZED",
+                "group_index": group_index,
+                "row_index": row_index,
+                "series": str(series),
+                "ids": identifiers,
+            })
+        if changed:
+            group["question_blueprint"] = expanded
+    return normalizations
+
+
+def _validate_question_blueprints(profile_id, fields, *, raw_request=""):
     if not isinstance(fields, dict):
         raise DomainError("TASK_INTENT_FIELDS_INVALID", 422)
+    expected = _expected_blueprint_ids(raw_request)
     if profile_id == "exercise.extract.v1":
         groups = fields.get("practice_groups")
         if not isinstance(groups, list) or not groups:
             raise DomainError("TASK_INTENT_PRACTICE_GROUPS_REQUIRED", 422)
+        identifiers = []
         for index, group in enumerate(groups):
             if not isinstance(group, dict) or not isinstance(group.get("question_blueprint"), list) or not group["question_blueprint"]:
                 raise DomainError("TASK_INTENT_QUESTION_BLUEPRINT_REQUIRED", 422, index=index)
+            _validate_question_blueprint_topics(fields, profile_id, raw_request=raw_request)
+            for row in group["question_blueprint"]:
+                identifier = _blueprint_identifier(row)
+                if identifier is None:
+                    raise DomainError(
+                        "TASK_INTENT_QUESTION_BLUEPRINT_ID_REQUIRED", 422,
+                        index=index,
+                    )
+                identifiers.append(identifier)
+        _validate_blueprint_identifier_coverage(
+            identifiers, expected, path="fields.practice_groups[].question_blueprint"
+        )
     if profile_id == "exam_paper.extract.v1":
         papers = fields.get("paper_definitions")
         if not isinstance(papers, list) or not papers:
             raise DomainError("TASK_INTENT_PAPER_DEFINITIONS_REQUIRED", 422)
+        identifiers = []
+        expected_items = _expected_paper_item_numbers(raw_request)
         for index, paper in enumerate(papers):
             if not isinstance(paper, dict) or not isinstance(paper.get("question_blueprint"), list) or not paper["question_blueprint"]:
                 raise DomainError("TASK_INTENT_QUESTION_BLUEPRINT_REQUIRED", 422, index=index)
+            rows = paper["question_blueprint"]
+            _validate_question_blueprint_topics(fields, profile_id, raw_request=raw_request)
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                unknown = sorted(set(row) - _EXAM_BLUEPRINT_ROW_FIELDS)
+                if unknown:
+                    raise DomainError(
+                        "TASK_INTENT_QUESTION_BLUEPRINT_UNKNOWN_FIELD", 422,
+                        path="fields.paper_definitions[].question_blueprint",
+                        index=index,
+                        fields=unknown,
+                    )
+            # Exam blueprints may identify each row by its paper item number
+            # instead of a unique group id. An explicit 1..N item-number
+            # sequence is a stronger coverage proof for a paper and must not
+            # be rejected merely because several rows share a question group.
+            if _validate_question_item_numbers(
+                rows, expected_items,
+                path="fields.paper_definitions[].question_blueprint",
+            ):
+                continue
+            for row in rows:
+                identifier = _blueprint_identifier(row)
+                if identifier is None:
+                    raise DomainError(
+                        "TASK_INTENT_QUESTION_BLUEPRINT_ID_REQUIRED", 422,
+                        index=index,
+                    )
+                identifiers.append(identifier)
+        if identifiers:
+            _validate_blueprint_identifier_coverage(
+                identifiers, expected, path="fields.paper_definitions[].question_blueprint"
+            )
 
 
 def bind_task_intent_contract(
@@ -325,16 +829,54 @@ def bind_task_intent_contract(
                               need_id=need.need_id, binding_id=need_binding)
 
     final_contracts = []
-    final_needs = []
+    final_need_by_key = {}
     root_assumptions = list(intent.assumptions) + list(intent.task_common.assumptions)
     root_unresolved = list(intent.unresolved) + list(intent.task_common.unresolved)
-    need_ids = set()
+    from .resolver import derive_intent_normalizations, normalize_intent_conflicts
+    intent_conflicts, intent_normalizations = normalize_intent_conflicts(
+        list(intent.conflicts),
+        raw_request=raw,
+        hard_constraints=context.get("hard_constraints") or [],
+        task_common=intent.task_common,
+        source_binding=context,
+    )
+    existing_codes = {item.get("code") for item in intent_normalizations}
+    for item in derive_intent_normalizations(
+        raw_request=raw,
+        hard_constraints=context.get("hard_constraints") or [],
+        task_common=intent.task_common,
+        source_binding=context,
+    ):
+        if item.get("code") not in existing_codes:
+            intent_normalizations.append(item)
+            existing_codes.add(item.get("code"))
+    for normalization in intent_normalizations:
+        root_assumptions.append(
+            f"{normalization['code']}: {normalization['rule']} "
+            f"original_conflict={normalization['conflict']}"
+        )
+    need_id_keys = {}
     for binding_id, binding in binding_map.items():
         profile = binding["extraction_profile"]
         draft = selected.get(binding_id, {"binding_id": binding_id, "fields": {}, "field_resolution": []})
+        draft = _promote_nested_contract_metadata(draft)
         fields = deepcopy(draft.get("fields") or {})
         if not isinstance(fields, dict):
             raise DomainError("TASK_INTENT_FIELDS_INVALID", 422, binding_id=binding_id)
+        blueprint_normalizations = _normalize_exercise_blueprint_placeholders(
+            fields, _expected_blueprint_ids(raw),
+        )
+        for normalization in blueprint_normalizations:
+            root_assumptions.append(
+                f"{normalization['code']}: series={normalization['series']} "
+                f"expanded_ids={','.join(normalization['ids'])}"
+            )
+        for normalization in _normalize_question_blueprint_topic_sequences(fields, raw):
+            root_assumptions.append(
+                f"{normalization['code']}: blueprint={normalization['blueprint_id']} "
+                f"from={normalization['from']} to={normalization['to']} "
+                f"source={normalization['source']}"
+            )
         allowed_fields = top_level_field_names(profile)
         unknown_fields = sorted(set(fields) - allowed_fields)
         if unknown_fields:
@@ -344,7 +886,9 @@ def bind_task_intent_contract(
         if require_artifact_contracts and missing:
             raise DomainError("TASK_INTENT_REQUIRED_FIELDS_MISSING", 422,
                               binding_id=binding_id, fields=missing)
-        _validate_question_blueprints(profile.get("profile_id"), fields) if require_artifact_contracts else None
+        _validate_question_blueprints(
+            profile.get("profile_id"), fields, raw_request=raw
+        ) if require_artifact_contracts else None
 
         resolutions = []
         resolution_by_path = {}
@@ -373,8 +917,17 @@ def bind_task_intent_contract(
                     )
             elif row["basis"] == "material":
                 if row.get("source_ref") not in materials or not (row.get("quote") or "").strip():
-                    raise DomainError("TASK_INTENT_MATERIAL_BINDING_INVALID", 422,
-                                      binding_id=binding_id, field_path=path)
+                    row.update(
+                        basis="unknown",
+                        source_ref="",
+                        quote="",
+                        confidence="unknown",
+                        limitations=_dedupe_text(
+                            row.get("limitations", []) + ["material_basis_not_bound_to_supplied_material"]
+                        ),
+                        rationale=(row.get("rationale") or "") +
+                            " Downgraded because the claimed material source was not supplied.",
+                    )
             resolutions.append(row)
             resolution_by_path[path] = row
 
@@ -397,20 +950,27 @@ def bind_task_intent_contract(
                 or resolution["basis"] == "derived" and resolution.get("confidence") in {"low", "unknown"}
             )
             if not insufficient:
-                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_FIELD_RESOLVED", 422,
-                                  binding_id=binding_id, field_path=need.field_path)
-            if need.need_kind != researchable["need_kind"]:
-                raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_KIND_MISMATCH", 422,
-                                  binding_id=binding_id, field_path=need.field_path,
-                                  expected=researchable["need_kind"], actual=need.need_kind)
-            if need.need_id in need_ids:
+                root_unresolved.append(
+                    "knowledge need skipped because its field was already resolved: "
+                    f"binding={binding_id} field={need.field_path} "
+                    f"basis={resolution['basis']} confidence={resolution.get('confidence')}"
+                )
+                continue
+            need_key = (binding_id, need.field_path)
+            prior_key = need_id_keys.get(need.need_id)
+            if prior_key is not None and prior_key != need_key:
                 raise DomainError("TASK_INTENT_KNOWLEDGE_NEED_DUPLICATE", 422, need_id=need.need_id)
             if any(material in need.public_query_hint for material in materials):
                 raise DomainError("TASK_INTENT_PUBLIC_QUERY_UNSAFE", 422, need_id=need.need_id)
             if raw.strip() and need.public_query_hint.strip().casefold() == raw.strip().casefold():
                 raise DomainError("TASK_INTENT_PUBLIC_QUERY_UNSAFE", 422, need_id=need.need_id)
-            need_ids.add(need.need_id)
-            final_needs.append({
+            if need.need_kind != researchable["need_kind"]:
+                root_assumptions.append(
+                    "Deterministic server normalization replaced knowledge need kind "
+                    f"for field={need.field_path}: actual={need.need_kind} "
+                    f"canonical={researchable['need_kind']}."
+                )
+            canonical_need = {
                 "need_id": need.need_id,
                 "binding_id": binding_id,
                 "field_path": need.field_path,
@@ -421,7 +981,25 @@ def bind_task_intent_contract(
                 "sufficiency_rule": researchable["sufficiency_rule"],
                 "public_query_hint": need.public_query_hint,
                 "priority": need.priority,
-            })
+            }
+            existing = final_need_by_key.get(need_key)
+            if existing is not None:
+                existing["question"] = _merge_need_text(existing["question"], need.question)
+                existing["scope"] = _merge_need_text(existing["scope"], need.scope)
+                existing["public_query_hint"] = _merge_need_text(
+                    existing["public_query_hint"], need.public_query_hint
+                )
+                if _NEED_PRIORITY[need.priority] > _NEED_PRIORITY[existing["priority"]]:
+                    existing["priority"] = need.priority
+                root_assumptions.append(
+                    "Deterministic server normalization merged duplicate knowledge needs "
+                    f"for binding={binding_id} field={need.field_path}; "
+                    f"kept_need_id={existing['need_id']} merged_need_id={need.need_id}."
+                )
+                need_id_keys[need.need_id] = need_key
+                continue
+            final_need_by_key[need_key] = canonical_need
+            need_id_keys[need.need_id] = need_key
 
         root_assumptions.extend(draft.get("assumptions") or [])
         root_unresolved.extend(draft.get("unresolved") or [])
@@ -443,8 +1021,9 @@ def bind_task_intent_contract(
 
     assumptions = _dedupe_text(root_assumptions)
     unresolved = _dedupe_text(root_unresolved)
+    final_needs = list(final_need_by_key.values())
     non_conflicts = set(assumptions) | set(unresolved)
-    final_conflicts = [item for item in _dedupe_text(intent.conflicts) if item not in non_conflicts]
+    final_conflicts = [item for item in _dedupe_text(intent_conflicts) if item not in non_conflicts]
     common = intent.task_common.model_dump()
     common["assumptions"] = assumptions
     common["unresolved"] = unresolved
@@ -612,6 +1191,7 @@ class BlueprintDecision(BaseModel):
     decision_id: str = Field(min_length=1)
     statement: str = Field(min_length=1)
     requirement: Literal["must_follow", "should_implement"]
+    evidence_requirement: Literal["none", "material"] = "none"
     blueprint_unit_ids: list[str]
     evidence_ids: list[str]
     acceptance_method: str = Field(min_length=1)
@@ -647,7 +1227,7 @@ class BlueprintDeviation(BaseModel):
 
 class BlueprintExecution(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    status: Literal["compliant", "local_deviation", "requires_human_decision"]
+    status: Literal["compliant", "local_deviation", "requires_correction", "requires_human_decision"]
     deviations: list[BlueprintDeviation]
 
 
@@ -713,9 +1293,9 @@ A1_BLUEPRINT_INSTRUCTION = """你是 AI Edu 的 A1 深度规划角色。你只�
 1. 用户硬要求、关键目标、组织结构和验收标准属于必须遵循事项。
 2. 内容关系、知识链、难度实现方式、教学或命题策略属于应当实现事项。
 3. 表达、例子、局部组织与具体创作手法可以留作 B 自主决定，除非用户明确固定。
-4. 每条用于支持设计决策的证据必须使用 A0/A1 实际取得并能定位的 Evidence 记录；搜索摘要、未读取正文、模型记忆和无来源推断不能成为 Evidence。
-5. 无证据支持的细节保持未知，不为凑满 blueprint 强行保留资料；证据不足影响关键设计时，在 research_summary.unresolved_questions 或现有 teaching_arrangement.unresolved_conflicts 中明确说明，不得发明 blueprint 不存在的字段。
-6. blueprint 的 structure 必须与 teaching_arrangement.units、依赖关系和数量一致；每条必须遵循或关键设计决策必须有稳定 decision_id，并声明验收方法。
+4. 每条用于支持设计决策的证据必须使用 A0/A1 实际取得并能定位的 Evidence 记录；搜索摘要、未读取正文、模型记忆和无来源推断不能成为 Evidence。若输入提供 material_claim_ledger，只能使用其中 source_claims 的 claim_id；claim、source.source_id、source.title、source.source_hash 和 location.quote_hash 必须逐字复制账本值，并把 location.locator 精确设为该 claim_id。不得改写标题、拼造 locator、引用未知 claim，或把多个 claim 合并成一个 Evidence；heading 由包装层根据 claim_id 确定性展开。
+5. 无证据支持的细节保持未知，不为凑满 blueprint 强行保留资料；证据不足影响关键设计时，在 research_summary.unresolved_questions 或现有 teaching_arrangement.unresolved_conflicts 中明确说明，不得发明 blueprint 不存在的字段。若输入没有可用的 source catalog，必须返回 evidence_records=[]，所有 decision.evidence_ids=[]、research_summary.evidence_ids=[]，并把“无可用来源，关键判断保持未知”写入 unresolved_questions；不得凭模型记忆伪造 Evidence。若提供了 material_claim_ledger，应优先使用其 claim 记录作为 Evidence，并让每个相关 unit 的 must_follow 决策至少绑定一个该 unit 可使用的 claim。
+6. blueprint 的 structure 必须与 teaching_arrangement.units、依赖关系和数量一致；每条必须遵循或关键设计决策必须有稳定 decision_id，并声明验收方法。每个 decision 必须显式给出 evidence_requirement：仅当决策陈述材料事实、要求材料引用或依赖来源定位时设为 material，并绑定实际 claim；结构、题量、格式、难度、质量门等可由冻结计划自足判断的决策设为 none，不得为凑证据而绑定材料。
 7. 不计算 blueprint_hash 或任何服务端 hash；包装层负责版本、hash、任务绑定和最终生成版本绑定。
 
 Evidence 记录至少包含：
@@ -786,6 +1366,7 @@ Blueprint 至少包含：
       "decision_id": "string",
       "statement": "string",
       "requirement": "must_follow|should_implement",
+      "evidence_requirement": "none|material",
       "blueprint_unit_ids": ["string"],
       "evidence_ids": ["string"],
       "acceptance_method": "string"
@@ -807,7 +1388,7 @@ BLUEPRINT_EXECUTION_INSTRUCTION = """读取并落实冻结 blueprint 的任务�
 
 在 JSON 顶层返回 blueprint_execution：
 {
-  "status": "compliant|local_deviation|requires_human_decision",
+  "status": "compliant|local_deviation|requires_correction",
   "deviations": [
     {
       "decision_id": "string",
@@ -821,7 +1402,7 @@ BLUEPRINT_EXECUTION_INSTRUCTION = """读取并落实冻结 blueprint 的任务�
 
 只有 local_deviation 才允许由你处理，并且只能改动 blueprint 没有列为 must_follow 的局部表达或组织细节。reason 必须说明原设计与实际内容矛盾或不可执行的依据，risk 必须是 low；中高风险偏差不得标成 low。
 
-如果 blueprint 无法执行、条件冲突、关键证据不足，或需要改变核心目标、结构、题量、难度设计、知识关系、验收标准等关键设计，返回 status=requires_human_decision，不得擅自改写。不得把核心变更写成局部偏差，不得删除验收要求，不得以生成失败、内容过长或创作困难为由静默降级。不要代写或修改 blueprint、Evidence 或 directive。"""
+如果 blueprint 无法直接执行、条件冲突、关键证据不足，或需要改变核心目标、结构、题量、难度设计、知识关系、验收标准等关键设计，返回 status=requires_correction，并在 deviations 中给出结构化原因和证据；不要要求人工决定，也不要擅自改写冻结 blueprint。包装层会在当前 unit 内执行一次有界 contract correction，并重新校验。不要代写或修改 blueprint、Evidence 或 directive。"""
 
 C_BLUEPRINT_REVIEW_INSTRUCTION = """检查每一条冻结 blueprint 决策是否在候选正文中真实落实。blueprint 中的声明、标题、目录和研究摘要只证明计划存在，不能证明正文已经执行。逐条使用实际正文的精确证据和可判定条件给出现有 C 契约允许的 satisfied、violated、undecidable 或 not_applicable；没有观察的决策保持 undecidable，不得合并、遗漏或自行补造。
 
@@ -830,10 +1411,28 @@ C_BLUEPRINT_REVIEW_INSTRUCTION = """检查每一条冻结 blueprint 决策是否
 2. 结构、依赖、先修关系和跨单元关系是否与冻结 blueprint 的 title 与 depends_on_titles 精确一致。
 3. 题量、题型、认知操作、难度实现方式和难度前提是否落实，不得用标签、算量或模型自评替代。
 4. 验收标准是否可观察地满足；不能机械证明的专业项保持 undecidable，不得把 unknown 或未专业校准改写成通过。
-5. B 的 local_deviation 是否属于允许范围，reason 和 evidence 是否支持；核心或中高风险偏差必须作为 violated（有证据支持）或 undecidable（证据不足），不得放行。C 不输出 B 的 requires_human_decision；人工决策由包装层基于该 finding 或显式门禁处理。
+5. B 的 local_deviation 是否属于允许范围，reason 和 evidence 是否支持；核心或中高风险偏差必须作为 violated（有证据支持）或 undecidable（证据不足），不得放行。B/C 不输出人工决策；执行条件问题由当前 unit 的受控 contract correction 处理。
 6. Evidence 的 source、location、scope、limitation 和 used_for 是否与决策一致；来源存在不等于语义支持，引文存在不等于专业真值。
 
 只输出现有 C 观察和 finding 契约允许的结构；确认缺陷必须包含可定位证据和可执行验收条件。不得代写题答、教程正文、blueprint 或修复后的完整内容。"""
+
+
+def _line_ending_normalized(value):
+    return str(value).replace("\r\n", "\n")
+
+
+def _line_ending_hash_variants(value):
+    normalized = _line_ending_normalized(value)
+    return {sha(str(value)), sha(normalized), sha(normalized.replace("\n", "\r\n"))}
+
+
+def _material_claim_backslash_normalized(value):
+    """Canonicalize TeX line-break backslash runs for bound claim comparison."""
+    return re.sub(
+        r"\\{2,}",
+        lambda _match: "\\\\",
+        _line_ending_normalized(value),
+    )
 
 
 def _validated(model, value, code):
@@ -929,6 +1528,45 @@ def validate_material_analysis(value, source_ids, unit_titles):
                     source_id=row["source_id"],
                 )
     return analysis
+
+
+_ITEM_BEARING_ROLES = {"exercise", "paper", "exam", "exam_paper"}
+
+
+def bind_unit_difficulty_targets(content):
+    """Bind an explicit task-wide difficulty target to item-bearing units.
+
+    A may place the executable difficulty target on ``output_design`` while
+    omitting the same required field on each item unit.  The task-wide target
+    is already schema-validated and is authoritative for those units; copying
+    it is deterministic and prevents a valid plan from failing merely because
+    the model omitted a repeated field.
+    """
+    if not isinstance(content, dict):
+        return []
+    design = content.get("output_design")
+    target_value = design.get("difficulty_target") if isinstance(design, dict) else None
+    if not isinstance(target_value, dict):
+        return []
+    try:
+        target = DifficultyTarget.model_validate(target_value).model_dump()
+    except ValidationError:
+        # Leave the existing unit-level validation to report the malformed
+        # target rather than silently replacing it with a weaker one.
+        return []
+    bindings = []
+    for unit in content.get("units") or []:
+        if not isinstance(unit, dict) or unit.get("artifact_role") not in _ITEM_BEARING_ROLES:
+            continue
+        if unit.get("difficulty_target") is not None:
+            continue
+        unit["difficulty_target"] = deepcopy(target)
+        bindings.append({
+            "unit": unit.get("title"),
+            "source": "output_design.difficulty_target",
+            "target_hash": digest(target),
+        })
+    return bindings
 
 
 def validate_self_contained_plan(content, material_ids):
@@ -1080,6 +1718,13 @@ def research_source_catalog(state, context):
             catalog[str(claim["source_id"])] = claim.get("source_hash")
         if claim.get("claim_id"):
             catalog[str(claim["claim_id"])] = claim.get("source_hash")
+    ledger = state.get("material_claim_ledger") or (state.get("plan") or {}).get("material_claim_ledger") or {}
+    for source in ledger.get("sources", []) if isinstance(ledger, dict) else []:
+        if isinstance(source, dict) and source.get("source_id"):
+            catalog[str(source["source_id"])] = source.get("source_hash")
+    for claim in ledger.get("source_claims", []) if isinstance(ledger, dict) else []:
+        if isinstance(claim, dict) and claim.get("claim_id"):
+            catalog[str(claim["claim_id"])] = claim.get("source_hash")
     bundle = state.get("research_bundle") or {}
     if bundle.get("contract_version"):
         bundle_id = f"a0-research-bundle:{bundle['contract_version']}"
@@ -1166,7 +1811,7 @@ def a1_blueprint(value):
     return content
 
 
-def bind_a1_artifact(output, *, teaching_content, context, state):
+def bind_a1_artifact(output, *, teaching_content, context, state, material_claim_ledger=None):
     if not isinstance(output, dict) or "blueprint" not in output:
         raise DomainError("BLUEPRINT_REQUIRED", 422)
     source = deepcopy(output)
@@ -1196,6 +1841,105 @@ def bind_a1_artifact(output, *, teaching_content, context, state):
         raise DomainError("BLUEPRINT_EVIDENCE_INVALID", 422)
     evidence = [_validated(ResearchEvidence, row, "BLUEPRINT_EVIDENCE_INVALID")
                 for row in raw_evidence]
+    ledger = (
+        material_claim_ledger
+        or source.get("material_claim_ledger")
+        or state.get("material_claim_ledger")
+        or (state.get("plan") or {}).get("material_claim_ledger")
+    )
+    ledger_claims = {}
+    if ledger:
+        from .material_evidence import validate_material_claim_ledger
+        validate_material_claim_ledger(ledger, require_claims=True)
+        ledger_claims = {
+            row["claim_id"]: row for row in ledger.get("source_claims", [])
+            if isinstance(row, dict) and row.get("claim_id")
+        }
+        if ledger_claims and not evidence:
+            raise DomainError("MATERIAL_CLAIM_REQUIRED", 422, reason="blueprint_evidence_empty")
+        missing_requirements = [
+            row.get("decision_id") for row in blueprint_value.get("decisions", [])
+            if isinstance(row, dict) and "evidence_requirement" not in row
+        ]
+        if ledger_claims and missing_requirements:
+            raise DomainError("BLUEPRINT_EVIDENCE_REQUIREMENT_REQUIRED", 422,
+                              decision_ids=missing_requirements)
+        ledger_by_locator = {
+            row["locator"]: row for row in ledger_claims.values()
+            if row.get("locator")
+        }
+        for row in evidence:
+            location = row["location"]
+            supplied_locator = location.get("locator")
+            claim = ledger_claims.get(supplied_locator) or ledger_by_locator.get(supplied_locator)
+            if not claim and row.get("evidence_id") in ledger_claims:
+                claim = ledger_claims[row["evidence_id"]]
+            if claim is None:
+                raise DomainError("MATERIAL_CLAIM_UNBOUND", 422,
+                                  evidence_id=row.get("evidence_id"), locator=supplied_locator)
+            claim_id = claim["claim_id"]
+            if row["source"].get("source_id") != claim["source_id"]:
+                raise DomainError("MATERIAL_CLAIM_BINDING_MISMATCH", 422,
+                                  evidence_id=row.get("evidence_id"), field="source_id")
+            if row["source"].get("title") and row["source"]["title"] != claim["document_title"]:
+                raise DomainError("MATERIAL_CLAIM_FORGED_HEADING", 422,
+                                  evidence_id=row.get("evidence_id"), field="document_title")
+            if row["source"].get("source_hash") and row["source"]["source_hash"] != claim["source_hash"]:
+                raise DomainError("MATERIAL_CLAIM_BINDING_MISMATCH", 422,
+                                  evidence_id=row.get("evidence_id"), field="source_hash")
+            claim_text = row.get("claim")
+            candidate_text = _line_ending_normalized(claim_text)
+            ledger_text = _line_ending_normalized(claim["quote"])
+            if candidate_text != ledger_text:
+                supplied_quote_hash = location.get("quote_hash")
+                quote_hash_matches = bool(
+                    supplied_quote_hash
+                    and supplied_quote_hash in _line_ending_hash_variants(claim["quote"])
+                )
+                backslash_normalized_match = (
+                    _material_claim_backslash_normalized(candidate_text)
+                    == _material_claim_backslash_normalized(ledger_text)
+                )
+                if not quote_hash_matches and not backslash_normalized_match:
+                    raise DomainError("MATERIAL_CLAIM_TEXT_MISMATCH", 422,
+                                      evidence_id=row.get("evidence_id"), claim_id=claim_id)
+                normalizations.append({
+                    "reason": (
+                        "material_claim_text_canonicalized_from_hash_bound_ledger"
+                        if quote_hash_matches
+                        else "material_claim_backslash_runs_normalized_to_ledger"
+                    ),
+                    "evidence_id": row.get("evidence_id"), "claim_id": claim_id,
+                    "before_hash": sha(str(claim_text)),
+                    "after_hash": claim["quote_hash"],
+                })
+            elif claim_text != claim["quote"]:
+                normalizations.append({
+                    "reason": "material_claim_line_endings_normalized_to_ledger",
+                    "evidence_id": row.get("evidence_id"), "claim_id": claim_id,
+                    "before_hash": sha(str(claim_text)),
+                    "after_hash": claim["quote_hash"],
+                })
+            if (location.get("quote_hash")
+                    and location["quote_hash"] not in _line_ending_hash_variants(claim["quote"])):
+                raise DomainError("MATERIAL_CLAIM_BINDING_MISMATCH", 422,
+                                  evidence_id=row.get("evidence_id"), field="quote_hash")
+            row["source"] = {
+                "source_id": claim["source_id"], "url": None,
+                "title": claim["document_title"], "source_hash": claim["source_hash"],
+            }
+            row["claim"] = claim["quote"]
+            row["location"] = {
+                "locator": claim_id, "quote_hash": claim["quote_hash"],
+                "start_byte": None, "end_byte": None,
+            }
+            normalizations.append({
+                "reason": "material_evidence_bound_from_deterministic_claim_ledger",
+                "evidence_id": row["evidence_id"], "claim_id": claim_id,
+                "source_locator": claim["locator"],
+                "heading_number": claim["heading_number"], "heading_title": claim["heading_title"],
+            })
+            continue
     source_by_id = {
         row.get("source_id"): row
         for row in (state.get("research_result") or {}).get("sources", [])
@@ -1270,6 +2014,29 @@ def bind_a1_artifact(output, *, teaching_content, context, state):
                 "after": deepcopy(normalized),
             })
             row["location"] = normalized
+    catalog = research_source_catalog(state, context)
+    if ledger:
+        for source in ledger.get("sources", []):
+            if isinstance(source, dict) and source.get("source_id"):
+                catalog[str(source["source_id"])] = source.get("source_hash")
+        for claim in ledger.get("source_claims", []):
+            if isinstance(claim, dict) and claim.get("claim_id"):
+                catalog[str(claim["claim_id"])] = claim.get("source_hash")
+    if not catalog and evidence:
+        removed_ids = [row["evidence_id"] for row in evidence]
+        evidence = []
+        for decision in blueprint["decisions"]:
+            decision["evidence_ids"] = []
+        blueprint["research_summary"]["evidence_ids"] = []
+        limitation = "no source catalog was available; unbound model-authored evidence was discarded and key judgments remain unknown"
+        unresolved = list(blueprint["research_summary"].get("unresolved_questions") or [])
+        if limitation not in unresolved:
+            unresolved.append(limitation)
+        blueprint["research_summary"]["unresolved_questions"] = unresolved
+        normalizations.append({
+            "reason": "unbound_evidence_removed_without_source_catalog",
+            "evidence_ids": removed_ids,
+        })
     evidence_ids = [row["evidence_id"] for row in evidence]
     if len(evidence_ids) != len(set(evidence_ids)):
         raise DomainError("BLUEPRINT_EVIDENCE_DUPLICATE", 422)
@@ -1280,6 +2047,34 @@ def bind_a1_artifact(output, *, teaching_content, context, state):
                               evidence_id=row["evidence_id"])
     evidence_by_id = {row["evidence_id"]: row for row in evidence}
     decision_by_id = {row["decision_id"]: row for row in blueprint["decisions"]}
+    if ledger_claims:
+        blueprint_titles = {
+            row["blueprint_unit_id"]: row["title"]
+            for row in blueprint["structure"]["units"]
+        }
+        for decision in blueprint["decisions"]:
+            decision_titles = {
+                blueprint_titles[unit_id] for unit_id in decision["blueprint_unit_ids"]
+            }
+            if (decision.get("evidence_requirement", "none") == "material"
+                    and not decision["evidence_ids"]):
+                raise DomainError("MATERIAL_CLAIM_REQUIRED", 422,
+                                  reason="material_decision_evidence_empty",
+                                  decision_id=decision["decision_id"])
+        for row in evidence:
+            claim = ledger_claims[row["location"]["locator"]]
+            claim_units = set(claim.get("unit_titles") or [])
+            if not claim_units:
+                continue
+            for decision_id in row["used_for"]:
+                decision_titles = {
+                    blueprint_titles[unit_id]
+                    for unit_id in decision_by_id[decision_id]["blueprint_unit_ids"]
+                }
+                if decision_titles and not (decision_titles & claim_units):
+                    raise DomainError("MATERIAL_CLAIM_UNIT_UNBOUND", 422,
+                                      evidence_id=row["evidence_id"], claim_id=claim["claim_id"],
+                                      decision_id=decision_id)
     for row in evidence:
         for decision_id in row["used_for"]:
             decision_by_id[decision_id]["evidence_ids"] = list(dict.fromkeys(
@@ -1302,9 +2097,6 @@ def bind_a1_artifact(output, *, teaching_content, context, state):
                                   decision_id=decision["decision_id"])
     if not set(blueprint["research_summary"]["evidence_ids"]) <= set(evidence_by_id):
         raise DomainError("BLUEPRINT_EVIDENCE_UNBOUND", 422, field="research_summary")
-    catalog = research_source_catalog(state, context)
-    if evidence and not catalog:
-        raise DomainError("BLUEPRINT_EVIDENCE_SOURCE_UNBOUND", 422)
     for row in evidence:
         source_id = row["source"]["source_id"]
         if catalog and source_id not in catalog:
@@ -1349,8 +2141,13 @@ def validate_blueprint_execution(output, blueprint):
                            "BLUEPRINT_EXECUTION_INVALID")
     decisions = {row["decision_id"]: row for row in blueprint["content"]["decisions"]}
     evidence_ids = {row["evidence_id"] for row in blueprint["evidence_records"]}
-    if execution["status"] == "requires_human_decision":
-        raise DomainError("BLUEPRINT_REQUIRES_HUMAN_DECISION", 409)
+    if execution["status"] in {"requires_correction", "requires_human_decision"}:
+        raise DomainError(
+            "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED", 409,
+            correction_scope={"scope": "current_unit"},
+            blueprint_status=execution["status"],
+            deviations=execution["deviations"],
+        )
     if execution["status"] == "compliant" and execution["deviations"]:
         raise DomainError("BLUEPRINT_EXECUTION_INVALID", 422, field="deviations")
     if execution["status"] == "local_deviation" and not execution["deviations"]:
@@ -1361,8 +2158,13 @@ def validate_blueprint_execution(output, blueprint):
             raise DomainError("BLUEPRINT_DEVIATION_UNBOUND", 422,
                               decision_id=deviation["decision_id"])
         if decision["requirement"] == "must_follow" or deviation["risk"] != "low":
-            raise DomainError("BLUEPRINT_REQUIRES_HUMAN_DECISION", 409,
-                              decision_id=deviation["decision_id"])
+            raise DomainError(
+                "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED", 409,
+                correction_scope={"scope": "current_unit"},
+                decision_id=deviation["decision_id"],
+                requirement=decision["requirement"],
+                risk=deviation["risk"],
+            )
         if not set(deviation["evidence_ids"]) <= evidence_ids:
             raise DomainError("BLUEPRINT_EVIDENCE_UNBOUND", 422,
                               decision_id=deviation["decision_id"])
@@ -1899,58 +2701,19 @@ def _frozen_quality_refs(content, context, *, required):
 
 
 def rebind_quality_target_refs(content, source_context, target_context):
-    """Rebind A refs to the complete frozen quality set selected by A's intent.
+    """Replace model-authored quality refs with the frozen server-owned set.
 
-    Authority is intentionally narrow: the refs proposed by A must exactly
-    cover the pre-A quality profile/rule set, after the one permitted action of
-    normalizing a wrong profile hash to a unique frozen identity. The target
-    context then owns the replacement set. If either side contains incomplete,
-    duplicate or ambiguous identities, or the target has no complete quality
-    set, return the original content unchanged and let final validation fail.
+    Quality profile/rule identity is authority metadata, not learner content.
+    The model may describe quality targets, but it may not bind profile hashes.
+    When both pre-A and post-A frozen inventories are complete and unambiguous,
+    the post-A target set is deterministically installed regardless of whether
+    the model copied, corrupted or invented the references. Ambiguous or
+    incomplete inventories still fail closed by returning the content unchanged.
     """
     from copy import deepcopy
-    proposed = content.get("quality_target_refs", [])
-    if not isinstance(proposed, list) or not proposed:
-        return content, []
     source_rows, source_ambiguities = _quality_rule_inventory(source_context)
     target_rows, target_ambiguities = _quality_rule_inventory(target_context)
     if source_ambiguities or target_ambiguities or not source_rows or not target_rows:
-        return content, []
-
-    normalized = deepcopy(content)
-    normalization_rows = []
-    normalized_proposed = []
-    for ref in normalized["quality_target_refs"]:
-        if not isinstance(ref, dict):
-            return content, []
-        key = _quality_ref_key(ref)
-        if any(_quality_ref_key(row) == key for row in source_rows):
-            normalized_proposed.append(deepcopy(ref))
-            continue
-        candidates = [
-            row for row in source_rows
-            if row.get("profile_id") == ref.get("profile_id")
-            and row.get("profile_version") == ref.get("profile_version")
-            and row.get("rule_id") == ref.get("rule_id")
-            and row.get("rule_version") == ref.get("rule_version")
-            and row.get("criterion_hash") == ref.get("criterion_hash")
-        ]
-        if len(candidates) != 1:
-            return content, []
-        ref.update({field: candidates[0][field] for field in QUALITY_REF_FIELDS})
-        normalized_proposed.append(deepcopy(ref))
-        normalization_rows.append({
-            "reason": "frozen_quality_ref_identity_normalized",
-            "source": "pre_A_frozen_quality_context",
-            "profile_id": ref["profile_id"],
-            "rule_id": ref["rule_id"],
-        })
-
-    source_keys = [_quality_ref_key(row) for row in source_rows]
-    proposed_keys = [_quality_ref_key(ref) for ref in normalized_proposed]
-    if (len(proposed_keys) != len(set(proposed_keys))
-            or len(source_keys) != len(set(source_keys))
-            or set(proposed_keys) != set(source_keys)):
         return content, []
 
     target_refs = [
@@ -1961,13 +2724,18 @@ def rebind_quality_target_refs(content, source_context, target_context):
     if (not target_keys or len(target_keys) != len(set(target_keys))
             or len(target_keys) != len(target_rows)):
         return content, []
-    if proposed_keys == target_keys and not normalization_rows:
+
+    proposed = content.get("quality_target_refs", [])
+    if not isinstance(proposed, list):
+        proposed = []
+    proposed_keys = [
+        _quality_ref_key(ref) for ref in proposed if isinstance(ref, dict)
+    ]
+    if len(proposed_keys) == len(proposed) and proposed_keys == target_keys:
         return content, []
 
+    normalized = deepcopy(content)
     normalized["quality_target_refs"] = target_refs
-    if proposed_keys == target_keys:
-        return normalized, normalization_rows
-
     source_domains = sorted({canonical_domain_key(row.get("domain_key"))
                              for row in source_rows})
     target_domains = sorted({canonical_domain_key(row.get("domain_key"))
@@ -1976,8 +2744,8 @@ def rebind_quality_target_refs(content, source_context, target_context):
     target_scenes = sorted({str(row.get("scene") or "") for row in target_rows})
     rebind_audit = {
         "reason": "A_intent_resolution_rebound_complete_frozen_quality_target_set",
-        "authority": "A_intent_resolution",
-        "validation": "A_refs_exactly_covered_pre_A_frozen_quality_set",
+        "authority": "server_owned_frozen_quality_profile",
+        "validation": "complete_unambiguous_source_and_target_inventories",
         "source": "pre_A_frozen_quality_context",
         "target": "post_A_frozen_quality_context",
         "source_domains": source_domains,
@@ -1992,9 +2760,10 @@ def rebind_quality_target_refs(content, source_context, target_context):
             {field: row[field] for field in QUALITY_REF_FIELDS}
             for row in source_rows
         ],
+        "proposed_refs": deepcopy(proposed),
         "target_refs": deepcopy(target_refs),
     }
-    return normalized, [*normalization_rows, rebind_audit]
+    return normalized, [rebind_audit]
 
 
 def _allowed_evidence_refs(context, details):
@@ -2259,6 +3028,16 @@ def arrangement(output):
     if value is None:
         return {"status": "legacy_output_missing_arrangement", "content": None}
     schema_normalizations = []
+    top_level_generation_prompt = output.get("generation_prompt")
+    if (isinstance(value, dict) and "generation_prompt" not in value
+            and isinstance(top_level_generation_prompt, str)
+            and top_level_generation_prompt.strip()):
+        value = deepcopy(value)
+        value["generation_prompt"] = top_level_generation_prompt
+        schema_normalizations.append({
+            "path": ["generation_prompt"],
+            "reason": "promote_top_level_generation_prompt",
+        })
     try:
         validated = TeachingArrangement.model_validate(value).model_dump()
     except ValidationError as exc:
@@ -2308,11 +3087,84 @@ def arrangement(output):
     }
 
 
+def _task_intent_topic_bindings(context):
+    """Return the frozen blueprint -> topic map carried by task-intent A."""
+    if not isinstance(context, dict):
+        return {}
+    intent = context.get("task_intent")
+    if not isinstance(intent, dict):
+        return {}
+    bindings = {}
+    for contract in intent.get("artifact_contracts") or []:
+        if not isinstance(contract, dict):
+            continue
+        fields = contract.get("fields")
+        if not isinstance(fields, dict):
+            continue
+        for profile_id in ("exercise.extract.v1", "exam_paper.extract.v1"):
+            for row in _question_blueprint_rows(fields, profile_id):
+                blueprint_id = _blueprint_identifier(row)
+                if not blueprint_id:
+                    continue
+                topic_id = row.get("topic_id")
+                basis = row.get("difficulty_basis") if isinstance(row.get("difficulty_basis"), dict) else {}
+                if topic_id is None:
+                    topic_id = basis.get("topic_id")
+                if isinstance(topic_id, str) and topic_id.strip():
+                    bindings[blueprint_id] = topic_id.strip().upper()
+    return bindings
+
+
+def normalize_question_blueprint_topics(content, context):
+    """Make the frozen task-intent topic binding authoritative for every row.
+
+    A's arrangement is allowed to organize the blueprint, but it may not
+    invent a topic number from a variant blueprint suffix. The server copies
+    the already-frozen task-intent topic mapping into the plan and records the
+    deterministic correction instead of asking a human or a model to guess.
+    """
+    bindings = _task_intent_topic_bindings(context)
+    if not bindings or not isinstance(content, dict):
+        return []
+    normalizations = []
+    for unit in content.get("units") or []:
+        if not isinstance(unit, dict):
+            continue
+        for row in unit.get("question_blueprint") or []:
+            if not isinstance(row, dict):
+                continue
+            blueprint_id = _blueprint_identifier(row)
+            expected = bindings.get(blueprint_id) if blueprint_id else None
+            if not expected:
+                continue
+            basis = row.get("difficulty_basis")
+            basis = basis if isinstance(basis, dict) else {}
+            current = row.get("topic_id") or basis.get("topic_id")
+            current = str(current).strip().upper() if isinstance(current, str) and current.strip() else None
+            if current == expected:
+                continue
+            row["topic_id"] = expected
+            row["difficulty_basis"] = {**basis, "topic_id": expected}
+            normalizations.append({
+                "code": "BLUEPRINT_TOPIC_BINDING_NORMALIZED",
+                "unit": unit.get("title"),
+                "blueprint_id": blueprint_id,
+                "from": current,
+                "to": expected,
+                "source": "frozen_task_intent_artifact_contract",
+            })
+    return normalizations
+
+
 def apply_arrangement(plan, value, *, context=None, enforce_contract=False, require_complete=False):
     if value.get("status") != "schema_validated":
         if require_complete:
             raise DomainError("TEACHING_ARRANGEMENT_REQUIRED", 422)
         return plan
+    topic_normalizations = normalize_question_blueprint_topics(value["content"], context)
+    if topic_normalizations:
+        value["normalizations"] = list(value.get("normalizations") or []) + topic_normalizations
+        value["hash"] = digest(value["content"])
     described = {u["title"]: u for u in value["content"]["units"]}
     actual = {u["title"]: u["unit_id"] for u in plan["units"]}
     unbound = []
@@ -2406,15 +3258,24 @@ def bind_legacy_optimization_plan(run_id, worker, epoch, provider_factory=None):
             output_tokens=32768)
         value, audit = arrangement(result), {**audit,"alignment":alignment}
     if value.get("status") == "schema_validated":
-        from .adaptive_format import derive_output_design
+        from .adaptive_format import (
+            derive_output_design,
+            derive_output_design_from_arrangement,
+        )
         content = value["content"]
-        if content.get("output_design") is None and isinstance(result.get("blueprint"), dict):
-            content["output_design"] = derive_output_design(
-                state["context"] | {
-                    "teaching_arrangement_units": content.get("units", []),
-                },
-                result.get("blueprint"),
-            )
+        if content.get("output_design") is None:
+            design_context = state["context"] | {
+                "teaching_arrangement_units": content.get("units", []),
+            }
+            blueprint = result.get("blueprint")
+            if isinstance(blueprint, dict):
+                content["output_design"] = derive_output_design(
+                    design_context, blueprint,
+                )
+            else:
+                content["output_design"] = derive_output_design_from_arrangement(
+                    design_context, content,
+                )
             value["hash"] = digest(content)
     plan = apply_arrangement(deepcopy(state["plan"]), value, context=state["context"],
                              enforce_contract=True, require_complete=True)

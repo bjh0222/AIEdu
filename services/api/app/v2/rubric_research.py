@@ -657,7 +657,11 @@ def review_rubric_scope(run_id, worker, epoch, state, scope, dimensions, claims,
     """
     from .adaptive_format import POLICY_PROMPT
     task = research_scope_task(state)
-    workers = max(1, min(5, state.get("execution_policy", {}).get("check_concurrency", 1)))
+    workers_value = state.get("execution_policy", {}).get("check_concurrency", 1)
+    try:
+        workers = max(1, int(workers_value))
+    except (TypeError, ValueError):
+        workers = 1
     reviews, audits, accepted = [], [], {}
     for attempt in range(3):
         # Accepted dimensions stay byte-identical. Their original, bound C

@@ -350,7 +350,9 @@ class AIService:
             return
         self._record_proposition_result(feature, status)
         goal_id = getattr(goal, "id", None) or self.goal_id
-        provider = "demo" if self.is_demo else "openai-compatible"
+        # S12：provider 标签如实反映传输通道（local_cli = 订阅账号本地命令通道）。
+        transport = getattr(self.provider, "transport", "http") if self.provider else "http"
+        provider = "demo" if self.is_demo else ("local_cli" if transport == "local_cli" else "openai-compatible")
         model_name = self.provider.model if self.provider else "demo"
         finished_at = _now_iso()
         # 任务书 04：真实调用起止与耗时；created_at 保留历史语义（记录时间）。

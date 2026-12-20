@@ -7,6 +7,7 @@ of teaching-level labels. Safety and evidence authority never come from A.
 from __future__ import annotations
 
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import re
 from typing import Literal
 
@@ -56,13 +57,61 @@ class OutputDesign(BaseModel):
     mode: Literal["method_practice", "chapter_practice", "exam", "reading", "tutorial", "custom"]
     grouping_basis: str = Field(min_length=4)
     rationale: str = Field(min_length=12)
-    request_quotes: list[str] = Field(min_length=1)
+    request_quotes: list[str] = Field(
+        min_length=1,
+        description=(
+            "Exact contiguous substrings copied verbatim from raw_request or "
+            "hard_constraints. Do not paraphrase, merge, splice or substitute synonyms."
+        ),
+    )
     question_form: Literal["constructed_response_only", "mixed", "not_applicable"]
     explanation_policy: Literal["full", "concise", "answer_only"]
     answer_placement: Literal["item_inline", "unit_end", "document_end"] = "unit_end"
     template_adaptations: list[dict[str, str]] = Field(default_factory=list)
     difficulty_target: DifficultyTarget | None = None
     quantity_per_group: int | None = Field(default=None, ge=1, le=100)
+
+
+_REQUEST_QUOTE_TERMINAL = "。！？!?.;；"
+_HARD_DIFFICULTY_MARKER_RE = re.compile(
+    r"较难|高难|难题|challenging|advanced problems", re.I
+)
+_NEGATED_HARD_DIFFICULTY_RE = re.compile(
+    r"(?:不得|不要|不应|不能|禁止|避免|不是|并非|不算|无需|无须).{0,24}$"
+)
+
+
+def _explicit_hard_difficulty_requested(raw: str) -> bool:
+    """Return true only for a non-negated request for harder items.
+
+    Difficulty constraints often contain corrective language such as
+    ``不得把简单套公式题冒充高难``. A raw substring match treats that
+    prohibition as a positive hard-difficulty request and rejects a valid D1
+    difficulty target. Evaluate each clause independently and ignore a hard
+    marker when a negator introduces it.
+    """
+    for clause in re.split(r"[。！？!?；;\n]+", raw):
+        for match in _HARD_DIFFICULTY_MARKER_RE.finditer(clause):
+            if _NEGATED_HARD_DIFFICULTY_RE.search(clause[: match.start()]):
+                continue
+            return True
+    return False
+
+
+def _request_quote_bound(quote, raw):
+    """Accept exact quotes plus terminal-punctuation-only normalization."""
+    if not isinstance(quote, str) or not quote.strip():
+        return False
+    if quote in raw:
+        return True
+    compact_quote = re.sub(r"\s+", "", quote).rstrip(_REQUEST_QUOTE_TERMINAL)
+    if not compact_quote:
+        return False
+    for line in raw.splitlines():
+        compact_line = re.sub(r"\s+", "", line).rstrip(_REQUEST_QUOTE_TERMINAL)
+        if compact_line == compact_quote:
+            return True
+    return False
 
 
 def _requires_inline_answers(raw_input: str) -> bool:
@@ -109,8 +158,10 @@ def derive_output_design(context, blueprint):
         else "mixed"
     )
     artifact_roles = set(context.get("requested_artifacts", []))
+    scene = str(context.get("scene") or "")
     mode = (
-        "tutorial" if artifact_roles == {"tutorial"}
+        "reading" if scene == "reading_guide" and artifact_roles == {"tutorial"}
+        else "tutorial" if artifact_roles == {"tutorial"}
         else "custom" if artifact_roles & {"exercise", "paper"}
         else "tutorial"
     )
@@ -161,6 +212,48 @@ def derive_output_design(context, blueprint):
     return validated_design(result, context)
 
 
+def derive_output_design_from_arrangement(context, content):
+    """Derive a task-specific design from A's arrangement when no blueprint exists."""
+    units = content.get("units") if isinstance(content, dict) else None
+    if not isinstance(units, list) or not units:
+        raise DomainError("OUTPUT_DESIGN_REQUIRED", 422)
+    contract = content.get("execution_contract") or {}
+    difficulty_strategy = []
+    for unit in units:
+        target = unit.get("difficulty_target") if isinstance(unit, dict) else None
+        if isinstance(target, dict):
+            if target.get("level"):
+                difficulty_strategy.append(str(target["level"]))
+            if target.get("rationale"):
+                difficulty_strategy.append(str(target["rationale"]))
+    if not difficulty_strategy:
+        difficulty_strategy = [
+            str(content.get("scope") or "").strip()
+            or "derive layout from the frozen teaching arrangement"
+        ]
+    teaching_strategy = [
+        *[str(value).strip() for value in contract.get("must_follow", []) if str(value).strip()],
+        *[str(value).strip() for value in content.get("quality_targets", []) if str(value).strip()],
+        *[str(value).strip() for value in contract.get("completion_checks", []) if str(value).strip()],
+    ]
+    if not teaching_strategy:
+        teaching_strategy = [
+            str(content.get("generation_prompt") or "follow the frozen teaching arrangement").strip()
+        ]
+    blueprint = {
+        "content": {
+            "design": {
+                "difficulty_strategy": difficulty_strategy,
+                "teaching_or_assessment_strategy": teaching_strategy,
+                "avoid": list(contract.get("must_not") or []),
+            },
+            "structure": {"units": units},
+        }
+    }
+    return derive_output_design(
+        context | {"teaching_arrangement_units": units}, blueprint)
+
+
 def validated_design(value, context):
     value = {
         key: item for key, item in value.items()
@@ -168,8 +261,15 @@ def validated_design(value, context):
     }
     design = OutputDesign.model_validate(value).model_dump()
     raw = context.get("raw_input", "") + "\n" + "\n".join(context.get("hard_constraints", []))
-    if any(not quote or quote not in raw for quote in design["request_quotes"]):
-        raise DomainError("OUTPUT_DESIGN_REQUEST_UNBOUND", 422)
+    unbound_request_quotes = [
+        quote for quote in design["request_quotes"]
+        if not _request_quote_bound(quote, raw)
+    ]
+    if unbound_request_quotes:
+        raise DomainError(
+            "OUTPUT_DESIGN_REQUEST_UNBOUND", 422,
+            unbound_request_quotes=unbound_request_quotes,
+        )
     artifacts = set(context.get("requested_artifacts", []))
     item_task = bool(artifacts & {"exercise", "paper"})
     if item_task and _requires_inline_answers(raw):
@@ -187,7 +287,7 @@ def validated_design(value, context):
     # There is deliberately no universal "three steps = difficult" cutoff:
     # A's task-specific numerical targets still need reference/learner grounding.
     target = design.get("difficulty_target")
-    hard = bool(re.search(r"较难|高难|难题|challenging|advanced problems", raw, re.I))
+    hard = _explicit_hard_difficulty_requested(raw)
     if hard and item_task and (not target or target["minimum_nonroutine_operations"] < 1):
         raise DomainError("HARD_TASK_DIFFICULTY_TARGET_TOO_LOW", 422)
     counts = {int(m) for m in re.findall(r"每(?:一)?(?:类|组)[^\n。；]{0,18}?(\d+)\s*(?:个|道)[^\n。；]{0,8}?题", raw)}
@@ -303,10 +403,16 @@ def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
             by_title[section["title"]]["integration_section"] = deepcopy(section)
     if design["mode"] == "reading":
         chapters = {u["title"] for u in units if u["artifact_role"] == "chapter"}
-        for unit, description in zip(units, descriptions):
+        for index, (unit, description) in enumerate(zip(units, descriptions)):
+            standalone_orientation = _is_standalone_reading_orientation(descriptions, index)
+            standalone_navigation = _is_standalone_reading_navigation(
+                descriptions, index, declared_integration_titles
+            )
             legacy_whole_book = (
                 unit["artifact_role"] == "book_level"
                 and not unit.get("integration_section")
+                and not standalone_orientation
+                and not standalone_navigation
                 and (not chapters or not chapters <= set(description.get("depends_on_titles", [])))
             )
             if legacy_whole_book:
@@ -329,6 +435,59 @@ def apply_design(context, plan, arrangement, chunks, *, planning_only=False):
     if integration:
         result["integration_plan"] = deepcopy(integration)
     return result
+
+
+def _is_standalone_reading_orientation(descriptions, index):
+    """A pre-chapter whole-volume orientation is not a synthesis unit."""
+    if index < 0 or index >= len(descriptions):
+        return False
+    description = descriptions[index]
+    if description.get("artifact_role") != "book_level" or description.get("depends_on_titles"):
+        return False
+    chapter_positions = [
+        position for position, row in enumerate(descriptions)
+        if row.get("artifact_role") == "chapter"
+    ]
+    return bool(chapter_positions and index < min(chapter_positions))
+
+
+def _is_standalone_reading_navigation(descriptions, index, declared):
+    """Accept a reading path/route that is downstream of planned synthesis.
+
+    A reading guide may contain a navigation-only whole-book unit after the
+    declared synthesis (for example, a suggested reading order). It is not a
+    hidden synthesis section: it has no chapter/material coverage of its own
+    and depends only on earlier integration units. The title/section marker is
+    required so an arbitrary undeclared ``book_level`` summary still fails
+    closed.
+    """
+    if index < 0 or index >= len(descriptions):
+        return False
+    description = descriptions[index]
+    if description.get("artifact_role") != "book_level":
+        return False
+    title = str(description.get("title") or "").casefold()
+    sections = " ".join(str(value) for value in description.get("required_sections") or []).casefold()
+    text = f"{title} {sections}"
+    markers = (
+        "阅读路径", "阅读路线", "阅读导览", "阅读顺序", "建议阅读",
+        "reading path", "reading route", "reading order", "study path",
+    )
+    if not any(marker in text for marker in markers):
+        return False
+    dependencies = description.get("depends_on_titles") or []
+    if not dependencies:
+        return False
+    positions = {
+        str(row.get("title")): position
+        for position, row in enumerate(descriptions)
+        if isinstance(row, dict) and row.get("title") is not None
+    }
+    return all(
+        dependency in declared
+        and positions.get(dependency, len(descriptions)) < index
+        for dependency in dependencies
+    )
 
 
 def _validated_integration_plan(content, design, descriptions, roles, by_title):
@@ -375,8 +534,14 @@ def _validated_integration_plan(content, design, descriptions, roles, by_title):
             raise DomainError("INTEGRATION_CROSS_CHAPTER_TOO_SMALL", 422, title=title)
         declared.add(title)
         covered.update(covers)
-    undeclared = [d["title"] for d in descriptions
-                  if d.get("artifact_role") == "book_level" and d["title"] not in declared]
+    undeclared = [
+        description["title"]
+        for index, description in enumerate(descriptions)
+        if description.get("artifact_role") == "book_level"
+        and description["title"] not in declared
+        and not _is_standalone_reading_orientation(descriptions, index)
+        and not _is_standalone_reading_navigation(descriptions, index, declared)
+    ]
     if undeclared:
         raise DomainError("INTEGRATION_UNIT_UNDECLARED", 422, titles=undeclared)
     summaries = [s for s in plan["sections"] if s["kind"] == "whole_tutorial_summary"]
@@ -398,6 +563,38 @@ def _validated_integration_plan(content, design, descriptions, roles, by_title):
     return deepcopy(plan)
 
 
+_BLUEPRINT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*-\d{2,}$")
+_BLUEPRINT_STEM_PREFIX_RE = re.compile(
+    r"^\s*\[[A-Za-z][A-Za-z0-9_.-]*-\d{2,}\]\s*"
+)
+
+
+def blueprint_id_for_row(row):
+    """Return a stable per-question blueprint id, or None for prose groups."""
+    if not isinstance(row, dict):
+        return None
+    value = row.get("blueprint_id") or row.get("group")
+    value = value.strip() if isinstance(value, str) else ""
+    return value if _BLUEPRINT_ID_RE.fullmatch(value) else None
+
+
+def explicit_blueprint_ids(unit):
+    """Expand stable blueprint ids in frozen order; prose-only groups stay optional."""
+    rows = ((unit.get("teaching_arrangement") or {}).get("question_blueprint") or [])
+    if not isinstance(rows, list) or not rows:
+        return []
+    expanded = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return []
+        quantity = row.get("quantity")
+        blueprint_id = blueprint_id_for_row(row)
+        if type(quantity) is not int or quantity < 1 or blueprint_id is None:
+            return []
+        expanded.extend([blueprint_id] * quantity)
+    return expanded
+
+
 def item_schema(unit):
     value = {"items": [{"question_form": "constructed_response",
             "stem_markdown": "complete unnumbered Chinese question, no outer headings",
@@ -406,56 +603,121 @@ def item_schema(unit):
                 "dependency_depth": 2, "rationale": "why the actual question meets the frozen target"},
             "answer": {"final": "complete final answer", "reasoning": "complete checking derivation",
                 "display_reasoning": "learner explanation according to output_design.explanation_policy"}}]}
+    expected = explicit_blueprint_ids(unit)
+    if expected:
+        value["items"][0]["blueprint_id"] = "copy the exact frozen blueprint id supplied for this slot"
     if unit.get("artifact_role") == "paper":
         value["items"][0]["score"] = "positive numeric points"
     return value
 
 
-def validate_item(candidate, unit_contract):
-    form = candidate.get("question_form")
-    # The response contract uses a small enum, but older prompt examples
-    # accidentally encouraged models to append an explanatory parenthesis.
-    # Normalize only that unambiguous constructed-response spelling; other
-    # values remain hard failures and cannot bypass a task's form requirement.
+def _canonical_item_form(form, unit_contract):
     if isinstance(form, str) and form.startswith("constructed_response "):
         form = "constructed_response"
+    # Provider prompts commonly use the paper-facing labels below. They are
+    # unambiguous aliases of the adaptive union, not new question forms.
+    aliases = {
+        "true_false": "judgement",
+        "truefalse": "judgement",
+        "judge": "judgement",
+        "judgment": "judgement",
+        "single_choice": "choice",
+        "single_select": "choice",
+    }
+    form = aliases.get(form, form)
+    # Paper fill-in rows are rendered as short constructed responses by the
+    # adaptive renderer; preserve that semantic alias for blueprint counts.
+    if form in {"fill_blank", "fill_in"} and unit_contract.get("artifact_role") == "paper":
+        form = "constructed_response"
+    return form
+
+
+def validate_item(candidate, unit_contract, *, ordinal=None):
+    form = _canonical_item_form(candidate.get("question_form"), unit_contract)
     design = unit_contract.get("output_design", {})
     if form not in {"constructed_response", "judgement", "choice"}:
         raise DomainError("TASK_QUESTION_FORM_REQUIRED", 422)
     if design.get("question_form") == "constructed_response_only" and form != "constructed_response":
         raise DomainError("TASK_QUESTION_FORM_MISMATCH", 422)
+    expected_blueprints = explicit_blueprint_ids(unit_contract)
+    blueprint_id = candidate.get("blueprint_id")
+    blueprint_id = blueprint_id.strip() if isinstance(blueprint_id, str) else ""
+    if expected_blueprints:
+        if not blueprint_id:
+            raise DomainError("ITEM_BLUEPRINT_ID_REQUIRED", 422)
+        if ordinal is None:
+            if blueprint_id not in expected_blueprints:
+                raise DomainError("ITEM_BLUEPRINT_ID_MISMATCH", 422, blueprint_id=blueprint_id)
+        else:
+            if ordinal < 1 or ordinal > len(expected_blueprints):
+                raise DomainError("ITEM_BLUEPRINT_COVERAGE_MISMATCH", 422, ordinal=ordinal)
+            expected_id = expected_blueprints[ordinal - 1]
+            if blueprint_id != expected_id:
+                raise DomainError(
+                    "ITEM_BLUEPRINT_ID_MISMATCH", 422,
+                    ordinal=ordinal, expected=expected_id, received=blueprint_id,
+                )
     basis = candidate.get("difficulty_basis")
-    if design.get("difficulty_target"):
+    if design.get("difficulty_target") or expected_blueprints:
         if not isinstance(basis, dict) or any(not isinstance(basis.get(k), list) or
                 any(not isinstance(v, str) or not v.strip() for v in basis[k]) for k in
                 ("prerequisites", "cognitive_operations", "nonroutine_operations", "concept_interactions")):
             raise DomainError("ITEM_DIFFICULTY_BASIS_REQUIRED", 422)
         if type(basis.get("dependency_depth")) is not int or basis["dependency_depth"] < 1 or not isinstance(basis.get("rationale"), str):
             raise DomainError("ITEM_DIFFICULTY_BASIS_INVALID", 422)
-        target = design["difficulty_target"]
-        if (len(basis["nonroutine_operations"]) < target["minimum_nonroutine_operations"] or
-                len(basis["concept_interactions"]) < target["minimum_concept_interactions"] or
-                basis["dependency_depth"] < target["minimum_dependency_depth"]):
-            raise DomainError("ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET", 422)
+        # A paper's difficulty target describes the whole instrument. Applying
+        # the same minimum operation/concept counts to every 1-point objective
+        # item makes valid papers impossible and can trap the bounded repair
+        # loop. Per-item structural evidence remains mandatory; quantitative
+        # difficulty is reviewed at paper/blueprint level instead.
+        if design.get("difficulty_target"):
+            is_paper = unit_contract.get("artifact_role") == "paper"
+            target = design["difficulty_target"]
+            if not is_paper:
+                comparisons = {
+                    "nonroutine_operations": (len(basis["nonroutine_operations"]), target["minimum_nonroutine_operations"]),
+                    "concept_interactions": (len(basis["concept_interactions"]), target["minimum_concept_interactions"]),
+                    "dependency_depth": (basis["dependency_depth"], target["minimum_dependency_depth"]),
+                }
+                below = {key: {"actual": actual, "minimum": minimum}
+                         for key, (actual, minimum) in comparisons.items() if actual < minimum}
+                if below:
+                    raise DomainError(
+                        "ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET", 422,
+                        ordinal=ordinal,
+                        blueprint_id=blueprint_id or None,
+                        below=below,
+                    )
         # These are declared counts only; C must recompute them from the actual
         # question. This structural gate is not a difficulty certificate.
-    return {"question_form": form, "difficulty_basis": deepcopy(basis),
+    value = {"question_form": form, "difficulty_basis": deepcopy(basis),
         "difficulty_authority": "generation_proposal_requires_blind_review"}
+    if expected_blueprints:
+        value["blueprint_id"] = blueprint_id
+    return value
 
 
 def validate_quantity(items, unit_contract):
     quantity = unit_contract.get("teaching_arrangement", {}).get("quantity")
     if type(quantity) is int and len(items) != quantity:
         raise DomainError("TASK_ITEM_QUANTITY_MISMATCH", 422, required=quantity, received=len(items))
+    expected_blueprints = explicit_blueprint_ids(unit_contract)
+    if expected_blueprints:
+        actual_blueprints = [item.get("blueprint_id") for item in items]
+        if actual_blueprints != expected_blueprints:
+            raise DomainError(
+                "ITEM_BLUEPRINT_COVERAGE_MISMATCH", 422,
+                expected=expected_blueprints, actual=actual_blueprints,
+            )
     groups = (unit_contract.get("teaching_arrangement") or {}).get("question_blueprint", [])
     expected = {}
     for row in groups:
-        form = row.get("question_form")
+        form = _canonical_item_form(row.get("question_form"), unit_contract)
         if form:
             expected[form] = expected.get(form, 0) + int(row.get("quantity", 0))
     actual = {}
     for item in items:
-        form = item.get("question_form")
+        form = _canonical_item_form(item.get("question_form"), unit_contract)
         if form:
             actual[form] = actual.get(form, 0) + 1
     if expected and actual != expected:
@@ -466,22 +728,179 @@ def validate_quantity(items, unit_contract):
         )
 
 
+_PAPER_FORM_LABELS = {
+    "judgement": "判断题",
+    "choice": "选择题",
+    "fill_blank": "填空题",
+    "fill_in": "填空题",
+    "constructed_response": "解答题",
+}
+_PAPER_ORDINAL_RE = re.compile(r"^[一二三四五六七八九十百零\d]+[、.．]\s*")
+
+
+def _paper_score_text(value):
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return str(value)
+    if not number.is_finite():
+        return str(value)
+    text = format(number.normalize(), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _paper_heading_label(value):
+    text = re.sub(r"^#{1,6}\s+", "", str(value or "").strip())
+    return _PAPER_ORDINAL_RE.sub("", text).strip()
+
+
+def _paper_form_label(item):
+    return _PAPER_FORM_LABELS.get(item.get("question_form"), "试题")
+
+
+def _paper_groups(items, unit):
+    """Project paper items into the frozen blueprint without trusting model prose.
+
+    The adaptive generator emits coupled items only; cover text, type headings and
+    the score table therefore have to be deterministic projections. When A omits
+    required_sections, item forms still provide a safe fallback so a paper cannot
+    silently collapse into one undifferentiated question stream.
+    """
+    blueprint = [
+        row for row in ((unit.get("teaching_arrangement") or {}).get("question_blueprint") or [])
+        if isinstance(row, dict) and type(row.get("quantity")) is int and row["quantity"] > 0
+    ]
+    required = [str(value).strip() for value in (unit.get("required_sections") or []) if str(value).strip()]
+    h3_headings = [value for value in required if value.startswith("### ") and "参考答案" not in value]
+    h4_headings = [value for value in required if value.startswith("#### ")]
+    groups = []
+    if blueprint and sum(row["quantity"] for row in blueprint) == len(items):
+        cursor = 0
+        for index, row in enumerate(blueprint):
+            amount = int(row["quantity"])
+            group_items = items[cursor:cursor + amount]
+            cursor += amount
+            raw_label = str(row.get("group") or row.get("label") or row.get("question_type") or "").strip()
+            raw_label = _PAPER_ORDINAL_RE.sub("", raw_label)
+            prefix = raw_label.split("：", 1)[0].strip()
+            heading = next((value for value in h3_headings if prefix and prefix in value), None)
+            if heading is None and len(h3_headings) == len(blueprint) and index < len(h3_headings):
+                heading = h3_headings[index]
+            label = _paper_heading_label(heading) if heading else (prefix or raw_label or _paper_form_label(group_items[0]))
+            groups.append({
+                "label": label,
+                "heading": heading or f"### {label}",
+                "subheading": h4_headings[index] if index < len(h4_headings) else None,
+                "items": group_items,
+            })
+        return groups
+
+    # No usable blueprint: preserve item order and group contiguous equivalent
+    # forms. This is intentionally conservative; it never reorders questions.
+    for item in items:
+        label = _paper_form_label(item)
+        if not groups or groups[-1]["label"] != label:
+            groups.append({"label": label, "heading": f"### {label}", "subheading": None, "items": []})
+        groups[-1]["items"].append(item)
+    return groups
+
+
+def _paper_cover_lines(groups, item_count):
+    all_items = [item for group in groups for item in group["items"]]
+    scores = [Decimal(str(item["score"])) for item in all_items]
+    total_score = sum(scores, Decimal("0"))
+    lines = [f"> 本卷满分 {_paper_score_text(total_score)} 分，考试时间 120 分钟，共 {item_count} 题。", "",
+             "| 题型 | 题号 | 题量 | 每题分值 | 小计 |", "|---|---|---|---|---|"]
+    rows = []
+    for group in groups:
+        if rows and rows[-1]["label"] == group["label"]:
+            rows[-1]["items"].extend(group["items"])
+        else:
+            rows.append({"label": group["label"], "items": list(group["items"])})
+    for row in rows:
+        row_scores = [Decimal(str(item["score"])) for item in row["items"]]
+        score_values = [_paper_score_text(value) for value in row_scores]
+        per_item = score_values[0] if len(set(row_scores)) == 1 else "、".join(score_values)
+        numbers = [int(item["ordinal"]) for item in row["items"]]
+        question_range = str(numbers[0]) if len(numbers) == 1 else f"{numbers[0]}–{numbers[-1]}"
+        lines.append(
+            f"| {row['label']} | {question_range} | {len(row['items'])} | {per_item} | "
+            f"{_paper_score_text(sum(row_scores, Decimal('0')))} |"
+        )
+    lines.append(
+        f"| 合计 | 1–{item_count} | {item_count} | — | {_paper_score_text(total_score)} |"
+    )
+    lines.append("")
+    return lines
+
+
 def render(items, unit, answers_only=False, *, answer_gap=True):
     from ..services.format_specs import cn_numeral
     lines = [f"## {cn_numeral(unit.get('section_number', 1))}、{unit['title']}", ""]
+    is_paper = unit.get("artifact_role") == "paper"
+    paper_groups = _paper_groups(items, unit) if is_paper and not answers_only else []
+
+    if paper_groups:
+        lines.extend(_paper_cover_lines(paper_groups, len(items)))
+
+    def render_item(item):
+        score = f"（{_paper_score_text(item.get('score'))} 分）" if is_paper else ""
+        separator = "" if score else " "
+        stem = item["stem_markdown"].strip()
+        if item.get("blueprint_id"):
+            # Blueprint IDs are machine metadata only. Never project them into
+            # learner-visible stems, titles, or answer text.
+            stem = _BLUEPRINT_STEM_PREFIX_RE.sub("", stem)
+        if item.get("question_form") == "judgement":
+            # 判断题作答位由 wrapper 投影，右对齐复选框与练习规范 v27 一致。
+            from .format_runtime import JUDGEMENT_CHECKBOX
+            lines.extend([f"**{item['ordinal']}.**{score}{separator}{stem}",
+                          JUDGEMENT_CHECKBOX, ""])
+            return
+        gap = ["", "", ""] if item.get("question_form") == "constructed_response" else [""]
+        lines.extend([f"**{item['ordinal']}.**{score}{separator}{stem}", *gap])
+
     if not answers_only:
-        # A's output_design/required_sections own the unit's layout. The projection
-        # therefore emits only the title, the items and (per answer_placement) the
-        # answers; it must not prepend any method preamble of its own.
-        for item in items:
-            if item.get("question_form") == "judgement":
-                # 判断题作答位由 wrapper 投影，右对齐复选框与练习规范 v27 一致。
-                from .format_runtime import JUDGEMENT_CHECKBOX
-                lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}",
-                              JUDGEMENT_CHECKBOX, ""])
-                continue
-            gap = ["", "", ""] if item.get("question_form") == "constructed_response" else [""]
-            lines.extend([f"**{item['ordinal']}.** {item['stem_markdown'].strip()}", *gap])
+        # A's output_design/required_sections own the unit's layout. When the
+        # blueprint supplies ordered groups, project items into those exact
+        # frozen section headings instead of flattening all items under the H2.
+        groups = (unit.get("teaching_arrangement") or {}).get("question_blueprint") or []
+        required = [str(value).strip() for value in (unit.get("required_sections") or []) if str(value).strip()]
+        h3_headings = [value for value in required if value.startswith("### ") and "参考答案" not in value]
+        h4_headings = [value for value in required if value.startswith("#### ")]
+        grouped = [row for row in groups if isinstance(row, dict) and type(row.get("quantity")) is int and row["quantity"] > 0]
+        can_group = bool(grouped and h3_headings and sum(row["quantity"] for row in grouped) == len(items))
+        if paper_groups:
+            current_heading = None
+            for group in paper_groups:
+                if group["heading"] != current_heading:
+                    lines.extend([group["heading"], ""])
+                    current_heading = group["heading"]
+                if group["subheading"]:
+                    lines.extend([group["subheading"], ""])
+                for item in group["items"]:
+                    render_item(item)
+        elif can_group:
+            cursor = 0
+            current_h3 = None
+            for index, group in enumerate(grouped):
+                amount = int(group["quantity"])
+                group_items = items[cursor:cursor + amount]
+                cursor += amount
+                prefix = str(group.get("group") or "").split("：", 1)[0].strip()
+                heading = next((value for value in h3_headings if prefix and prefix in value), None)
+                if heading is None and index < len(h3_headings):
+                    heading = h3_headings[min(index, len(h3_headings) - 1)]
+                if heading and heading != current_h3:
+                    lines.extend([heading, ""])
+                    current_h3 = heading
+                if index < len(h4_headings):
+                    lines.extend([h4_headings[index], ""])
+                for item in group_items:
+                    render_item(item)
+        else:
+            for item in items:
+                render_item(item)
         if unit["output_design"].get("answer_placement") == "item_inline":
             policy = unit["output_design"]["explanation_policy"]
             for item in items:
@@ -500,10 +919,16 @@ def render(items, unit, answers_only=False, *, answer_gap=True):
     lines.extend(["### 参考答案", ""])
     policy = unit["output_design"]["explanation_policy"]
     for item in items:
-        lines.extend([f"**{item['ordinal']}.** {item['answer']['final'].strip()}", ""])
+        final = item['answer']['final'].strip()
+        lines.extend([f"**{item['ordinal']}.** {final}", ""])
         if policy != "answer_only":
             explanation = item["answer"].get("display_reasoning") if policy == "concise" else item["answer"]["reasoning"]
-            lines.extend([explanation or item["answer"]["reasoning"], ""])
+            explanation = (explanation or item["answer"]["reasoning"] or "").strip()
+            # Objective items legitimately carry answer == reasoning. Do not
+            # print the same answer twice merely because the policy asks for
+            # explanations; an explanation must add information.
+            if explanation and explanation != final:
+                lines.extend([explanation, ""])
     body = "\n".join(lines)
     return normalize_answer_heading_gap(body) if answer_gap else body
 

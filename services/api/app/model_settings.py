@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,7 +16,6 @@ from .config import BACKEND_ROOT, GENERATION_TIMEOUT_SECONDS, settings
 
 _lock = threading.RLock()
 DEFAULT_DELIVERY_POLICY = {"auto_waiver_enabled": True}
-DEFAULT_MAX_CONCURRENCY = 5
 
 
 class ModelProfile(BaseModel):
@@ -32,6 +32,14 @@ class ModelProfile(BaseModel):
     reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
     model_family: str = "unknown"
     output_limit_tokens: int | None = Field(default=None, ge=1)
+    max_context_tokens: int | None = Field(default=None, ge=1)
+    max_input_tokens: int | None = Field(default=None, ge=1)
+    provider_concurrency: int | None = Field(default=None, ge=1)
+    # S12 零 key 订阅通道：local_cli 传输（cli://zcode、cli://codex 等）。
+    # transport 之外的三个字段仅 local_cli 使用；http 传输忽略它们。
+    transport: Literal["http", "local_cli"] = "http"
+    cli_command: str | None = Field(default=None, max_length=2048)
+    cli_provider_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("base_url")
     @classmethod
@@ -41,8 +49,13 @@ class ModelProfile(BaseModel):
             if value.endswith(suffix):
                 value = value[:-len(suffix)]
         parsed = urlsplit(value)
+        if parsed.scheme == "cli":
+            # 本地账号 CLI 通道：cli://<backend slug>，无端口/路径语义。
+            if not re.fullmatch(r"cli://[a-z0-9][a-z0-9_-]{0,40}", value):
+                raise ValueError("cli:// 通道格式为 cli://<backend>（小写字母/数字/连字符，如 cli://zcode）")
+            return value
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError("请填写 http/https API 根地址，不含账号、查询参数或片段")
+            raise ValueError("请填写 http/https API 根地址或 cli://<backend> 本地命令通道，不含账号、查询参数或片段")
         return value
 
     @field_validator("name", "model", mode="before")
@@ -74,7 +87,6 @@ def read_config() -> dict:
             eval_cfg.setdefault("enabled", settings.independent_eval_enabled)
             eval_cfg.setdefault("api_key", "")
             config.setdefault("delivery_policy", dict(DEFAULT_DELIVERY_POLICY))
-            config.setdefault("max_concurrency", DEFAULT_MAX_CONCURRENCY)
             return config
         profiles = []
         if settings.llm_configured:
@@ -90,7 +102,6 @@ def read_config() -> dict:
                 "api_key": "",
             },
             "delivery_policy": dict(DEFAULT_DELIVERY_POLICY),
-            "max_concurrency": DEFAULT_MAX_CONCURRENCY,
         }
 
 
@@ -114,6 +125,7 @@ def public_config() -> dict:
     masked_key = ""
     if key:
         masked_key = f"...{key[-4:]}" if len(key) > 8 else "..."
+    capacity = concurrency_capacity(config)
     return {
         "active_id": config["active_id"],
         "user_profile": config.get("user_profile", ""),
@@ -136,7 +148,9 @@ def public_config() -> dict:
             ),
         },
         "delivery_policy": delivery_policy(config),
-        "max_concurrency": configured_concurrency(config),
+        "max_concurrency": capacity["provider_concurrency"],
+        "max_active_roots": capacity["max_active_roots"],
+        "capacity": capacity,
     }
 
 
@@ -152,15 +166,20 @@ def delivery_policy(config: dict | None = None) -> dict:
     }
 
 
+def concurrency_capacity(config: dict | None = None) -> dict:
+    """Return the resolved dynamic provider/root capacity contract.
+
+    The resolver is imported lazily so model settings remain usable during
+    application startup without creating an import cycle through v2 contracts.
+    """
+    from .v2.capacity import concurrency_capacity as resolve
+
+    return resolve(config if config is not None else read_config())
+
+
 def configured_concurrency(config: dict | None = None) -> int:
-    """User-facing provider/check concurrency, bounded to the supported 1-5."""
-    value = (config if config is not None else read_config()).get(
-        "max_concurrency", DEFAULT_MAX_CONCURRENCY)
-    try:
-        value = int(value)
-    except (TypeError, ValueError):
-        value = DEFAULT_MAX_CONCURRENCY
-    return max(1, min(5, value))
+    """Effective provider-call capacity; never a guessed business ceiling."""
+    return concurrency_capacity(config)["provider_concurrency"]
 
 
 def save_independent_eval(enabled: bool, api_key: str | None = None) -> dict:
@@ -188,8 +207,10 @@ def resolve_profile(profile: ModelProfile) -> dict:
     previous = next((p for p in read_config()["profiles"] if p["id"] == profile.id), None)
     if "read_timeout" not in profile.model_fields_set and previous:
         result["read_timeout"] = previous.get("read_timeout")
-    if "output_limit_tokens" not in profile.model_fields_set and previous:
-        result["output_limit_tokens"] = previous.get("output_limit_tokens")
+    for field_name in ("output_limit_tokens", "max_context_tokens", "max_input_tokens",
+                       "provider_concurrency", "transport", "cli_command", "cli_provider_id"):
+        if field_name not in profile.model_fields_set and previous:
+            result[field_name] = previous.get(field_name)
     if profile.api_key is None:
         # Never forward a retained credential to a newly typed endpoint.
         result["api_key"] = previous.get("api_key", "") if previous and previous["base_url"] == profile.base_url else ""
@@ -256,7 +277,16 @@ def profile_settings(profile: dict):
     snapshot.llm_reasoning_effort = profile.get("reasoning_effort")
     snapshot.llm_model_family = profile.get("model_family", "unknown")
     snapshot.llm_output_limit_tokens = profile.get("output_limit_tokens")
+    # These are operator-declared display/audit fields. Runtime capacity still
+    # comes exclusively from model_capacities.json via get_capacity().
+    snapshot.llm_max_context_tokens = profile.get("max_context_tokens")
+    snapshot.llm_max_input_tokens = profile.get("max_input_tokens")
     snapshot.allow_no_key = True  # Local endpoints may not require authentication.
+    # S12 零 key 订阅通道：local_cli 传输快照（http 传输时全部缺省、行为不变）。
+    snapshot.llm_transport = profile.get("transport", "http")
+    snapshot.llm_cli_command = profile.get("cli_command")
+    snapshot.llm_cli_provider_id = profile.get("cli_provider_id")
+    snapshot.llm_cli_workspace_dir = os.getenv("AIEDU_CLI_WORKSPACE_DIR", "").strip() or None
     return snapshot
 
 

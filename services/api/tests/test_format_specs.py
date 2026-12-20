@@ -723,6 +723,29 @@ def test_exam_builtin_seed_matches_saved_spec_fields(client: TestClient):
     assert saved["deliverables"] == []
 
 
+def test_renderer_does_not_duplicate_model_prefixed_chapter_ordinals():
+    from types import SimpleNamespace
+    from app.services.tutorials import _render_format_spec_document
+
+    spec = {
+        "scene": "exercise",
+        "content_structure": "# 练习\n\n## 一、易错辨析\n\n## 二、训练\n",
+    }
+    sections = [
+        {"title": "一、易错辨析", "content": [{"type": "text", "title": "", "body": "辨析"}]},
+        {"title": "二、训练", "content": [{"type": "text", "title": "", "body": "训练"}]},
+    ]
+    lines = []
+    _render_format_spec_document(
+        {"format_spec": spec}, SimpleNamespace(title="标题"), sections, lines
+    )
+    markdown = "\n".join(lines)
+    assert "## 一、易错辨析" in markdown
+    assert "## 二、训练" in markdown
+    assert "一、一、" not in markdown
+    assert "二、二、" not in markdown
+
+
 def test_spec_renderer_uses_template_numbered_headings(client: TestClient):
     """导出必须逐字沿用规范模板标题（含中文序号），且模型自带的带序号重复标题被去重。"""
     import json as _json

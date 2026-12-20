@@ -18,6 +18,24 @@ describe("normalizeReaderMarkdown", () => {
     expect(result).not.toContain("\\[");
   });
 
+  it("normalizes compact Chinese emphasis and bare matrix environments", () => {
+    const source = [
+      "**一、**设 $n$ 阶矩阵，求行列式。",
+      "",
+      "\\begin{pmatrix}",
+      "1 & 2 \\\\",
+      "3 & 4",
+      "\\end{pmatrix}",
+      "",
+      "已知线性空间 $W=\\left\\{ X \\in \\mathbb{R}^{2\\times2} \\mid X=\\begin{pmatrix}a&c\\\\c&b\\end{pmatrix} \\right\\}$。",
+    ].join("\n");
+    const result = normalizeReaderMarkdown(source);
+    expect(result).toContain("**一、** 设");
+    expect(result).toContain("$$\n\\begin{pmatrix}");
+    expect(result).toContain("\\end{pmatrix}\n$$");
+    expect(result).toContain("$W=\\left\\{");
+  });
+
   it("adds flow-math line boundaries without touching code", () => {
     const source = [
       "$$",

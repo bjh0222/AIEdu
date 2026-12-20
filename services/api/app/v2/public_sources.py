@@ -57,7 +57,9 @@ def public_addresses(host):
             raise DomainError("PUBLIC_SOURCE_DNS_UNAVAILABLE", 422) from None
     if not addresses or any(not address.is_global for address in addresses):
         raise DomainError("PUBLIC_SOURCE_PRIVATE_ADDRESS", 422)
-    return addresses
+    # The configured system proxy may not support IPv6 CONNECT tunnels. Keep
+    # every validated public address, but try IPv4 first for proxy compatibility.
+    return sorted(addresses, key=lambda address: (address.version != 4, str(address)))
 
 
 def validate_public_query(query):

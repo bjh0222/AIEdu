@@ -17,7 +17,7 @@ from .contracts import DomainError, digest, sha
 from .quality import compile_plan, frozen_quality_layers, normalize_quality_layers, reduce_quality
 from .runtime import cas, dump, job, load, materialize, normalize_stopped_run_calls, write
 from .storage import CallDispatch, ExportSet
-from .resolver import bind_specs, build_units, resolve_task
+from .resolver import bind_specs, build_units, ensure_no_intent_conflicts, resolve_task
 
 _start_lock = threading.RLock()
 
@@ -172,9 +172,10 @@ def create_task(payload, key, explicit_fields=None):
         frozen = freeze_evaluation_frameworks(db, frozen)
         context = context_of(live_context(db, freeze_subject_understanding(frozen)), 1)
         plan = compile_plan(context)
+        ensure_no_intent_conflicts(plan["conflicts"], stage="task_create")
         task_id = str(uuid4())
         response = {"task_id": task_id, "input_revision": 1, "context_hash": context["context_hash"],
-                    "task_state": "awaiting_input" if plan["conflicts"] else "draft", "conflicts": plan["conflicts"]}
+                    "task_state": "draft", "conflicts": []}
         state = {"schema_version": "aiedu.task-run.v2", "context": context, "history": [],
                  "task_state": response["task_state"], "creation_receipt": response, "receipts": {}}
         remember(state, key, body, response, "create")
@@ -203,8 +204,7 @@ def mutate_input(task_id, payload, key, confirmation=False):
             if payload.context_hash != state["context"]["context_hash"]:
                 raise DomainError("CONTEXT_STALE")
             plan = compile_plan(state["context"])
-            if plan["conflicts"]:
-                raise DomainError("UNRESOLVED_CONFLICT", conflicts=plan["conflicts"])
+            ensure_no_intent_conflicts(plan["conflicts"], stage="task_confirmation")
             missing = []
             for mid in state["context"]["material_ids"]:
                 material = db.get(GoalMaterial, mid)
@@ -330,8 +330,9 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
         frozen["quality_protocol"] = review_protocol_manifest(quality_profile)
-        from ..model_settings import configured_concurrency
-        concurrency = configured_concurrency()
+        from ..model_settings import concurrency_capacity
+        capacity = concurrency_capacity()
+        concurrency = capacity["provider_concurrency"]
         # Defaults belong to new configured runs, not to historical frozen runs.
         # Explicit opt-out/demo retain their contracts. A new root is unlimited;
         # resuming an old root still requires its explicit budget amendment.
@@ -344,9 +345,11 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
             frozen["optimization_policy"] = policy
             frozen["budget"]["calls"] = policy["root_call_budget"]
         frozen["execution_policy"] = {"version": "single-complete-check.v1", "provider_concurrency": concurrency,
-                                      "check_concurrency": concurrency,
+                                      "max_active_roots": capacity["max_active_roots"],
+                                      "provider_capacity": deepcopy(capacity),
+                                      "check_concurrency": 1,
                                       "semantic_batch": True,
-                                      "generation_concurrency": min(concurrency, max(1, int(context.get("execution_policy", {}).get("generation_concurrency", concurrency if automatic else 1)))),
+                                      "generation_concurrency": 1,
                                       "network_enabled": network_enabled,
                                       "network_tool_rounds": rounds,
                                       "network_requests_per_round": context.get("execution_policy", {}).get("network_requests_per_round", 4),
@@ -394,8 +397,6 @@ def _task_start(payload, key):
         prior = saved.get("receipts", {}).get("start:"+digest(key))
         if prior:
             return prior["response"] | {"task_id": created["task_id"]}
-    if created["conflicts"]:
-        return created | {"run_id": None, "snapshot_url": f"/api/v2/tasks/{created['task_id']}/snapshot"}
     confirmed = mutate_input(created["task_id"], Confirmation(expected_revision=created["input_revision"],
                               context_hash=created["context_hash"]), "confirm:"+digest(key), confirmation=True)
     result = start_run(created["task_id"], StartRun(expected_revision=confirmed["input_revision"],

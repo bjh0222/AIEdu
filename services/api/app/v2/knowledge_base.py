@@ -176,15 +176,18 @@ def _asset_key(asset_type: str, domains: list[str], topic_key: str, scope_hash: 
     return sha(canonical(basis))
 
 
-def _claim_content(claim: Mapping[str, Any], report: ResearchReport, asset_type: str) -> dict[str, Any]:
-    # Report/run identifiers and task-scene hints are provenance, not content
-    # identity. Including them here would create a new version merely because the
-    # same claim was observed in another task.
+def _claim_content(claim: Mapping[str, Any], report: ResearchReport, asset_type: str,
+                   scenes: Iterable[str] | None = None) -> dict[str, Any]:
+    # Report/run identifiers remain outside content identity. Scene hints are
+    # retained as retrieval provenance, but their projection is excluded from
+    # the content hash so observing the same claim in another task does not
+    # create a spurious version.
     structured = {
         "statement": _normal_text(claim.get("statement")),
         "claim_type": _normal_text(claim.get("claim_type")),
         "_asset_type": asset_type,
         "_field_paths": _clean_list(claim.get("field_paths")),
+        "_scenes": _clean_list(scenes),
         "scope": _claim_scope(claim, report),
         "conditions": _conditions(claim),
         "limitations": _limitations(claim),
@@ -526,6 +529,7 @@ def _version_payload(db: Session, version: KBAssetVersion, asset: KBAsset,
     payload = {
         "asset_id": asset.id, "asset_key": asset.asset_key, "asset_type": asset.asset_type,
         "domain_keys": _family_domains(asset), "topic_key": asset.topic_key,
+        "scenes": _version_scenes(version),
         "scope": asset.scope, "version_id": version.id, "version": version.version,
         "title": version.title, "statement": version.statement,
         "structured_content": _load(version.structured_content_json, {}),
@@ -696,6 +700,31 @@ def get_asset_detail(db: Session, asset_ref: str, *, include_legacy: bool = True
         "calibration_status": "not_calibrated", "professional_certification": False,
     }
 
+def _merge_report_provenance(db: Session, row: KBResearchReport, *, domains: list[str],
+                             scenes: list[str]) -> None:
+    """Enrich idempotently reused report bindings without changing content identity."""
+    payload = _load(row.report_json, {})
+    refs = (payload.get("registration") or {}).get("asset_refs") or []
+    for ref in refs if isinstance(refs, list) else []:
+        if not isinstance(ref, Mapping):
+            continue
+        asset = db.get(KBAsset, str(ref.get("asset_id") or ""))
+        if asset is not None and domains:
+            merged_domains = _canonical_domains([*_load(asset.domain_keys_json, []), *domains])
+            if merged_domains != _load(asset.domain_keys_json, []):
+                asset.domain_keys_json = _dump(merged_domains)
+        version = db.get(KBAssetVersion, str(ref.get("version_id") or ""))
+        if version is not None and scenes:
+            structured = _load(version.structured_content_json, {})
+            stored_scenes = _clean_list(structured.get("_scenes"))
+            merged_scenes = list(dict.fromkeys([*stored_scenes, *scenes]))
+            if merged_scenes != stored_scenes:
+                structured["_scenes"] = merged_scenes
+                version.structured_content_json = _dump(structured)
+                _upsert_asset_version_document(db, version)
+    db.flush()
+
+
 def _registration_receipt(row: KBResearchReport, *, reused: bool = False) -> dict[str, Any]:
     payload = _load(row.report_json, {})
     registration = payload.get("registration") or {}
@@ -717,7 +746,8 @@ def _report_identity(report: ResearchReport) -> str:
 def register_research_report(db: Session, report: ResearchReport | Mapping[str, Any], *,
                              domain_keys: Iterable[str] | None = None,
                              scenes: Iterable[str] | None = None,
-                             supersedes_by_claim: Mapping[str, Iterable[str]] | None = None) -> dict[str, Any]:
+                             supersedes_by_claim: Mapping[str, Iterable[str]] | None = None,
+                             commit: bool = True) -> dict[str, Any]:
     """Atomically register one Research Report and return durable identifiers.
 
     The same report hash is idempotent. Changed truth claims in one family/scope
@@ -733,14 +763,19 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
     if value.report_hash and value.report_hash != report_hash:
         raise DomainError("RESEARCH_REPORT_HASH_MISMATCH", 422,
                           expected=report_hash, received=value.report_hash)
+    domains = _canonical_domains(domain_keys)
+    scene_keys = _clean_list(scenes)
     existing = db.query(KBResearchReport).filter(KBResearchReport.report_hash == report_hash).one_or_none()
     if existing is not None:
+        _merge_report_provenance(db, existing, domains=domains, scenes=scene_keys)
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return _registration_receipt(existing, reused=True)
     same_id = db.query(KBResearchReport).filter(KBResearchReport.report_id == value.report_id).first()
     if same_id is not None:
         raise DomainError("RESEARCH_REPORT_ID_CONFLICT", 409, report_id=value.report_id)
-    domains = _canonical_domains(domain_keys)
-    _ = scenes  # reserved for a later task-scene projection; content identity excludes it
     try:
         source_by_external: dict[str, KBSource] = {}
         evidence_ids: list[str] = []
@@ -802,8 +837,15 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
                 )
                 db.add(family)
                 db.flush()
-            content = _claim_content(claim_data, value, asset_type)
-            content_hash = digest(content)
+            content = _claim_content(claim_data, value, asset_type, scene_keys)
+            identity_content = {
+                **content,
+                "structured_content": {
+                    key: item for key, item in content["structured_content"].items()
+                    if key != "_scenes"
+                },
+            }
+            content_hash = digest(identity_content)
             versions = db.query(KBAssetVersion).filter(
                 KBAssetVersion.asset_id == family.id).order_by(KBAssetVersion.version.desc()).all()
             same_version = next((row for row in versions if row.content_hash == content_hash), None)
@@ -854,6 +896,12 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
                 version = same_version
                 if version.status == "candidate":
                     version.status = "active"
+                structured = _load(version.structured_content_json, {})
+                stored_scenes = _clean_list(structured.get("_scenes"))
+                merged_scenes = list(dict.fromkeys([*stored_scenes, *scene_keys]))
+                if merged_scenes != stored_scenes:
+                    structured["_scenes"] = merged_scenes
+                    version.structured_content_json = _dump(structured)
             touched_versions[version.id] = version
             for evidence_row in evidence_rows:
                 _link_evidence(db, version, evidence_row)
@@ -929,7 +977,10 @@ def register_research_report(db: Session, report: ResearchReport | Mapping[str, 
         for version in touched_versions.values():
             _upsert_asset_version_document(db, version)
         _upsert_report_document(db, report_row)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return _registration_receipt(report_row)
     except BaseException:
         db.rollback()

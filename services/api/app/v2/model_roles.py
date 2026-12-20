@@ -72,6 +72,25 @@ def workflow_assignments(config=None):
     return dict(value) if isinstance(value, dict) else {}
 
 
+def workflow_role_fallbacks(config=None):
+    """Read non-secret fallback profile IDs in order.
+
+    A fallback chain is scoped to a public workflow group. Only profile IDs are
+    stored here; credentials remain in each complete profile snapshot and never
+    move between endpoints.
+    """
+    value = (config if config is not None else read_config()).get("workflow_role_fallbacks")
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for group, profile_ids in value.items():
+        if group not in WORKFLOW_ROLE_GROUPS or not isinstance(profile_ids, list):
+            continue
+        result[group] = [profile_id for profile_id in profile_ids
+                         if isinstance(profile_id, str) and profile_id]
+    return result
+
+
 def _resolve_saved_profile(role, profiles, roles):
     """Resolve one internal role while retaining its exact selection source."""
     config = read_config()
@@ -94,26 +113,68 @@ def _resolve_saved_profile(role, profiles, roles):
     return None, "unconfigured", group, profiles
 
 
-def for_role(role):
-    profiles, roles = role_config()
-    profile_id, source, group, _ = _resolve_saved_profile(role, profiles, roles)
-    if profile_id in profiles:
-        profile = profile_settings(profiles[profile_id])
-    elif source == "generation_fallback" or role in {
-            "generation", "repair", "understanding", "planning", "knowledge", "chat"}:
-        profile = runtime_settings()
-        profile_id = "environment" if profile.llm_configured else None
-    else:
-        profile = None
-    if profile is None or not profile.llm_configured:
-        raise DomainError("MODEL_ROLE_UNCONFIGURED", 422, role=role, workflow_role=group)
-    # Snapshot these on the immutable settings object so the request manifest
-    # records the route used for that exact call, even if settings change later.
+def _annotate_profile(profile, *, role, group, profile_id, source, fallback_index, fallback_from):
+    """Snapshot routing identity without copying credentials between profiles."""
     profile.llm_internal_role = role
     profile.llm_workflow_role = group
     profile.llm_profile_id = profile_id
     profile.llm_role_source = source
+    profile.llm_fallback_index = fallback_index
+    profile.llm_fallback_from = fallback_from
     return profile
+
+
+def for_role_candidates(role):
+    """Return the primary profile followed by its configured fallback chain.
+
+    Every item is a complete private profile snapshot. Fallback configuration
+    stores only ordered profile IDs; a missing/trashed fallback fails closed
+    rather than silently substituting another endpoint or credential.
+    """
+    profiles, roles = role_config()
+    profile_id, source, group, _ = _resolve_saved_profile(role, profiles, roles)
+    if profile_id in profiles:
+        primary = _annotate_profile(
+            profile_settings(profiles[profile_id]), role=role, group=group,
+            profile_id=profile_id, source=source, fallback_index=0, fallback_from=None,
+        )
+    elif source == "generation_fallback" or role in {
+            "generation", "repair", "understanding", "planning", "knowledge", "chat"}:
+        primary = runtime_settings()
+        environment_id = "environment" if primary.llm_configured else None
+        primary = _annotate_profile(
+            primary, role=role, group=group, profile_id=environment_id,
+            source=source, fallback_index=0, fallback_from=None,
+        )
+    else:
+        primary = None
+    if primary is None or not primary.llm_configured:
+        raise DomainError("MODEL_ROLE_UNCONFIGURED", 422, role=role, workflow_role=group)
+
+    candidates = [primary]
+    if group is None:
+        return candidates
+    seen = {getattr(primary, "llm_profile_id", None)}
+    for fallback_id in workflow_role_fallbacks().get(group, []):
+        if fallback_id in seen:
+            continue
+        profile = profiles.get(fallback_id)
+        if profile is None:
+            raise DomainError(
+                "MODEL_FALLBACK_PROFILE_NOT_FOUND", 422,
+                role=role, workflow_role=group, profile_id=fallback_id,
+            )
+        candidates.append(_annotate_profile(
+            profile_settings(profile), role=role, group=group,
+            profile_id=fallback_id, source="workflow_fallback",
+            fallback_index=len(candidates), fallback_from=getattr(primary, "llm_profile_id", None),
+        ))
+        seen.add(fallback_id)
+    return candidates
+
+
+def for_role(role):
+    return for_role_candidates(role)[0]
 
 
 def public_roles():
@@ -128,6 +189,9 @@ def public_roles():
                             "thinking": profile.llm_thinking, "reasoning_effort": profile.llm_reasoning_effort,
                             "profile_id": getattr(profile, "llm_profile_id", None),
                             "workflow_role": getattr(profile, "llm_workflow_role", None),
+                            "fallback_profile_ids": [
+                                candidate.llm_profile_id for candidate in for_role_candidates(role)[1:]
+                            ],
                             "scoped_role_profile": os.getenv("AIEDU_SCOPED_ROLE_PROFILE")}
         except DomainError as exc:
             result[role] = {"configured": False, "reason": exc.code}
@@ -164,6 +228,7 @@ def public_workflow_roles():
             "mixed": len(identities) > 1,
             "source": "explicit" if group in explicit else ("single_effective" if identities
                                                                and len(identities) == 1 else "mixed_or_missing"),
+            "fallback_profile_ids": workflow_role_fallbacks().get(group, []),
             "members": member_rows,
         }
     return result

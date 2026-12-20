@@ -216,8 +216,10 @@ def test_a_scene_change_rebinds_complete_unique_target_quality_set():
 
     forged = deepcopy(content)
     forged["quality_target_refs"][0]["criterion_hash"] = "0" * 64
-    unchanged, changes = rebind_quality_target_refs(forged, source, target)
-    assert changes == [] and unchanged == forged
+    rebound, changes = rebind_quality_target_refs(forged, source, target)
+    assert len(changes) == 1
+    assert rebound["quality_target_refs"] == quality_refs(target["quality_profiles"])
+    assert changes[0]["proposed_refs"][0]["criterion_hash"] == "0" * 64
 
 
 def test_cross_domain_A_decision_rebinds_general_refs_to_complete_math_quality_set():
