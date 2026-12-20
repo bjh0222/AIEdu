@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -34,6 +35,11 @@ class ModelProfile(BaseModel):
     max_context_tokens: int | None = Field(default=None, ge=1)
     max_input_tokens: int | None = Field(default=None, ge=1)
     provider_concurrency: int | None = Field(default=None, ge=1)
+    # S12 零 key 订阅通道：local_cli 传输（cli://zcode、cli://codex 等）。
+    # transport 之外的三个字段仅 local_cli 使用；http 传输忽略它们。
+    transport: Literal["http", "local_cli"] = "http"
+    cli_command: str | None = Field(default=None, max_length=2048)
+    cli_provider_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("base_url")
     @classmethod
@@ -43,8 +49,13 @@ class ModelProfile(BaseModel):
             if value.endswith(suffix):
                 value = value[:-len(suffix)]
         parsed = urlsplit(value)
+        if parsed.scheme == "cli":
+            # 本地账号 CLI 通道：cli://<backend slug>，无端口/路径语义。
+            if not re.fullmatch(r"cli://[a-z0-9][a-z0-9_-]{0,40}", value):
+                raise ValueError("cli:// 通道格式为 cli://<backend>（小写字母/数字/连字符，如 cli://zcode）")
+            return value
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError("请填写 http/https API 根地址，不含账号、查询参数或片段")
+            raise ValueError("请填写 http/https API 根地址或 cli://<backend> 本地命令通道，不含账号、查询参数或片段")
         return value
 
     @field_validator("name", "model", mode="before")
@@ -196,7 +207,8 @@ def resolve_profile(profile: ModelProfile) -> dict:
     previous = next((p for p in read_config()["profiles"] if p["id"] == profile.id), None)
     if "read_timeout" not in profile.model_fields_set and previous:
         result["read_timeout"] = previous.get("read_timeout")
-    for field_name in ("output_limit_tokens", "max_context_tokens", "max_input_tokens", "provider_concurrency"):
+    for field_name in ("output_limit_tokens", "max_context_tokens", "max_input_tokens",
+                       "provider_concurrency", "transport", "cli_command", "cli_provider_id"):
         if field_name not in profile.model_fields_set and previous:
             result[field_name] = previous.get(field_name)
     if profile.api_key is None:
@@ -270,6 +282,11 @@ def profile_settings(profile: dict):
     snapshot.llm_max_context_tokens = profile.get("max_context_tokens")
     snapshot.llm_max_input_tokens = profile.get("max_input_tokens")
     snapshot.allow_no_key = True  # Local endpoints may not require authentication.
+    # S12 零 key 订阅通道：local_cli 传输快照（http 传输时全部缺省、行为不变）。
+    snapshot.llm_transport = profile.get("transport", "http")
+    snapshot.llm_cli_command = profile.get("cli_command")
+    snapshot.llm_cli_provider_id = profile.get("cli_provider_id")
+    snapshot.llm_cli_workspace_dir = os.getenv("AIEDU_CLI_WORKSPACE_DIR", "").strip() or None
     return snapshot
 
 

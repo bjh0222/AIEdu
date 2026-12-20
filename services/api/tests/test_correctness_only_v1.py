@@ -467,3 +467,12 @@ def test_flag_off_keeps_legacy_correction_and_receipt_semantics(monkeypatch):
     assert trace["contract_correction"]["initial_call_id"] == "c1"
     assert trace["contract_correction"]["item_id_positional_restoration"]["item_ids"] == ["b"]
     assert "identity_mode" not in report["item_correctness"]
+
+def test_legacy_restores_all_missing_item_ids_by_fixed_group_order():
+    from app.v2.quality_suite.correctness_only_v1 import _restore_missing_item_ids
+
+    candidate = {"items": [_result("correct"), _result("undecidable")]}
+    source = {"items": [{"item_id": "a"}, {"item_id": "b"}]}
+    restored, ids = _restore_missing_item_ids(candidate, source, ["a", "b"])
+    assert ids == ["a", "b"]
+    assert [row["item_id"] for row in restored["items"]] == ["a", "b"]

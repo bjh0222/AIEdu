@@ -385,6 +385,26 @@ def _scope_decisions(output, dimensions):
     return rows
 
 
+def _normalize_single_scope_decision(output, dimensions):
+    """Accept an unambiguous one-dimension decision wrapper.
+
+    A model may return the decision object directly when a batch contains one
+    dimension. That is structurally different from the documented
+    ``{decisions:[...]}`` envelope but carries exactly one bound dimension and
+    no competing interpretation. Wrap only that exact shape so a valid
+    semantic decision is not relabelled by a later correction call.
+    """
+    if (not isinstance(output, dict) or "decisions" in output
+            or len(dimensions) != 1
+            or output.get("dimension_id") != dimensions[0].get("dimension_id")):
+        return output, None
+    return {"decisions": [output]}, {
+        "method_version": "scope-decision-single-object.v1",
+        "normalization": "single_decision_object_to_decisions_list",
+        "dimension_id": dimensions[0]["dimension_id"],
+    }
+
+
 def _scope_decision_shape(output, dimensions):
     """Validate the decision-list contract before checking literal evidence.
 
@@ -419,6 +439,9 @@ def bind_scope_decisions(run_id, worker, epoch, state, stage, data, output, prov
     """
     from .adaptive_format import POLICY_PROMPT
     candidate, audits, previous_correction = deepcopy(output), [], None
+    candidate, normalization_audit = _normalize_single_scope_decision(candidate, data["dimensions"])
+    if normalization_audit:
+        audits.append(normalization_audit)
     for attempt in range(3):
         try:
             _scope_decision_shape(candidate, data["dimensions"])
@@ -436,6 +459,8 @@ def bind_scope_decisions(run_id, worker, epoch, state, stage, data, output, prov
                      "method_version": "strict-scope-decision-contract-correction.v1"},
                     "Correct ONLY the C scope-review decision-list contract. Return "
                     "{decisions:[{dimension_id,result,reason,evidence:{field,quote},revision_instruction}]} "
+                    "result must be exactly one of usable|revise|undecidable; "
+                    "satisfied, violated, partial, and other evaluation labels are invalid. "
                     "with exactly one row for every supplied dimension_id, no duplicates, omissions or additions. "
                     "Preserve any valid original decision's result and reason. Do not mark a missing or "
                     "unassessed dimension usable merely to fill the list; if its applicability cannot be "
@@ -632,7 +657,11 @@ def review_rubric_scope(run_id, worker, epoch, state, scope, dimensions, claims,
     """
     from .adaptive_format import POLICY_PROMPT
     task = research_scope_task(state)
-    workers = max(1, min(5, state.get("execution_policy", {}).get("check_concurrency", 1)))
+    workers_value = state.get("execution_policy", {}).get("check_concurrency", 1)
+    try:
+        workers = max(1, int(workers_value))
+    except (TypeError, ValueError):
+        workers = 1
     reviews, audits, accepted = [], [], {}
     for attempt in range(3):
         # Accepted dimensions stay byte-identical. Their original, bound C
@@ -650,6 +679,7 @@ def review_rubric_scope(run_id, worker, epoch, state, scope, dimensions, claims,
             stage, data,
             "Review each diagnostic dimension for applicability to the ACTUAL task, not to the research paper's subject. "
             "Return {decisions:[{dimension_id,result:usable|revise|undecidable,reason,evidence:{field,quote},revision_instruction}]}. "
+            "result must be exactly one of usable|revise|undecidable; satisfied, violated, partial, and other evaluation labels are invalid. "
             "Review EVERY supplied dimension exactly once. field is a dot path to a string in that dimension, including list indices; "
             "quote must be a unique literal substring of that string (for example field construct_definition or indicators.0.denominator). "
             "A source's assessment categories, sample size, or error taxonomy are NOT concepts that all generated tutorials must teach. "
@@ -916,6 +946,28 @@ def research_scopes_for_context(context):
     return ["knowledge", "proposition"] if item_bearing else ["knowledge"]
 
 
+def unique_research_candidates(candidates):
+    """Return one candidate per identity in discovery order.
+
+    Candidate occurrences remain in discovery provenance. Screening must see the
+    deduplicated identity list because its contract is one decision per unique
+    ``candidate_id``; otherwise a repeated search occurrence invites a duplicate
+    decision row and can fail an otherwise complete screening.
+    """
+    if not isinstance(candidates, list):
+        raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+    unique, seen = [], set()
+    for candidate in candidates:
+        candidate_id = candidate.get("candidate_id") if isinstance(candidate, dict) else None
+        if not isinstance(candidate_id, str) or not candidate_id:
+            raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
+        if candidate_id in seen:
+            continue
+        seen.add(candidate_id)
+        unique.append(candidate)
+    return unique
+
+
 def validate_research_screening(candidates, decisions):
     """Validate one screening decision per unique candidate identity.
 
@@ -1039,15 +1091,16 @@ def _execute_research_strict(run_id, worker, epoch, state, provider_factory=None
     if len({r["index"] for r in discovery if r.get("status") == "ok"}) < min(2, len(indexes)):
         raise DomainError("RESEARCH_TWO_INDEXES_NOT_RETRIEVED", 422)
     screening_instruction = RESEARCH_STRATEGY_CONSUMER_INSTRUCTION if strategy else ""
-    screened, s_audit = _call(run_id, worker, epoch, state, "research_screening", {"candidates": candidates,
+    screening_candidates = unique_research_candidates(candidates)
+    screened, s_audit = _call(run_id, worker, epoch, state, "research_screening", {"candidates": screening_candidates,
         "criteria": {k: queries.get(k, []) for k in ("inclusion_criteria", "exclusion_criteria")},
         "research_strategy": strategy["content"] if strategy else None},
-        "Screen EVERY candidate exactly once. Return {decisions:[{candidate_id,decision:include|exclude,reason,access_priority_urls:[string]}]}. "
-        "Use only URLs present in that candidate. Explain relevance, publication context, duplicates and accessible scope. Include relevant open-fulltext academic "
+        "Screen the deduplicated candidate identity list exactly once. Return {decisions:[{candidate_id,decision:include|exclude,reason,access_priority_urls:[string]}]}. "
+        "There must be exactly one decision row for every candidate_id; do not add a row for a repeated occurrence. Use only URLs present in that candidate. Explain relevance, publication context, duplicates and accessible scope. Include relevant open-fulltext academic "
         "papers AND the formal official education framework. Metadata/abstract is discovery, not fulltext evidence. Prefer EuropePMC open fullTextXML for reading. "
         "Choose up to five non-duplicate relevant sources; do not include merely to reach a number. "
         + screening_instruction, provider_factory)
-    decisions = validate_research_screening(candidates, screened.get("decisions", []))
+    decisions = validate_research_screening(screening_candidates, screened.get("decisions", []))
     sources, attempts = [], []
     for decision in decisions:
         if decision["decision"] != "include":

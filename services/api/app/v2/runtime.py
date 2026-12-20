@@ -24,7 +24,17 @@ ACTIVE_PROVIDER_STATUSES = frozenset({"authorized", "sent", "unknown"})
 @contextmanager
 def write():
     with SessionLocal() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            # SQLite has no row-level SELECT FOR UPDATE; BEGIN IMMEDIATE gives the
+            # queue/claim critical section one writer and keeps tests/demo safe.
+            db.execute(text("BEGIN IMMEDIATE"))
+        elif dialect == "postgresql":
+            # PostgreSQL does not accept BEGIN IMMEDIATE. A transaction-scoped
+            # advisory lock preserves the same admission invariant without a
+            # schema migration or a full-table write lock.
+            db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"),
+                       {"lock_key": 0x4149454455})
         try:
             yield db
             db.commit()
@@ -75,30 +85,60 @@ def active_provider_work(db, *, root_job_id=None, unit_id=None):
 
 
 def normalize_stopped_run_calls(db, obj):
-    """Release never-sent authorization without inferring outcomes for sent calls."""
+    """Release orphaned dispatch rows without inventing a provider outcome.
+
+    ``authorized`` means no request reached the wire, so it becomes
+    ``not_sent``. ``sent`` means the request may have reached the provider but
+    the worker lease ended before a receipt; preserving it as ``sent`` leaves a
+    permanent orphan. It becomes ``unknown`` with an explicit local diagnostic,
+    which keeps the call immutable for audit and prevents automatic replay.
+    """
     normalized = []
-    for call in db.query(CallDispatch).filter_by(
-            root_job_id=obj.id, status="authorized").order_by(CallDispatch.call_id):
-        call.status = "not_sent"
+    for call in db.query(CallDispatch).filter(
+            CallDispatch.root_job_id == obj.id,
+            CallDispatch.status.in_(("authorized", "sent")),
+    ).order_by(CallDispatch.call_id):
+        before = call.status
+        if before == "authorized":
+            call.status = "not_sent"
+        else:
+            call.status, call.outcome = "unknown", "unknown"
+            receipt = json.loads(call.receipt_json or "{}")
+            if not receipt:
+                receipt = {
+                    "outcome": "unknown",
+                    "failure_code": "WORKER_LEASE_EXPIRED",
+                    "failure_diagnostics": {
+                        "remote_outcome": "unknown",
+                        "reason": "worker lease ended before dispatch settlement",
+                    },
+                }
+                call.receipt_json = json.dumps(receipt, ensure_ascii=False, sort_keys=True)
         normalized.append({
             "call_id": call.call_id,
             "unit_id": call.unit_id,
-            "before": "authorized",
-            "after": "not_sent",
+            "before": before,
+            "after": call.status,
         })
     return normalized
 
 
 def claim_root(run_id: str, worker: str, now=None) -> dict:
     now = time.time() if now is None else now
+    from ..model_settings import concurrency_capacity
+    root_capacity = concurrency_capacity()["max_active_roots"]
     with write() as db:
         obj = job(db, run_id)
         if obj.status not in {"queued", "running", "interrupted"}:
             raise DomainError("RUN_NOT_DISPATCHABLE")
-        active = db.query(GenerationJob).filter(GenerationJob.job_type == "task_v2", GenerationJob.status == "running",
-                 GenerationJob.lease_until > now, GenerationJob.id != obj.id).first()
-        if active:
-            raise DomainError("RESOURCE_BACKPRESSURE")
+        active = db.query(GenerationJob).filter(
+            GenerationJob.job_type == "task_v2",
+            GenerationJob.status == "running",
+            GenerationJob.lease_until > now,
+            GenerationJob.id != obj.id,
+        ).count()
+        if active >= root_capacity:
+            raise DomainError("RESOURCE_BACKPRESSURE", capacity=root_capacity, active=active)
         first = db.query(GenerationJob).filter_by(job_type="task_v2", status="queued").order_by(GenerationJob.created_at, GenerationJob.id).first()
         if first and obj.status == "queued" and first.id != obj.id:
             raise DomainError("FIFO_WAIT")
@@ -112,7 +152,9 @@ def claim_root(run_id: str, worker: str, now=None) -> dict:
         for call in db.query(CallDispatch).filter_by(root_job_id=obj.id).filter(CallDispatch.status.in_(["authorized", "sent"])):
             if call.epoch != obj.cancel_epoch:
                 call.status = "unknown" if call.status == "sent" else "not_sent"
-        return {"epoch": obj.cancel_epoch, "revision": obj.state_revision, "lease_until": obj.lease_until}
+        return {"epoch": obj.cancel_epoch, "revision": obj.state_revision,
+                "lease_until": obj.lease_until, "root_capacity": root_capacity,
+                "active_before_claim": active}
 
 
 def reconcile_stale_jobs(db, now=None) -> list[dict]:
@@ -143,18 +185,33 @@ def reconcile_stale_jobs(db, now=None) -> list[dict]:
         stale.status = "interrupted"
         stale.cancel_epoch += 1
         stale.state_revision += 1
+        stale.error_code = "WORKER_LEASE_EXPIRED"
+        stale.error_message = "Worker lease expired before dispatch settlement; remote outcome is unknown."
+        state = load(stale.state_json)
+        state["worker_error_diagnostics"] = {
+            "code": "WORKER_LEASE_EXPIRED",
+            "reason": "worker lease ended before dispatch settlement",
+            "remote_outcome": "unknown",
+            "worker_instance_id": stale.worker_instance_id,
+            "expired_lease_until": stale.lease_until,
+            "detected_at": now,
+        }
+        stale.state_json = dump(state)
         calls = normalize_stopped_run_calls(db, stale)
-        preserved_sent = [
-            call.call_id for call in db.query(CallDispatch).filter_by(
-                root_job_id=stale.id, status="sent").order_by(CallDispatch.call_id)
+        unknown_call_ids = [
+            row["call_id"] for row in calls if row["after"] == "unknown"
         ]
         released.append({
             **previous,
             "state": "interrupted",
             "new_epoch": stale.cancel_epoch,
             "calls": calls,
-            "preserved_sent_call_ids": preserved_sent,
-            "method_version": "lease-timeout-reaper.v1",
+            # Keep the historical key for consumers, but it now names calls
+            # preserved as unknown rather than calls left in the sent state.
+            "preserved_sent_call_ids": unknown_call_ids,
+            "unknown_call_ids": unknown_call_ids,
+            "error_code": "WORKER_LEASE_EXPIRED",
+            "method_version": "lease-timeout-reaper.v2",
         })
     return released
 
@@ -257,11 +314,23 @@ def authorize_call(run_id, unit_id, request_hash, input_hash, epoch, worker, key
                 state["budget_started_at"] = started
             if time.time() - started >= budget["seconds"]:
                 raise DomainError("TIME_BUDGET_EXHAUSTED")
-        capacity = max(1, min(5, state.get("execution_policy", {}).get("provider_concurrency", 1)))
+        from ..model_settings import configured_concurrency
+        root_capacity = state.get("execution_policy", {}).get("provider_concurrency", 1)
+        if type(root_capacity) is not int:
+            try:
+                root_capacity = int(root_capacity)
+            except (TypeError, ValueError):
+                raise DomainError("PROVIDER_CONCURRENCY_INVALID", 422) from None
+        if root_capacity < 1:
+            raise DomainError("PROVIDER_CONCURRENCY_INVALID", 422)
+        capacity = min(configured_concurrency(), root_capacity)
         occupied = active_provider_work(db)
-        if (any(c.status == "unknown" or c.root_job_id != obj.id for c in occupied)
-                or len(occupied) >= capacity):
-            raise DomainError("PROVIDER_BACKPRESSURE")
+        # A possibly-paid unknown call remains a global safety barrier until it
+        # is explicitly quarantined.  Other active calls from different roots
+        # may share capacity; they are not forced into single-root serialization.
+        if any(c.status == "unknown" for c in occupied) or len(occupied) >= capacity:
+            raise DomainError("PROVIDER_BACKPRESSURE", capacity=capacity,
+                              active=len(occupied))
         call_id = str(uuid4())
         attempt = db.query(CallDispatch).filter_by(run_id=run_id, unit_id=unit_id).count() + 1
         db.add(CallDispatch(call_id=call_id, root_job_id=obj.id, run_id=run_id, unit_id=unit_id, epoch=epoch,
@@ -313,11 +382,21 @@ def safe_failure_diagnostics(value):
         item = value.get(key)
         if type(item) is str and item in allowed:
             safe[key] = item
-    for key in ("configured_timeout_seconds", "read_timeout_seconds", "elapsed_seconds"):
+    for key in ("configured_timeout_seconds", "read_timeout_seconds", "elapsed_seconds",
+                "retry_after_seconds", "cooldown_seconds"):
         item = value.get(key)
         if (type(item) is int and item >= 0
                 or type(item) is float and math.isfinite(item) and item >= 0):
             safe[key] = item
+    for key in ("rate_limit_kind", "cooldown_scope", "cooldown_until"):
+        item = value.get(key)
+        if isinstance(item, str) and 0 < len(item) <= 200:
+            safe[key] = item
+    http_status = value.get("http_status")
+    if type(http_status) is int and 100 <= http_status <= 599:
+        safe["http_status"] = http_status
+    if type(value.get("quota_exhausted")) is bool:
+        safe["quota_exhausted"] = value["quota_exhausted"]
     return safe
 
 
@@ -404,6 +483,10 @@ def publish(run_id, worker, epoch, units, quality, operation_id, base_version=No
     # Persist immutable blobs BEFORE acquiring the DB write lock.
     store = BlobStore()
     ordered = sorted(enumerate(units), key=lambda pair: pair[1].get("display_order", pair[0]))
+    from .items import validate_item_metadata_contract
+    for _, unit in ordered:
+        if unit.get("items"):
+            validate_item_metadata_contract(unit["items"], unit, unit.get("unit_id"))
     frozen = [{k: v for k, v in u.items() if k != "body"} | {"blob_hash": store.put(u["body"].encode())} for _, u in ordered]
     quality = dict(quality)
     requested_version = quality.pop("_version_id", None)

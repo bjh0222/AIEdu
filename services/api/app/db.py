@@ -77,11 +77,27 @@ def init_db() -> None:
     _migrate_sqlite_columns()
     _migrate_sqlite_indexes()
     if _is_sqlite:
+        _install_knowledge_fts()
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA user_version=2")
             from .v2.storage import install_delta_triggers, verify_delta_triggers
             install_delta_triggers(conn)
             verify_delta_triggers(conn)
+
+
+def _install_knowledge_fts() -> None:
+    """Create the additive Chinese-friendly KB index; LIKE fallback stays available."""
+    logger = logging.getLogger("aiedu")
+    with engine.begin() as conn:
+        try:
+            conn.exec_driver_sql(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS kb_search_fts USING fts5("
+                "entity_kind UNINDEXED, entity_id UNINDEXED, title, body, "
+                "domain_text UNINDEXED, scene_text UNINDEXED, "
+                "asset_type UNINDEXED, status UNINDEXED, tokenize='trigram')"
+            )
+        except Exception as exc:  # noqa: BLE001 - structured LIKE fallback remains valid
+            logger.warning("知识库 FTS5 初始化失败，将使用 LIKE 回退：%s", exc)
 
 
 def _migrate_sqlite_indexes() -> None:

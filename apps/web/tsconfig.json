@@ -89,6 +89,8 @@
     ".next-e2e-chat/dev/types/**/*.ts",
     ".next-e2e-judgement-final/types/**/*.ts",
     ".next-e2e-judgement-final/dev/types/**/*.ts",
+    ".next-kb-probe/types/**/*.ts",
+    ".next-kb-probe/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

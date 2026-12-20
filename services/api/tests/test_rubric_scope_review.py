@@ -485,6 +485,29 @@ def test_split_recovery_requires_durable_risk_ack_and_exact_call_request(client)
     assert research._quarantined_scope_input(state, stage, data) is None
 
 
+def test_single_dimension_scope_decision_object_is_wrapped_without_relabel(monkeypatch):
+    dims, _ = dimensions()
+    original = decision(dims[0], "revise")
+    calls = []
+    monkeypatch.setattr(research, "_call", lambda *args, **kwargs: calls.append(args))
+
+    rows, audits = research.bind_scope_decisions(
+        "r", "w", 0, {}, "scope-batch",
+        {"dimensions": dims, "task_contract": {"raw_input": "actual request"}},
+        original,
+    )
+
+    assert calls == []
+    assert rows[0]["dimension_id"] == dims[0]["dimension_id"]
+    assert rows[0]["result"] == "revise"
+    assert rows[0]["reason"] == original["reason"]
+    assert audits == [{
+        "method_version": "scope-decision-single-object.v1",
+        "normalization": "single_decision_object_to_decisions_list",
+        "dimension_id": dims[0]["dimension_id"],
+    }]
+
+
 def test_scope_evidence_is_corrected_by_C_without_changing_any_semantic_decision(monkeypatch):
     dims, _ = dimensions()
     original = {"decisions": [decision(dims[0], "revise")]}

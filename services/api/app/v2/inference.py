@@ -2,8 +2,15 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
+import tempfile
+import threading
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 import httpx
 
@@ -18,18 +25,274 @@ from .contracts import DomainError, canonical, digest, request_hash
 from .runtime import authorize_call, mark_sent, settle
 
 
-# Explicit provider rejections are safe to retry because no ambiguous transport
-# outcome is involved. Each retry is a separate durable dispatch and therefore
-# retains its own call id, attempt number and receipt.
+# Explicit provider rejections are safe to retry where the failure is a
+# bounded upstream transient. Generic 429 remains a cooldown signal because
+# retrying a quota/rate exhaustion immediately only amplifies pressure.
 TRANSIENT_PROVIDER_RETRY_CODES = frozenset({
     "PROVIDER_HTTP_408",
-    "PROVIDER_HTTP_429",
     "PROVIDER_HTTP_500",
     "PROVIDER_HTTP_502",
     "PROVIDER_HTTP_503",
     "PROVIDER_HTTP_504",
 })
 TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS = (2, 5)
+
+# Quota/auth failures are only safe to fail over after an explicit provider
+# rejection. A transport-unknown outcome may already have been billed and is
+# never retried or moved to another key.
+QUOTA_FAILOVER_HTTP_CODES = frozenset({401, 402, 403})
+QUOTA_FAILOVER_TRANSIENT_HTTP_CODES = frozenset({400, 429})
+QUOTA_FAILOVER_COOLDOWN_SECONDS = 60.0
+_RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS = 60.0
+_RATE_LIMIT_COOLDOWN_MAX_SECONDS = 3600.0
+_QUOTA_COOLDOWN: dict[str, float] = {}
+_QUOTA_COOLDOWN_LOCK = threading.RLock()
+_RATE_LIMIT_COOLDOWN: dict[str, dict[str, object]] = {}
+_RATE_LIMIT_COOLDOWN_LOCK = threading.RLock()
+
+
+def _quota_signal(text):
+    """Return True only for explicit quota/balance exhaustion wording.
+
+    Generic rate-limit text is deliberately excluded so ordinary 429 handling
+    remains a bounded retry on the same key.
+    """
+    value = str(text or "").lower()
+    markers = (
+        "insufficient_quota", "quota_exhausted", "quota exceeded",
+        "quota exceeded", "exceeded your current quota", "no quota",
+        "insufficient balance", "insufficient_balance", "balance exhausted",
+        "balance_exhausted", "credit balance", "no credit", "out of credits",
+        "billing hard limit", "billing_hard_limit", "account_deactivated",
+        "account deactivated", "arrears", "payment required",
+        "额度不足", "额度已用尽", "配额不足", "配额已用尽", "余额不足",
+        "欠费", "余额已用尽",
+    )
+    return any(marker in value for marker in markers)
+
+
+def _quota_failover_failure(code, diagnostics):
+    """Classify only failures the user explicitly authorized for failover."""
+    diagnostic = diagnostics if isinstance(diagnostics, dict) else {}
+    if diagnostic.get("quota_exhausted") is True:
+        return True
+    match = re.fullmatch(r"PROVIDER_HTTP_(\d{3})", str(code or ""))
+    if not match:
+        return False
+    status = int(match.group(1))
+    if status in QUOTA_FAILOVER_HTTP_CODES:
+        return True
+    if status in QUOTA_FAILOVER_TRANSIENT_HTTP_CODES:
+        excerpt = diagnostic.get("provider_error_excerpt") or diagnostic.get("provider_error") or ""
+        return _quota_signal(excerpt)
+    return False
+
+
+def _profile_id(profile):
+    return getattr(profile, "llm_profile_id", None) or getattr(profile, "id", None)
+
+
+def _profile_cooling(profile_id):
+    if not profile_id:
+        return False
+    now = time.monotonic()
+    with _QUOTA_COOLDOWN_LOCK:
+        expiry = _QUOTA_COOLDOWN.get(profile_id, 0)
+        if expiry <= now:
+            _QUOTA_COOLDOWN.pop(profile_id, None)
+            return False
+        return True
+
+
+def _mark_profile_cooldown(profile_id):
+    if profile_id:
+        with _QUOTA_COOLDOWN_LOCK:
+            _QUOTA_COOLDOWN[profile_id] = time.monotonic() + QUOTA_FAILOVER_COOLDOWN_SECONDS
+
+
+def _rate_limit_cooldown_path():
+    raw = os.getenv("AIEDU_PROVIDER_RATE_LIMIT_COOLDOWN_FILE", "").strip()
+    return Path(raw).expanduser() if raw else Path(tempfile.gettempdir()) / "aiedu-provider-rate-limit-cooldowns.json"
+
+
+def _rate_limit_scope(profile) -> str:
+    base = str(getattr(profile, "llm_base_url", "") or "").rstrip("/")
+    model = str(getattr(profile, "llm_model", "") or "").strip()
+    return f"{base}|{model}"
+
+
+def _read_rate_limit_cooldowns() -> dict[str, dict[str, object]]:
+    values: dict[str, dict[str, object]] = {}
+    try:
+        raw = json.loads(_rate_limit_cooldown_path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return values
+    if not isinstance(raw, dict):
+        return values
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            continue
+        if isinstance(value, dict):
+            candidate = float(value.get("until", value.get("expires_at", 0)))
+            kind = str(value.get("rate_limit_kind") or "provider_cooldown")
+            status = value.get("http_status")
+            failure_code = str(value.get("failure_code") or "PROVIDER_RATE_LIMIT_COOLDOWN")
+        else:
+            try:
+                candidate = float(value)
+            except (TypeError, ValueError):
+                continue
+            kind, status, failure_code = "generic_rate_limit", 429, "PROVIDER_RATE_LIMIT_COOLDOWN"
+        if math.isfinite(candidate):
+            values[key] = {
+                "until": candidate,
+                "rate_limit_kind": kind,
+                "http_status": status,
+                "failure_code": failure_code,
+            }
+    return values
+
+
+def _write_rate_limit_cooldowns(values: dict[str, dict[str, object]]) -> None:
+    path = _rate_limit_cooldown_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(values, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        # The in-memory map still protects this worker. Persistence is a
+        # best-effort cross-process safety enhancement, never a reason to
+        # replace the provider failure with a local write exception.
+        pass
+
+
+def _parse_retry_after(value) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        return number if math.isfinite(number) and number >= 0 else None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        try:
+            moment = parsedate_to_datetime(text)
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            number = (moment - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _active_rate_limit_cooldown(profile) -> dict[str, object] | None:
+    scope = _rate_limit_scope(profile)
+    now = time.time()
+    with _RATE_LIMIT_COOLDOWN_LOCK:
+        values = _read_rate_limit_cooldowns()
+        values.update(_RATE_LIMIT_COOLDOWN)
+        entry = values.get(scope)
+        if entry is None:
+            return None
+        expiry = float(entry.get("until", 0))
+        if expiry <= now:
+            values.pop(scope, None)
+            _RATE_LIMIT_COOLDOWN.pop(scope, None)
+            _write_rate_limit_cooldowns(values)
+            return None
+        return {
+            "http_status": entry.get("http_status"),
+            "rate_limit_kind": entry.get("rate_limit_kind", "provider_cooldown"),
+            "failure_code": entry.get("failure_code", "PROVIDER_RATE_LIMIT_COOLDOWN"),
+            "cooldown_scope": scope,
+            "cooldown_until": datetime.fromtimestamp(expiry, timezone.utc).isoformat(),
+            "cooldown_seconds": round(max(0.0, expiry - now), 3),
+        }
+
+
+def _mark_rate_limit_cooldown(profile, retry_after=None, *, kind="generic_rate_limit", http_status=429, failure_code="PROVIDER_RATE_LIMIT_COOLDOWN") -> dict[str, object]:
+    scope = _rate_limit_scope(profile)
+    parsed = _parse_retry_after(retry_after)
+    duration = parsed if parsed is not None and parsed > 0 else _RATE_LIMIT_COOLDOWN_DEFAULT_SECONDS
+    duration = min(max(duration, 1.0), _RATE_LIMIT_COOLDOWN_MAX_SECONDS)
+    expiry = time.time() + duration
+    entry = {
+        "until": expiry,
+        "rate_limit_kind": kind,
+        "http_status": http_status,
+        "failure_code": failure_code,
+    }
+    with _RATE_LIMIT_COOLDOWN_LOCK:
+        values = _read_rate_limit_cooldowns()
+        values.update(_RATE_LIMIT_COOLDOWN)
+        values[scope] = entry
+        _RATE_LIMIT_COOLDOWN[scope] = entry
+        _write_rate_limit_cooldowns(values)
+    return {
+        "http_status": http_status,
+        "rate_limit_kind": kind,
+        "retry_after_seconds": parsed,
+        "cooldown_seconds": duration,
+        "cooldown_scope": scope,
+        "cooldown_until": datetime.fromtimestamp(expiry, timezone.utc).isoformat(),
+    }
+
+
+def _enrich_rate_limit_diagnostics(profile, failure_code, diagnostics):
+    result = dict(diagnostics or {})
+    if failure_code == "PROVIDER_HTTP_429" and result.get("quota_exhausted") is not True:
+        kind, http_status, cooldown_code = "generic_rate_limit", 429, "PROVIDER_RATE_LIMIT_COOLDOWN"
+    else:
+        return result
+    result.update(_mark_rate_limit_cooldown(
+        profile,
+        result.get("retry_after_seconds") or result.get("retry_after"),
+        kind=kind,
+        http_status=http_status,
+        failure_code=cooldown_code,
+    ))
+    return result
+
+
+def _quota_failed_profile_ids_for_run(run_id):
+    """Read durable quota failures for this run, avoiding process-local replay."""
+    try:
+        from ..db import SessionLocal
+        from .storage import CallDispatch
+        with SessionLocal() as db:
+            rows = db.query(CallDispatch).filter_by(run_id=run_id).all()
+        failed = set()
+        for row in rows:
+            manifest = json.loads(row.manifest_json or "{}")
+            receipt = json.loads(row.receipt_json or "{}")
+            profile_id = manifest.get("profile_id")
+            if not profile_id:
+                continue
+            diagnostics = receipt.get("failure_diagnostics") or {}
+            if _quota_failover_failure(receipt.get("failure_code"), diagnostics):
+                failed.add(profile_id)
+        return failed
+    except Exception:
+        # The current invoke retains its own in-memory failure list. A missing
+        # historical read must not turn into a guessed switch or replay.
+        return set()
+
+
+def _invoke_candidates(role, explicit_profile):
+    """Resolve fallback candidates while preserving an explicit override."""
+    from .model_roles import for_role_candidates
+    if explicit_profile is None:
+        return for_role_candidates(role)
+    try:
+        candidates = for_role_candidates(role)
+    except DomainError:
+        return [explicit_profile]
+    explicit_id = _profile_id(explicit_profile)
+    if explicit_id and _profile_id(candidates[0]) == explicit_id:
+        return candidates
+    return [explicit_profile]
 
 
 class AttemptFailure(LLMError):
@@ -355,10 +618,21 @@ class AuditedProvider(OpenAICompatibleProvider):
             key = getattr(self, "api_key", "") or ""
             if key:
                 body = body.replace(key, "[REDACTED]")
+            quota_exhausted = _quota_signal(body)
+            diagnostics = {
+                "http_status": response.status_code,
+                "provider_error_excerpt": body or "empty response body",
+                "quota_exhausted": quota_exhausted,
+            }
+            if response.status_code == 429:
+                retry_after = _parse_retry_after(response.headers.get("retry-after"))
+                diagnostics["retry_after_seconds"] = retry_after
+                diagnostics["rate_limit_kind"] = (
+                    "quota_exhausted" if quota_exhausted else "generic_rate_limit"
+                )
             raise AttemptFailure(
                 f"PROVIDER_HTTP_{response.status_code}", "failed", provider_request_id=request_id,
-                diagnostics={"http_status": response.status_code,
-                             "provider_error_excerpt": body or "empty response body"},
+                diagnostics=diagnostics,
             )
         try:
             data = response.json()
@@ -623,10 +897,22 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         request_contract = {**contract.identity(), "projection": contract_projection}
     call_request = {"messages": messages, "parameters": params, "output_schema": schema_for_identity or {},
                     "capacity": estimate,
-                    "transport": {"configured_timeout_seconds": getattr(profile, "llm_timeout", None),
-                        **({"read_timeout_seconds": profile.llm_read_timeout} if getattr(profile, "llm_read_timeout", None) is not None else {})}}
+                    "transport": {"mode": getattr(profile, "llm_transport", "http") or "http",
+                        "configured_timeout_seconds": getattr(profile, "llm_timeout", None),
+                        **({"read_timeout_seconds": profile.llm_read_timeout} if getattr(profile, "llm_read_timeout", None) is not None else {}),
+                        **({"cli_provider_id": profile.llm_cli_provider_id} if getattr(profile, "llm_cli_provider_id", None) else {}),
+                        **({"harness_wrapped": True, "upstream_identity_not_verified": True}
+                           if (getattr(profile, "llm_transport", "http") or "http") == "local_cli" else {})}}
     if request_contract is not None:
         call_request["contract"] = request_contract
+    cooldown = _active_rate_limit_cooldown(profile)
+    if cooldown is not None:
+        raise DomainError(
+            "PROVIDER_CALL_FAILED", 502,
+            failure_code=cooldown.get("failure_code", "PROVIDER_RATE_LIMIT_COOLDOWN"),
+            failure_diagnostics=cooldown,
+            dispatch_suppressed=True,
+        )
     call_id = authorize_call(run_id, unit_id, req, state["context"]["context_hash"], epoch, worker,
         key or f"{run_id}:{stage}:{digest([unit_id, req])[:40]}", profile.llm_base_url, profile.llm_model,
         getattr(profile, "llm_model_family", "unknown"), manifest=manifest, request=call_request)
@@ -642,7 +928,9 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
     except LLMError as exc:
         outcome = getattr(exc, "outcome", "unknown")
         failure_code = getattr(exc, "code", "PROVIDER_FAILURE_UNCLASSIFIED")
-        failure_diagnostics = getattr(exc, "diagnostics", None) or {}
+        failure_diagnostics = _enrich_rate_limit_diagnostics(
+            profile, failure_code, getattr(exc, "diagnostics", None) or {}
+        )
         raw_result = getattr(exc, "raw_result", None) or {}
         settle(call_id, outcome, getattr(exc, "usage", None), getattr(exc, "provider_request_id", None),
             failure_code=failure_code, failure_diagnostics=failure_diagnostics,
@@ -749,68 +1037,183 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         raise DomainError("FENCED")
     audit = {"call_id": call_id, "latency_ms": latency, "usage": usage,
              "response_normalization": getattr(provider, "response_normalization", None),
+             "profile_id": getattr(profile, "llm_profile_id", None),
+             "profile_fallback_index": getattr(profile, "llm_fallback_index", 0),
              "model_family": getattr(profile, "llm_model_family", "unknown"), "request_hash": req}
     if request_contract is not None:
         audit["contract"] = request_contract
     return output, audit
 
 
+def invoke_scope_key(run_id, stage, unit_id, data, system, output_schema=None, entries=None):
+    """Stable request scope for implicit provider idempotency keys.
+
+    A stage can issue several calls for the same run/unit (for example the four
+    item-correctness groups) and a profile fallback must not reuse one key for
+    different request payloads. Caller-supplied keys remain authoritative.
+    """
+    return digest({
+        "kind": "provider-call-scope.v1",
+        "run_id": run_id,
+        "stage": stage,
+        "unit_id": unit_id,
+        "data": data,
+        "system": system,
+        "output_schema": output_schema,
+        "entries": entries,
+    })
+
+
 def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
            key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
            _json_repair=True):
-    """Invoke with bounded retries for explicit transient provider rejections.
+    """Invoke with bounded retries and explicit quota-only profile failover.
 
-    Every HTTP attempt remains an independently authorized durable call. A
-    transport-unknown outcome is never retried automatically because the
-    provider may already have accepted and billed it.
+    Ordinary transient provider rejections remain on the same profile. Only
+    explicit quota/auth failures (401/402/403, or 400/429 carrying quota or
+    balance exhaustion semantics) can advance to the next configured profile.
+    Each attempt is a new durable dispatch. Transport-unknown outcomes are never
+    retried or failed over because the provider may already have billed them.
     """
-    failures = []
-    for retry_index in range(len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS) + 1):
-        call_key = key
-        if retry_index:
-            call_key = digest({
-                "kind": "transient-provider-retry.v1",
-                "run_id": run_id,
-                "stage": stage,
-                "unit_id": unit_id,
-                "base_key": key,
-                "retry_index": retry_index,
+    candidates = _invoke_candidates(role, profile)
+    chain_len = len(candidates)
+    durable_failed = _quota_failed_profile_ids_for_run(run_id)
+    failed_profiles = []
+    skipped_profiles = []
+    eligible = []
+    for index, candidate in enumerate(candidates):
+        candidate_id = _profile_id(candidate)
+        # A single explicit profile keeps existing compatibility behavior. A
+        # configured chain skips a profile already known exhausted in this run
+        # and a profile inside the process-local cooldown window.
+        if chain_len > 1 and (candidate_id in durable_failed or _profile_cooling(candidate_id)):
+            skipped_profiles.append({
+                "profile_id": candidate_id,
+                "reason": "quota_failed_in_run" if candidate_id in durable_failed else "quota_cooldown",
             })
-        try:
-            output, audit = _invoke_once(
-                run_id, worker, epoch, state,
-                stage=stage, unit_id=unit_id, data=data, system=system, role=role,
-                profile=profile, key=call_key, entries=entries,
-                provider_factory=provider_factory, output_schema=output_schema,
-                output_tokens=output_tokens, _json_repair=_json_repair,
-            )
-        except DomainError as exc:
-            details = dict(exc.details or {})
-            failure_code = details.get("failure_code")
-            retryable = exc.code == "PROVIDER_CALL_FAILED" and failure_code in TRANSIENT_PROVIDER_RETRY_CODES
-            if retryable:
-                failures.append({
-                    "call_id": details.get("call_id"),
-                    "failure_code": failure_code,
-                    "attempt": retry_index + 1,
-                })
-            if not retryable or retry_index >= len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS):
-                if failures:
-                    details["transient_retry"] = {
-                        "method_version": "provider-transient-retry.v1",
-                        "attempts": retry_index + 1,
-                        "exhausted": retryable,
-                        "failures": failures,
-                    }
-                    raise DomainError(exc.code, exc.status, **details) from None
-                raise
-            time.sleep(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS[retry_index])
             continue
-        if failures:
-            audit["transient_retry"] = {
-                "method_version": "provider-transient-retry.v1",
-                "attempts": retry_index + 1,
-                "exhausted": False,
-                "failures": failures,
-            }
-        return output, audit
+        eligible.append((index, candidate))
+    if not eligible and chain_len > 1:
+        raise DomainError(
+            "PROVIDER_QUOTA_PROFILES_EXHAUSTED", 503,
+            failed_profiles=failed_profiles,
+            skipped_profiles=skipped_profiles,
+            configured_profile_ids=[_profile_id(candidate) for candidate in candidates],
+        )
+
+    request_scope = invoke_scope_key(
+        run_id, stage, unit_id, data, system, output_schema, entries,
+    ) if key is None else None
+    last_quota_error = None
+    for chain_index, candidate in eligible:
+        profile_id = _profile_id(candidate)
+        transient_failures = []
+        for retry_index in range(len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS) + 1):
+            base_key = key
+            if base_key is None and (chain_len > 1 or chain_index or retry_index):
+                base_key = request_scope
+            if chain_len > 1 or chain_index:
+                base_key = digest({
+                    "kind": "provider-quota-fallback.v1",
+                    "run_id": run_id,
+                    "stage": stage,
+                    "unit_id": unit_id,
+                    "base_key": base_key,
+                    "profile_id": profile_id,
+                    "fallback_index": chain_index,
+                })
+            call_key = base_key
+            if retry_index:
+                call_key = digest({
+                    "kind": "transient-provider-retry.v2",
+                    "run_id": run_id,
+                    "stage": stage,
+                    "unit_id": unit_id,
+                    "profile_id": profile_id,
+                    "base_key": base_key,
+                    "retry_index": retry_index,
+                })
+            try:
+                output, audit = _invoke_once(
+                    run_id, worker, epoch, state,
+                    stage=stage, unit_id=unit_id, data=data, system=system, role=role,
+                    profile=candidate, key=call_key, entries=entries,
+                    provider_factory=provider_factory, output_schema=output_schema,
+                    output_tokens=output_tokens, _json_repair=_json_repair,
+                )
+            except DomainError as exc:
+                details = dict(exc.details or {})
+                failure_code = details.get("failure_code")
+                diagnostics = details.get("failure_diagnostics") or {}
+                quota_failure = _quota_failover_failure(failure_code, diagnostics)
+                retryable = (not quota_failure and exc.code == "PROVIDER_CALL_FAILED"
+                             and failure_code in TRANSIENT_PROVIDER_RETRY_CODES)
+                if retryable:
+                    transient_failures.append({
+                        "call_id": details.get("call_id"),
+                        "failure_code": failure_code,
+                        "attempt": retry_index + 1,
+                    })
+                if quota_failure:
+                    _mark_profile_cooldown(profile_id)
+                    failed_profiles.append({
+                        "profile_id": profile_id,
+                        "fallback_index": chain_index,
+                        "call_id": details.get("call_id"),
+                        "failure_code": failure_code,
+                    })
+                    last_quota_error = exc
+                    break
+                if not retryable or retry_index >= len(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS):
+                    if transient_failures:
+                        details["transient_retry"] = {
+                            "method_version": "provider-transient-retry.v2",
+                            "attempts": retry_index + 1,
+                            "exhausted": retryable,
+                            "profile_id": profile_id,
+                            "failures": transient_failures,
+                        }
+                        raise DomainError(exc.code, exc.status, **details) from None
+                    raise
+                time.sleep(TRANSIENT_PROVIDER_RETRY_DELAYS_SECONDS[retry_index])
+                continue
+            if transient_failures:
+                audit["transient_retry"] = {
+                    "method_version": "provider-transient-retry.v2",
+                    "attempts": retry_index + 1,
+                    "exhausted": False,
+                    "profile_id": profile_id,
+                    "failures": transient_failures,
+                }
+            audit["used_profile_id"] = profile_id
+            if failed_profiles or skipped_profiles:
+                audit["quota_failover"] = {
+                    "method_version": "provider-quota-failover.v1",
+                    "failed_profiles": failed_profiles,
+                    "skipped_profiles": skipped_profiles,
+                    "used_profile_id": profile_id,
+                    "used_profile_index": chain_index,
+                    "configured_profile_ids": [_profile_id(item) for item in candidates],
+                }
+            return output, audit
+
+        # A quota failure ends this candidate's same-key retry loop. Continue
+        # only to the next complete profile snapshot in the configured chain.
+        if last_quota_error is not None and chain_index < chain_len - 1:
+            continue
+
+    if last_quota_error is not None:
+        details = dict(last_quota_error.details or {})
+        details["quota_failover"] = {
+            "method_version": "provider-quota-failover.v1",
+            "failed_profiles": failed_profiles,
+            "skipped_profiles": skipped_profiles,
+            "used_profile_id": None,
+            "configured_profile_ids": [_profile_id(item) for item in candidates],
+            "exhausted": True,
+        }
+        raise DomainError(last_quota_error.code, last_quota_error.status, **details) from None
+    # Defensive: callers must receive an explicit failure rather than a silent
+    # success if no profile became eligible.
+    raise DomainError("PROVIDER_QUOTA_PROFILES_EXHAUSTED", 503,
+                      failed_profiles=failed_profiles, skipped_profiles=skipped_profiles)

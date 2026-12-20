@@ -249,6 +249,7 @@ export async function downloadBlob(path: string): Promise<{ blob: Blob; name: st
 /** 后端错误码 → 用户语言（说明发生了什么与下一步，不道歉）。未知码如实显示原码。 */
 const ERRORS: Record<string, string> = {
   BLUEPRINT_REQUIRES_HUMAN_DECISION: "蓝图无法按当前条件执行，需要人工决定",
+  BLUEPRINT_EXECUTION_CORRECTION_REQUIRED: "蓝图执行需要当前单元内的自动契约修正",
   BLUEPRINT_EVIDENCE_UNBOUND: "蓝图设计未绑定有效证据",
   REPAIR_DIRECTIVE_BINDING_REQUIRED: "整改候选未绑定修复指令，已拒绝",
   REPAIR_DIRECTIVE_TARGET_STALE: "修复指令指向的版本或位置已变化",

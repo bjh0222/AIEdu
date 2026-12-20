@@ -85,6 +85,73 @@ def test_judgement_checkbox_is_right_aligned_in_both_layouts():
     assert adaptive_body.index("合成判断题。") < adaptive_body.index(JUDGEMENT_CHECKBOX)
 
 
+def test_adaptive_renderer_projects_frozen_blueprint_sections():
+    from app.v2.adaptive_format import render
+
+    items = [
+        {"ordinal": index, "question_form": "constructed_response",
+         "stem_markdown": f"题{index}", "answer": {"final": f"答{index}", "reasoning": "步骤"}}
+        for index in range(1, 5)
+    ]
+    unit = {
+        "title": "合成专题",
+        "section_number": 1,
+        "required_sections": [
+            "### 一、易错辨析",
+            "#### 条件辨析/纠错题",
+            "### 二、训练",
+            "#### 构造性证明题",
+            "#### 综合应用题",
+            "### 参考答案",
+        ],
+        "teaching_arrangement": {
+            "question_blueprint": [
+                {"group": "易错辨析：条件辨析与纠错", "quantity": 1},
+                {"group": "训练：构造性证明", "quantity": 2},
+                {"group": "训练：综合应用", "quantity": 1},
+            ]
+        },
+        "output_design": {"answer_placement": "unit_end", "explanation_policy": "concise"},
+    }
+    body = render(items, unit)
+    assert body.startswith("## 一、合成专题")
+    assert body.count("### 一、易错辨析") == 1
+    assert body.count("### 二、训练") == 1
+    assert body.count("#### 条件辨析/纠错题") == 1
+    assert body.count("#### 构造性证明题") == 1
+    assert body.count("#### 综合应用题") == 1
+    assert body.index("#### 条件辨析/纠错题") < body.index("#### 构造性证明题") < body.index("#### 综合应用题")
+    assert body.index("### 参考答案") > body.index("#### 综合应用题")
+
+
+def test_adaptive_renderer_groups_with_h3_only_contract():
+    from app.v2.adaptive_format import render
+
+    items = [
+        {"ordinal": index, "question_form": "constructed_response",
+         "stem_markdown": f"题{index}", "answer": {"final": f"答{index}", "reasoning": "步骤"}}
+        for index in range(1, 4)
+    ]
+    unit = {
+        "title": "合成专题",
+        "section_number": 1,
+        "required_sections": ["### 一、易错辨析", "### 二、训练", "### 参考答案"],
+        "teaching_arrangement": {
+            "question_blueprint": [
+                {"group": "易错辨析：辨析", "quantity": 1},
+                {"group": "训练：证明", "quantity": 2},
+            ]
+        },
+        "output_design": {"answer_placement": "unit_end", "explanation_policy": "concise"},
+    }
+    body = render(items, unit)
+    assert body.count("### 一、易错辨析") == 1
+    assert body.count("### 二、训练") == 1
+    assert body.index("### 一、易错辨析") < body.index("**1.**")
+    assert body.index("### 二、训练") < body.index("**2.**")
+    assert body.index("### 参考答案") > body.index("**3.**")
+
+
 def test_review_adapter_is_bound_to_exact_source_and_preserves_original_spec():
     from app.v2.contracts import sha
     from app.v2.format_runtime import presentation_contract
@@ -160,3 +227,100 @@ def test_effective_presentation_reaches_both_checks_but_not_blind_or_item_reques
         check_snapshot(state, [unit], 'version'), profile, profile, False)
     assert {r['stage'] for r in requests} == {'blind_solving', 'item_reviewing', 'checking', 'checking_perturbation'}
     assert state['context'] == original_task
+
+
+def test_adaptive_paper_projection_adds_cover_score_table_and_type_headings():
+    from app.v2.adaptive_format import LAYOUT, render
+
+    items = [
+        {"ordinal": 1, "score": 1, "question_form": "judgement", "stem_markdown": "判断一",
+         "answer": {"final": "正确", "reasoning": "依据一", "display_reasoning": ""}},
+        {"ordinal": 2, "score": 1, "question_form": "judgement", "stem_markdown": "判断二",
+         "answer": {"final": "错误", "reasoning": "依据二", "display_reasoning": ""}},
+        {"ordinal": 3, "score": 2, "question_form": "choice", "stem_markdown": "选择一",
+         "answer": {"final": "A", "reasoning": "依据三", "display_reasoning": ""}},
+        {"ordinal": 4, "score": 6, "question_form": "constructed_response", "stem_markdown": "综合一",
+         "answer": {"final": "结论", "reasoning": "推导", "display_reasoning": "关键步骤"}},
+    ]
+    unit = {
+        "title": "普通化学模拟卷",
+        "section_number": 1,
+        "artifact_role": "paper",
+        "format_contract": LAYOUT,
+        # Reproduce the observed failure: A supplied no required_sections.
+        "required_sections": [],
+        "teaching_arrangement": {"question_blueprint": [
+            {"group": "判断题：基本概念", "quantity": 2},
+            {"group": "选择题：单项选择", "quantity": 1},
+            {"group": "综合题：综合应用", "quantity": 1},
+        ]},
+        "output_design": {"answer_placement": "unit_end", "explanation_policy": "concise"},
+    }
+
+    body = render(items, unit)
+    assert "> 本卷满分 10 分，考试时间 120 分钟，共 4 题。" in body
+    assert "| 题型 | 题号 | 题量 | 每题分值 | 小计 |" in body
+    assert "| 判断题 | 1–2 | 2 | 1 | 2 |" in body
+    assert "| 选择题 | 3 | 1 | 2 | 2 |" in body
+    assert "| 综合题 | 4 | 1 | 6 | 6 |" in body
+    assert "| 合计 | 1–4 | 4 | — | 10 |" in body
+    assert body.count("### 判断题") == 1
+    assert body.count("### 选择题") == 1
+    assert body.count("### 综合题") == 1
+    assert body.index("> 本卷满分") < body.index("| 题型 |") < body.index("### 判断题")
+    assert "**1.**（1 分）判断一" in body
+    assert "**3.**（2 分）选择一" in body
+    assert "**4.**（6 分）综合一" in body
+    assert "### 参考答案" in body
+
+    from app.v2.contracts import sha
+    from app.v2.format_runtime import check_layout
+    checked = unit | {"body": body, "content_hash": sha(body)}
+    assert check_layout(checked)
+
+    from app.services import exam_check
+    paper_title, paper_body = exam_check.split_papers(body)[0]
+    paper = exam_check.parse_paper(paper_body)
+    assert paper_title == "一、普通化学模拟卷"
+    assert (paper.lead_total, paper.lead_count, paper.table_total["sub"]) == (10, 4, "10")
+    assert not [v for v in exam_check.check_paper(paper) if v.code in {"E001", "E004", "E008"}]
+
+    answers = render(items, unit, True)
+    assert "本卷满分" not in answers
+    assert "| 题型 |" not in answers
+
+
+def test_adaptive_paper_projection_falls_back_to_contiguous_item_forms():
+    from app.v2.adaptive_format import render
+
+    items = [
+        {"ordinal": 1, "score": 1, "question_form": "judgement", "stem_markdown": "判断一",
+         "answer": {"final": "正确", "reasoning": "依据一", "display_reasoning": ""}},
+        {"ordinal": 2, "score": 3, "question_form": "constructed_response", "stem_markdown": "综合一",
+         "answer": {"final": "结论", "reasoning": "推导", "display_reasoning": "关键步骤"}},
+    ]
+    unit = {"title": "无蓝图试卷", "section_number": 1, "artifact_role": "paper",
+            "output_design": {"answer_placement": "unit_end", "explanation_policy": "concise"}}
+    body = render(items, unit)
+    assert "> 本卷满分 4 分，考试时间 120 分钟，共 2 题。" in body
+    assert "### 判断题" in body and "### 解答题" in body
+    assert "| 判断题 | 1 | 1 | 1 | 1 |" in body
+    assert "| 解答题 | 2 | 1 | 3 | 3 |" in body
+
+def test_adaptive_paper_does_not_duplicate_objective_answer_when_reasoning_equals_final():
+    from app.v2.adaptive_format import render
+
+    items = [
+        {"ordinal": 1, "score": 1, "question_form": "judgement", "stem_markdown": "判断一",
+         "answer": {"final": "√", "reasoning": "√", "display_reasoning": ""}},
+        {"ordinal": 2, "score": 2, "question_form": "choice", "stem_markdown": "选择一",
+         "answer": {"final": "A", "reasoning": "A", "display_reasoning": ""}},
+    ]
+    unit = {"title": "答案去重试卷", "section_number": 1, "artifact_role": "paper",
+            "output_design": {"answer_placement": "unit_end", "explanation_policy": "concise"}}
+    body = render(items, unit)
+    answer_body = body.split("### 参考答案", 1)[1]
+    assert answer_body.count("**1.** √") == 1
+    assert answer_body.count("**2.** A") == 1
+    assert answer_body.count("\n√\n") == 0
+    assert answer_body.count("\nA\n") == 0

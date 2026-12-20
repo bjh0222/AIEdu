@@ -120,6 +120,20 @@ def test_portable_export_preserves_the_wrapper_judgement_checkbox_only():
     assert changes == [{"kind": "judgement_checkbox_preserved", "count": 1}]
 
 
+def test_portable_export_preserves_only_exact_la_question_meta_comment():
+    from app.v2.exports import safe_markdown
+    metadata = '<!-- LA-QUESTION-META {"blueprint_id":"LA-B01-LS-01","difficulty_level":"D1","answer_basis":"见 [[附录]] 与 $a<b$"} -->'
+    body, changes = safe_markdown(
+        f'{metadata}\n\n<img src=x onerror="alert(1)">\n\n<!-- LA-QUESTION-META-EVIL {"x":1} -->',
+        {},
+    )
+    assert body.count(metadata) == 1
+    assert '&lt;img src=x onerror="alert(1)">' in body
+    assert '&lt;!-- LA-QUESTION-META-EVIL' in body
+    assert '<!-- LA-QUESTION-META-EVIL' not in body
+    assert changes == [{"kind": "la_question_meta_preserved", "count": 1}]
+
+
 def test_all_asset_recovery_is_hash_verified_and_non_overwriting(tmp_path):
     from app.v2.migration import backup_asset_set,restore_asset_set
     from app.v2.contracts import DomainError

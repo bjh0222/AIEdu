@@ -268,9 +268,148 @@ function remarkPins(pins: Pin[]) {
   };
 }
 
+// ---- remark plugin: CJK/full-width punctuation emphasis compatibility ----
+function isUnicodePunctuation(ch: string): boolean {
+  return !!ch && /[\p{P}\p{S}]/u.test(ch);
+}
+function isCjkChar(ch: string): boolean {
+  return !!ch && /[\u3400-\u9fff\uf900-\ufaff]/.test(ch);
+}
+function isAsciiWordChar(ch: string): boolean {
+  return !!ch && /[A-Za-z0-9]/.test(ch);
+}
+function findClosingDelimiter(source: string, start: number, marker: string, length: number): number {
+  let cursor = start;
+  while (cursor < source.length) {
+    if (source[cursor] === "\\") { cursor += 2; continue; }
+    if (source[cursor] !== marker) { cursor += 1; continue; }
+    let run = 1;
+    while (source[cursor + run] === marker) run += 1;
+    if (run === length) return cursor;
+    cursor += run;
+  }
+  return -1;
+}
+/** Recover strong/emphasis/delete runs in CJK text that CommonMark flanking rules reject. */
+function remarkCjkEmphasis() {
+  return (tree: MdNode) => {
+    const parseText = (value: string): MdNode[] | null => {
+      if (!value || (!value.includes("**") && !value.includes("__") && !value.includes("~~") && !value.includes("*") && !value.includes("_"))) return null;
+      const out: MdNode[] = [];
+      let cursor = 0;
+      let changed = false;
+      while (cursor < value.length) {
+        const marker = value[cursor];
+        if (marker !== "*" && marker !== "_" && marker !== "~") { out.push({ type: "text", value: value[cursor] }); cursor += 1; continue; }
+        let run = 1;
+        while (value[cursor + run] === marker) run += 1;
+        const allowed = marker === "~" ? run === 2 : run <= 3;
+        if (!allowed || (marker === "_" && cursor > 0 && isAsciiWordChar(value[cursor - 1]))) {
+          out.push({ type: "text", value: value.slice(cursor, cursor + run) });
+          cursor += run;
+          continue;
+        }
+        const close = findClosingDelimiter(value, cursor + run, marker, run);
+        if (close < 0) {
+          out.push({ type: "text", value: value.slice(cursor, cursor + run) });
+          cursor += run;
+          continue;
+        }
+        let inner = value.slice(cursor + run, close);
+        if (inner.endsWith(" ") || inner.endsWith("\u3000")) inner = inner.slice(0, -1);
+        const after = close + run < value.length ? value[close + run] : "";
+        const before = cursor > 0 ? value[cursor - 1] : "";
+        const cjkContext = isCjkChar(before) || isCjkChar(after) || isCjkChar(inner[0] ?? "") ||
+          isCjkChar(inner[inner.length - 1] ?? "") || isUnicodePunctuation(before) || isUnicodePunctuation(inner[inner.length - 1] ?? "");
+        if (!cjkContext || !inner) {
+          out.push({ type: "text", value: value.slice(cursor, close + run) });
+          cursor = close + run;
+          continue;
+        }
+        changed = true;
+        const markerNode = marker === "~" ? "delete" : run === 1 ? "emphasis" : "strong";
+        out.push({ type: markerNode, children: parseText(inner) ?? [{ type: "text", value: inner }] });
+        cursor = close + run;
+      }
+      const coalesced: MdNode[] = [];
+      for (const node of out) {
+        const last = coalesced[coalesced.length - 1];
+        if (node.type === "text" && last?.type === "text") last.value = (last.value ?? "") + (node.value ?? "");
+        else coalesced.push(node);
+      }
+      return changed ? coalesced : null;
+    };
+    const visit = (node: MdNode) => {
+      if (node.type === "code" || node.type === "inlineCode" || node.type === "math" || node.type === "inlineMath" || node.type === "html") return;
+      if (!node.children) return;
+      const next: MdNode[] = [];
+      for (const child of node.children) {
+        if (child.type === "text" && typeof child.value === "string") {
+          const parsed = parseText(child.value);
+          if (parsed) {
+            for (const p of parsed) (p as MdNode).position = child.position;
+            next.push(...parsed);
+            continue;
+          }
+        } else visit(child);
+        next.push(child);
+      }
+      node.children = next;
+    };
+    visit(tree);
+  };
+}
+
+function collectText(node: MdNode | undefined): string {
+  if (!node) return "";
+  if (typeof node.value === "string") return node.value;
+  return (node.children ?? []).map((child) => collectText(child)).join("");
+}
+
+function remarkGeneratedMath() {
+  return (tree: MdNode) => {
+    const mathPatterns = [/\\\(([\s\S]*?)\\\)/g, /\\\[([\s\S]*?)\\\]/g, /\\begin\{([A-Za-z*]+)\}[\s\S]*?\\end\{\1\}/g];
+    const visit = (node: MdNode) => {
+      if (node.type === "code" || node.type === "inlineCode" || node.type === "math" || node.type === "inlineMath" || node.type === "html") return;
+      if (node.type === "paragraph" && node.children?.length === 1 && node.children[0]?.type === "text") {
+        const trimmed = (node.children[0].value ?? "").trim();
+        if (/^\\begin\{([A-Za-z*]+)\}[\s\S]*\\end\{\1\}$/.test(trimmed)) { node.type = "math"; node.value = trimmed; delete node.children; return; }
+      }
+      if (!node.children) return;
+      const next: MdNode[] = [];
+      for (const child of node.children) {
+        if (child.type === "text" && typeof child.value === "string") {
+          const value = child.value;
+          const parts: Array<{ at: number; end: number; display: boolean; tex: string }> = [];
+          for (let k = 0; k < mathPatterns.length; k += 1) {
+            const re = mathPatterns[k]; re.lastIndex = 0;
+            for (let m = re.exec(value); m; m = re.exec(value)) parts.push({ at: m.index, end: m.index + m[0].length, display: k > 0, tex: k === 2 ? m[0] : m[1] });
+          }
+          if (parts.length) {
+            parts.sort((a, b) => a.at - b.at || b.end - a.end);
+            const out: MdNode[] = [];
+            let cursor = 0;
+            for (const part of parts) {
+              if (part.at < cursor) continue;
+              if (part.at > cursor) out.push({ type: "text", value: value.slice(cursor, part.at), position: child.position });
+              out.push({ type: part.display ? "math" : "inlineMath", value: part.tex, position: child.position } as MdNode);
+              cursor = part.end;
+            }
+            if (cursor < value.length) out.push({ type: "text", value: value.slice(cursor), position: child.position });
+            next.push(...out); continue;
+          }
+        } else visit(child);
+        next.push(child);
+      }
+      node.children = next;
+    };
+    visit(tree);
+  };
+}
+
 const schema = {
   ...defaultSchema,
-  tagNames: [...(defaultSchema.tagNames ?? []), "mark", "aside"],
+  tagNames: [...(defaultSchema.tagNames ?? []), "mark", "aside", "details", "summary", "figure", "figcaption", "del", "input"],
   attributes: {
     ...defaultSchema.attributes,
     "*": [...(defaultSchema.attributes?.["*"] ?? []), "className", "dataPin", "dataState", "dataPinBlock"],
@@ -279,6 +418,16 @@ const schema = {
     p: [...(defaultSchema.attributes?.p ?? []), "className"],
     span: [...(defaultSchema.attributes?.span ?? []), "className", "dataPin", "dataState"],
     code: [...(defaultSchema.attributes?.code ?? []), ["className", /^language-[\w-]+$/, "math-inline", "math-display"]],
+    section: [...(defaultSchema.attributes?.section ?? []), "className", "data-footnotes"],
+    sup: [...(defaultSchema.attributes?.sup ?? []), "id", "className"],
+    li: [...(defaultSchema.attributes?.li ?? []), "id", "className"],
+    input: [...(defaultSchema.attributes?.input ?? []), "type", "checked", "disabled"],
+    details: [...(defaultSchema.attributes?.details ?? []), "open", "id", "className"],
+    summary: [...(defaultSchema.attributes?.summary ?? []), "className"],
+    mark: [...(defaultSchema.attributes?.mark ?? []), "className"],
+    table: [...(defaultSchema.attributes?.table ?? []), "align"],
+    th: [...(defaultSchema.attributes?.th ?? []), "align"],
+    td: [...(defaultSchema.attributes?.td ?? []), "align"],
   },
 };
 
@@ -618,7 +767,7 @@ export default function Prose({ source, wikiTargets, assets, pins = [], onPinCli
     };
   }, [rendered]);
 
-  const remarkPlugins = useMemo(() => [remarkGfm, remarkEmptyTasks, [remarkMath, { singleDollarTextMath: true }], remarkPins(mappedPins), remarkAnswerLabels, remarkQuestionBlocks, remarkMark, remarkCallout] as never, [mappedPins]);
+  const remarkPlugins = useMemo(() => [remarkGfm, remarkEmptyTasks, [remarkMath, { singleDollarTextMath: true }], remarkGeneratedMath, remarkPins(mappedPins), remarkAnswerLabels, remarkQuestionBlocks, remarkMark, remarkCallout, remarkCjkEmphasis] as never, [mappedPins]);
 
   return (
     <div className="prose" ref={ref} lang="zh-CN">

@@ -205,6 +205,16 @@ def _restore_missing_item_ids(candidate, source, expected_ids):
         return candidate, []
     if len(rows) != len(expected_ids) or len(source_rows) != len(expected_ids):
         return candidate, []
+    # The legacy schema requires item_id, but some models omit every id while
+    # preserving the batch order. The group itself is the authoritative fixed
+    # slot set, so restore only the all-missing case positionally.
+    if all(isinstance(row, dict) and not row.get("item_id") for row in rows):
+        value = deepcopy(candidate)
+        restored = []
+        for index, row in enumerate(value["items"]):
+            row["item_id"] = expected_ids[index]
+            restored.append(row["item_id"])
+        return value, restored
     source_ids = [row.get("item_id") if isinstance(row, dict) else None for row in source_rows]
     if (any(not isinstance(item_id, str) or not item_id for item_id in source_ids)
             or len(set(source_ids)) != len(source_ids)

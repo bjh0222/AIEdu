@@ -2743,6 +2743,34 @@
         "title": "PackageInput",
         "type": "object"
       },
+      "PairDeviceRequest": {
+        "properties": {
+          "code": {
+            "maxLength": 40,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          },
+          "device_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "platform": {
+            "default": "android",
+            "maxLength": 30,
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "device_name"
+        ],
+        "title": "PairDeviceRequest",
+        "type": "object"
+      },
       "Pause": {
         "additionalProperties": false,
         "properties": {
@@ -3419,6 +3447,11 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "public_topic": {
+            "additionalProperties": true,
+            "title": "Public Topic",
+            "type": "object"
+          },
           "requirements": {
             "items": {
               "type": "string"
@@ -3927,6 +3960,18 @@
             "title": "Input Revision",
             "type": "integer"
           },
+          "knowledge_promotion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Promotion"
+          },
           "next_actions": {
             "items": {
               "type": "string"
@@ -3953,6 +3998,18 @@
             ],
             "title": "Repair Ledger"
           },
+          "research_bundle": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Bundle"
+          },
           "research_degradation": {
             "anyOf": [
               {
@@ -3965,10 +4022,39 @@
             ],
             "title": "Research Degradation"
           },
+          "research_limitations": {
+            "items": {},
+            "title": "Research Limitations",
+            "type": "array"
+          },
+          "research_pipeline_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Pipeline Version"
+          },
           "research_policy": {
             "additionalProperties": true,
             "title": "Research Policy",
             "type": "object"
+          },
+          "research_registration": {
+            "additionalProperties": true,
+            "title": "Research Registration",
+            "type": "object"
+          },
+          "research_reports": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Research Reports",
+            "type": "array"
           },
           "research_status": {
             "anyOf": [
@@ -7543,6 +7629,180 @@
         ]
       }
     },
+    "/api/v2/knowledge/assets": {
+      "get": {
+        "operationId": "assets_api_v2_knowledge_assets_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "domain_keys",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Domain Keys",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scenes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Scenes",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "asset_types",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Asset Types",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statuses",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Statuses",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "field_paths",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Field Paths",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_legacy",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Legacy",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Assets",
+        "tags": [
+          "knowledge.v2"
+        ]
+      }
+    },
+    "/api/v2/knowledge/assets/detail/{asset_id}": {
+      "get": {
+        "operationId": "asset_detail_api_v2_knowledge_assets_detail__asset_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "title": "Asset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_legacy",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Legacy",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Asset Detail",
+        "tags": [
+          "knowledge.v2"
+        ]
+      }
+    },
     "/api/v2/knowledge/assets/{kind}": {
       "get": {
         "operationId": "assets_api_v2_knowledge_assets__kind__get",
@@ -7919,6 +8179,227 @@
         "summary": "Feedback",
         "tags": [
           "assets.v2"
+        ]
+      }
+    },
+    "/api/v2/knowledge/reports/{report_id}": {
+      "get": {
+        "operationId": "report_detail_api_v2_knowledge_reports__report_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Report Detail",
+        "tags": [
+          "knowledge.v2"
+        ]
+      }
+    },
+    "/api/v2/knowledge/search": {
+      "get": {
+        "operationId": "search_api_v2_knowledge_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 1000,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "domain_keys",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Domain Keys",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scenes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Scenes",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "asset_types",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Asset Types",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statuses",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Statuses",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "field_paths",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Field Paths",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_legacy",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Legacy",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Search",
+        "tags": [
+          "knowledge.v2"
+        ]
+      }
+    },
+    "/api/v2/knowledge/summary": {
+      "get": {
+        "operationId": "summary_api_v2_knowledge_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_legacy",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Legacy",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Summary",
+        "tags": [
+          "knowledge.v2"
         ]
       }
     },
@@ -8859,6 +9340,428 @@
         "summary": "Quality Profiles",
         "tags": [
           "task-run.v2"
+        ]
+      }
+    },
+    "/api/v2/reader/assets/{blob_hash}": {
+      "get": {
+        "operationId": "sync_asset_api_v2_reader_assets__blob_hash__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "blob_hash",
+            "required": true,
+            "schema": {
+              "title": "Blob Hash",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Sync Asset",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/devices": {
+      "get": {
+        "operationId": "list_devices_api_v2_reader_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "List Devices",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/devices/pair": {
+      "post": {
+        "operationId": "pair_device_api_v2_reader_devices_pair_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Pair Device",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/devices/self/revoke": {
+      "post": {
+        "operationId": "revoke_self_api_v2_reader_devices_self_revoke_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Revoke Self",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/devices/{device_id}/revoke": {
+      "post": {
+        "operationId": "revoke_device_api_v2_reader_devices__device_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Revoke Device",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/materials/{material_id}/content": {
+      "get": {
+        "operationId": "material_content_api_v2_reader_materials__material_id__content_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "material_id",
+            "required": true,
+            "schema": {
+              "title": "Material Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Material Content",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/materials/{material_id}/text": {
+      "get": {
+        "operationId": "material_text_api_v2_reader_materials__material_id__text_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "material_id",
+            "required": true,
+            "schema": {
+              "title": "Material Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Material Text",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/pairing-codes": {
+      "post": {
+        "operationId": "create_pairing_code_api_v2_reader_pairing_codes_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Create Pairing Code",
+        "tags": [
+          "reader-sync"
+        ]
+      }
+    },
+    "/api/v2/reader/sync": {
+      "get": {
+        "operationId": "sync_snapshot_api_v2_reader_sync_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Sync Snapshot",
+        "tags": [
+          "reader-sync"
         ]
       }
     },

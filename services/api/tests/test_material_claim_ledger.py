@@ -499,9 +499,10 @@ def test_exercise_planning_prompt_allows_bound_claim_ids_without_raw_attachment_
     assert "材料证据已在A阶段单独冻结并审计" in text
 
 
-def test_planning_only_exercise_body_does_not_require_inline_claim_markers():
+def test_planning_only_exercise_and_paper_bodies_do_not_require_inline_claim_markers():
     from app.v2.worker import material_body_citation_required
 
     bindings = [{"claim_id": "material-claim:known"}]
     assert not material_body_citation_required(bindings, "exercise", True)
+    assert not material_body_citation_required(bindings, "paper", True)
     assert material_body_citation_required(bindings, "tutorial", True)

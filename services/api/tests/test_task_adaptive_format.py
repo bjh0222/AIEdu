@@ -1,12 +1,13 @@
 """Synthetic task-derived organization; no real model or user database."""
 from copy import deepcopy
+import json
 from uuid import uuid4
 
 import pytest
 
 from app.v2.adaptive_format import LAYOUT, apply_design, document_end_answers, validated_design
 from app.v2.contracts import DomainError, digest, sha
-from app.v2.items import normalize_items, render_unit_items
+from app.v2.items import item_metadata_contract, normalize_items, render_unit_items
 from app.v2.planning import apply_arrangement, arrangement
 
 
@@ -81,6 +82,31 @@ def test_B_cannot_drop_quantity_use_judgment_or_declare_routine_as_hard(fault, c
         normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
 
 
+def test_difficulty_target_error_reports_actual_and_minimum_counts():
+    unit, output = planned(), candidates()
+    unit["output_design"]["difficulty_target"]["minimum_nonroutine_operations"] = 2
+    with pytest.raises(DomainError) as caught:
+        normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
+    assert caught.value.code == "ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET"
+    assert caught.value.details["ordinal"] == 1
+    assert caught.value.details["blueprint_id"] is None
+    assert caught.value.details["below"]["nonroutine_operations"] == {
+        "actual": 1, "minimum": 2,
+    }
+
+
+def test_generation_correction_scope_binds_frozen_difficulty_target():
+    from app.v2.worker import generation_contract_correction_instruction, generation_contract_correction_scope
+
+    unit = planned()
+    unit["output_design"]["difficulty_target"]["minimum_nonroutine_operations"] = 4
+    scope = generation_contract_correction_scope(unit, is_items=True)
+    assert scope["required_difficulty_target"]["minimum_nonroutine_operations"] == 4
+    instruction = generation_contract_correction_instruction(scope)
+    assert "minimum_nonroutine_operations" in instruction
+    assert "count each list entry explicitly" in instruction
+
+
 def test_B_item_forms_must_match_question_blueprint_group_counts():
     unit, output = planned(), candidates()
     unit["teaching_arrangement"]["question_blueprint"] = [{
@@ -127,7 +153,181 @@ def test_explicit_blueprint_ids_and_difficulty_basis_reach_final_projection():
         "B3-EX-01", "B3-EX-02", "B3-EX-03",
     ]
     assert all(item["difficulty_basis"]["rationale"] for item in items)
-    assert all(f"[B3-EX-{index:02d}]" in body for index in range(1, 4))
+    assert all(f"[B3-EX-{index:02d}]" not in body for index in range(1, 4))
+    assert all(f"B3-EX-{index:02d}" not in body for index in range(1, 4))
+
+
+def test_renderer_strips_visible_blueprint_prefix_without_reintroducing_it():
+    unit, output = _identity_blueprint_unit()
+    for index, candidate in enumerate(output["items"], 1):
+        candidate["blueprint_id"] = f"B3-EX-{index:02d}"
+    output["items"][0]["stem_markdown"] = "[B3-EX-01] 可见题干"
+    items = normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
+    unit["items"] = items
+    body = render_unit_items(items, unit)
+    assert "可见题干" in body
+    assert "[B3-EX-01]" not in body
+
+
+def _metadata_unit_and_candidates():
+    unit, output = planned(), candidates()
+    ids = [f"LA-B01-ES-{index:02d}" for index in range(1, 4)]
+    unit["generation_requirements"] = ["Every item requires a literal LA-QUESTION-META JSON comment."]
+    unit["teaching_arrangement"]["question_blueprint"] = [
+        {"group": blueprint_id, "question_form": "constructed_response", "quantity": 1,
+         "difficulty_basis": {"topic_id": f"ES-{index:02d}"}}
+        for index, blueprint_id in enumerate(ids, 1)
+    ]
+    for index, (candidate, blueprint_id) in enumerate(zip(output["items"], ids), 1):
+        candidate["blueprint_id"] = blueprint_id
+        candidate["difficulty_basis"]["topic_id"] = f"ES-{index:02d}"
+        metadata = {
+            "blueprint_id": blueprint_id,
+            "space": "euclidean_space",
+            "topic_id": f"ES-{index:02d}",
+            "chapter": 8,
+            "source_chapters": [4, 8],
+            "source_section": "第8章 综合题",
+            "difficulty_level": "D1",
+            "difficulty_basis": "多步综合推理与条件诊断",
+            "prerequisites": ["内积", "正交"],
+            "answer_basis": "定理与关键推导",
+        }
+        candidate["stem_markdown"] = (
+            "<!-- LA-QUESTION-META " +
+            json.dumps(metadata, ensure_ascii=False, separators=(",", ":")) +
+            " --> " + candidate["stem_markdown"]
+        )
+    return unit, output
+
+
+def test_variant_blueprint_topic_must_use_frozen_topic_mapping():
+    from app.v2.planning import normalize_question_blueprint_topics
+    from app.v2.items import validate_item_metadata_contract
+
+    content = {
+        "units": [{
+            "title": "ES variant",
+            "question_blueprint": [{
+                "group": "LA-B01-ES-08",
+                "question_form": "constructed_response",
+                "quantity": 1,
+                "difficulty_basis": {},
+            }],
+        }]
+    }
+    context = {
+        "task_intent": {
+            "artifact_contracts": [{
+                "fields": {
+                    "practice_groups": [{
+                        "question_blueprint": [{
+                            "blueprint_id": "LA-B01-ES-08",
+                            "topic_id": "ES-01",
+                        }]
+                    }]
+                }
+            }]
+        }
+    }
+    normalizations = normalize_question_blueprint_topics(content, context)
+    assert normalizations == [{
+        "code": "BLUEPRINT_TOPIC_BINDING_NORMALIZED",
+        "unit": "ES variant",
+        "blueprint_id": "LA-B01-ES-08",
+        "from": None,
+        "to": "ES-01",
+        "source": "frozen_task_intent_artifact_contract",
+    }]
+    unit_contract = {
+        "generation_requirements": ["LA-QUESTION-META required"],
+        "teaching_arrangement": content["units"][0],
+    }
+    contract = item_metadata_contract(unit_contract)
+    assert contract["allowed_topic_ids"] == ["ES-01"]
+    assert contract["items"] == [{
+        "blueprint_id": "LA-B01-ES-08", "topic_id": "ES-01", "space": "euclidean_space",
+    }]
+
+    def item(topic_id):
+        metadata = {
+            "blueprint_id": "LA-B01-ES-08",
+            "space": "euclidean_space",
+            "topic_id": topic_id,
+            "chapter": 8,
+            "source_chapters": [4, 8],
+            "source_section": "第8章 综合题",
+            "difficulty_level": "D1",
+            "difficulty_basis": "多步综合推理",
+            "prerequisites": ["内积"],
+            "answer_basis": "关键推导",
+        }
+        return {
+            "blueprint_id": "LA-B01-ES-08",
+            "stem_markdown": "<!-- LA-QUESTION-META " + json.dumps(metadata, ensure_ascii=False, separators=(",", ":")) + " --> 题干",
+        }
+
+    validate_item_metadata_contract([item("ES-01")], contract, "es-variant")
+    with pytest.raises(DomainError, match="ITEM_METADATA_TOPIC_MISMATCH"):
+        validate_item_metadata_contract([item("ES-08")], contract, "es-variant")
+    with pytest.raises(DomainError, match="ITEM_METADATA_TOPIC_BINDING_REQUIRED"):
+        item_metadata_contract({
+            "generation_requirements": ["LA-QUESTION-META required"],
+            "teaching_arrangement": {"question_blueprint": [{"group": "LA-B01-ES-08"}]},
+        })
+
+
+def test_item_metadata_contract_passes_with_unique_identity_bound_comments():
+    unit, output = _metadata_unit_and_candidates()
+    items = normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
+    assert [item["blueprint_id"] for item in items] == [
+        "LA-B01-ES-01", "LA-B01-ES-02", "LA-B01-ES-03",
+    ]
+    contract = item_metadata_contract(unit)
+    assert contract["marker"] == "LA-QUESTION-META"
+    assert [row["space"] for row in contract["items"]] == ["euclidean_space"] * 3
+    rendered = render_unit_items(items, unit)
+    assert "LA-QUESTION-META" in rendered
+    assert "[LA-B01-ES-" not in rendered
+
+
+@pytest.mark.parametrize("fault,code", [
+    ("missing", "ITEM_METADATA_COMMENT_REQUIRED"),
+    ("duplicate", "ITEM_METADATA_COMMENT_DUPLICATE"),
+    ("json", "ITEM_METADATA_JSON_INVALID"),
+    ("topic", "ITEM_METADATA_TOPIC_MISMATCH"),
+    ("space", "ITEM_METADATA_SPACE_MISMATCH"),
+])
+def test_item_metadata_contract_rejects_missing_or_mismatched_es_metadata(fault, code):
+    unit, output = _metadata_unit_and_candidates()
+    stem = output["items"][0]["stem_markdown"]
+    if fault == "missing":
+        output["items"][0]["stem_markdown"] = "只有题干，没有元数据。"
+    elif fault == "duplicate":
+        output["items"][0]["stem_markdown"] = stem.split(" --> ", 1)[0] + " --> " + stem
+    elif fault == "json":
+        output["items"][0]["stem_markdown"] = "<!-- LA-QUESTION-META {bad json} --> 题干"
+    elif fault == "topic":
+        output["items"][0]["stem_markdown"] = stem.replace('"topic_id":"ES-01"', '"topic_id":"ES-02"')
+    elif fault == "space":
+        output["items"][0]["stem_markdown"] = stem.replace('"space":"euclidean_space"', '"space":"linear_space"')
+    with pytest.raises(DomainError, match=code):
+        normalize_items(output, "exercise", unit["unit_id"], LAYOUT, [], unit)
+
+
+def test_generation_contract_correction_rejects_missing_item_metadata():
+    from app.v2.worker import validate_generation_contract_correction_candidate
+
+    unit, output = _metadata_unit_and_candidates()
+    output["items"][0]["stem_markdown"] = "缺少 metadata。"
+    scope = {
+        "unit_id": unit["unit_id"],
+        "required_quantity": 3,
+        "required_blueprint_ids": [f"LA-B01-ES-{index:02d}" for index in range(1, 4)],
+        "required_item_metadata": item_metadata_contract(unit),
+    }
+    with pytest.raises(DomainError, match="ITEM_METADATA_COMMENT_REQUIRED"):
+        validate_generation_contract_correction_candidate({"items": output["items"]}, scope)
 
 
 @pytest.mark.parametrize("fault,code", [("quote", "OUTPUT_DESIGN_REQUEST_UNBOUND"), ("low", "HARD_TASK_DIFFICULTY_TARGET_TOO_LOW"),

@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -92,6 +93,49 @@ def chunk_text(text: str, source_id: str, revision: int = 1, max_bytes: int = 40
             chunks[-1].update(chapter_title=chapter["chapter_title"], section_titles=chapter["section_titles"])
         start = end
     return chunks
+
+
+def source_section_excerpt(text: str, title: str, *, max_chars: int = 60_000) -> dict:
+    """Return one exact Markdown source section for a reading-guide unit.
+
+    Reading guides are the deliberate exception to planning-only material
+    injection: a chapter unit must be able to ground verbatim quotations and
+    source locators. Resolution is deterministic and fail-closed so a missing
+    heading never turns into model-invented source text.
+    """
+    if not isinstance(title, str) or not title.strip():
+        raise DomainError("READING_SOURCE_TITLE_REQUIRED", 422)
+    heading = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$", re.MULTILINE)
+    matches = list(heading.finditer(text))
+    selected = []
+    for index, match in enumerate(matches):
+        if match.group(2).strip() != title.strip():
+            continue
+        level = len(match.group(1))
+        end = len(text)
+        for following in matches[index + 1:]:
+            if len(following.group(1)) <= level:
+                end = following.start()
+                break
+        selected.append((match.start(), end))
+    if not selected:
+        raise DomainError("READING_SOURCE_UNIT_UNBOUND", 422, title=title)
+    if len(selected) != 1:
+        raise DomainError("READING_SOURCE_UNIT_AMBIGUOUS", 422, title=title, count=len(selected))
+    start, end = selected[0]
+    fragment = text[start:end].strip()
+    if not fragment:
+        raise DomainError("READING_SOURCE_UNIT_EMPTY", 422, title=title)
+    if len(fragment) > max_chars:
+        raise DomainError("READING_SOURCE_EXCERPT_TOO_LARGE", 422,
+                          title=title, chars=len(fragment), max_chars=max_chars)
+    return {
+        "text": fragment,
+        "sha256": sha(fragment.encode("utf-8")),
+        "char_start": start,
+        "char_end": end,
+        "source_locator": f"text:{start}:{end}",
+    }
 
 
 def full_text_coverage(text: str) -> dict:

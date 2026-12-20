@@ -65,13 +65,20 @@ const sanitizeSchema = {
       "className",
       "data-reader-heading",
       "data-reader-heading-id",
+      "data-footnote-ref",
+      "data-footnote-backref",
+      "data-footnotes",
     ],
-    a: [...(defaultSchema.attributes?.a ?? []), "target", "rel"],
+    a: [...(defaultSchema.attributes?.a ?? []), "target", "rel", "href"],
     code: [...(defaultSchema.attributes?.code ?? []), ["className", /^language-/]],
     details: ["open", "id", "className"],
     summary: ["className"],
     span: [...(defaultSchema.attributes?.span ?? []), ["className", /^(?:math|katex)/]],
     mark: ["className"],
+    input: ["type", "checked", "disabled"],
+    section: ["className", "data-footnotes"],
+    li: ["id", "className"],
+    sup: ["id", "className"],
   },
 };
 
@@ -87,18 +94,60 @@ function remarkReaderCompatibility() {
       if (node.type === "code" || node.type === "inlineCode" || node.type === "html") return;
       if ((node.type === "inlineMath" || node.type === "math") && typeof node.value === "string") {
         node.value = normalizeReaderDisplayText(node.value);
-        const hChildren = (node.data as { hChildren?: Array<{ type?: string; value?: string }> } | undefined)?.hChildren;
-        if (Array.isArray(hChildren)) {
-          for (const child of hChildren) {
-            if (child?.type === "text" && typeof child.value === "string") {
-              child.value = normalizeReaderDisplayText(child.value);
-            }
+      }
+      const hChildren = (node.data as { hChildren?: Array<{ type?: string; value?: string }> } | undefined)?.hChildren;
+      if (Array.isArray(hChildren)) {
+        for (const child of hChildren) {
+          if (child?.type === "text" && typeof child.value === "string") {
+            child.value = normalizeReaderDisplayText(child.value);
           }
         }
       }
       node.children?.forEach(visit);
     };
     visit(tree);
+  };
+}
+
+/** Promote standalone bare TeX environments emitted without math delimiters. */
+function remarkBareEnvironments() {
+  return (tree: MdTree) => {
+    const replace = (nodes: MdNode[]): MdNode[] => {
+      const output: MdNode[] = [];
+      for (const node of nodes) {
+        if (node.type === "text" && typeof node.value === "string") {
+          const value = node.value;
+          const pattern = /\\begin\{([A-Za-z*]+)\}[\s\S]*?\\end\{\1\}/g;
+          let cursor = 0;
+          let match: RegExpExecArray | null;
+          let changed = false;
+          while ((match = pattern.exec(value))) {
+            if (match.index > cursor) {
+              const before = value.slice(cursor, match.index);
+              if (before) output.push({ type: "text", value: before });
+            }
+            output.push({ type: "math", value: match[0] });
+            cursor = match.index + match[0].length;
+            changed = true;
+          }
+          if (changed) {
+            if (cursor < value.length) output.push({ type: "text", value: value.slice(cursor) });
+            continue;
+          }
+        }
+        if (node.type === "paragraph" && node.children?.length === 1) {
+          const only = node.children[0];
+          if (only.type === "text" && /^\\begin\{([A-Za-z*]+)\}[\s\S]*\\end\{\1\}$/.test((only.value ?? "").trim())) {
+            output.push({ type: "math", value: (only.value ?? "").trim() });
+            continue;
+          }
+        }
+        if (node.children) node.children = replace(node.children);
+        output.push(node);
+      }
+      return output;
+    };
+    tree.children = replace(tree.children ?? []);
   };
 }
 
@@ -461,11 +510,17 @@ export function MarkdownContent({
         <table {...props}>{children}</table>
       </div>
     ),
+    input: ({ checked, type, node: _node, ...props }) => (
+      type === "checkbox"
+        ? <input {...props} type="checkbox" checked={Boolean(checked)} readOnly />
+        : null
+    ),
   }), [mermaidRenderer, onExternalLink, resolveAssetUrl]);
 
   const remarkPlugins = useMemo(
     () => [
       remarkGfm,
+      remarkBareEnvironments,
       [remarkMath, { singleDollarTextMath: true }],
       remarkReaderCompatibility,
       remarkReaderQuestionSpacing,

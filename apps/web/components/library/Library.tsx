@@ -9,6 +9,7 @@ import Prose from "@/components/reader/Prose";
 import { Drawer } from "@/components/ui/Drawer";
 import ResourceManager from "./ResourceManager";
 import SourceCards from "./SourceCards";
+import KnowledgeAssets from "./KnowledgeAssets";
 import ImportUnderstanding from "./ImportUnderstanding";
 import { AssetImport, SpecEditor, PrincipleEditor } from "./AssetEditor";
 import ResourceActions from "./ResourceActions";
@@ -303,6 +304,7 @@ function Knowledge() {
   const pItems = p.items.filter((x) => !principleQuery || `${x.statement ?? ""} ${x.mechanism ?? ""} ${x.guidance ?? ""} ${x.status}`.toLowerCase().includes(principleQuery.toLowerCase()));
   return (
     <div style={{ display: "grid", gap: 24 }}>
+      <KnowledgeAssets />
       <ImportUnderstanding revision={understandingRevision} />
       <EvaluationFrameworks />
       <Drawer open={Boolean(editing)} onClose={() => setEditing(null)} title="修订设计原理">{editing && <PrincipleEditor key={`${editing.id}:${editing.version}`} source={editing} onSaved={() => { p.reload(); setEditing(null); }} />}</Drawer>

@@ -75,3 +75,12 @@ def test_citation_literal_support_is_not_semantic_proof():
     assert bind_citations(valid, receipts)[0]["status"] == "literal_bound"
     valid["network_citations"][0]["source_quote"] = "invented"
     assert bind_citations(valid, receipts)[0]["status"] == "unsupported"
+
+def test_public_addresses_prefers_ipv4_for_proxy_compatibility(monkeypatch):
+    from app.v2 import public_sources as p
+    monkeypatch.setattr(p.socket, "getaddrinfo", lambda *a, **k: [
+        (10, 1, 6, "", ("2606:4700:10::6814:1ae5", 443, 0, 0)),
+        (2, 1, 6, "", ("93.184.216.34", 443)),
+    ])
+    addresses = p.public_addresses("example.org")
+    assert [str(address) for address in addresses] == ["93.184.216.34", "2606:4700:10::6814:1ae5"]

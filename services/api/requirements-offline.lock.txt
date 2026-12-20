@@ -42,3 +42,19 @@ protobuf==7.36.2
 psutil==7.2.2
 PyYAML==6.0.3
 tabulate==0.10.0
+# Official MCP SDK 2.3.0 and its transitive runtime dependencies for integrations/mcp.
+mcp==2.3.0
+mcp-types==2.3.0
+httpx2==2.18.1
+httpcore2==2.18.1
+truststore==0.10.5
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+referencing==0.37.0
+rpds-py==2026.9.1
+attrs==26.1.0
+PyJWT==2.15.1
+cryptography==51.0.1
+cffi==2.1.1
+sse-starlette==3.7.1
+pywin32==312

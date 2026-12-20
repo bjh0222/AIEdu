@@ -371,7 +371,10 @@ button.reader-rail-brand { cursor: pointer; }
 .reader-image-missing { display: flex; min-height: 96px; margin: 1.4em 0; align-items: center; justify-content: center; border: 1px dashed var(--reader-line-strong); border-radius: 8px; background: var(--reader-paper-2); color: var(--reader-muted); font-family: var(--reader-font-ui); font-size: 0.8em; }
 .reader-search-hit { padding: 0.08em 0.14em; border-radius: 3px; background: color-mix(in srgb, var(--reader-primary) 22%, transparent); color: inherit; }
 .reader-prose .katex-display { max-width: 100%; margin: 1.45em 0; padding: 0.1em 0 0.2em; overflow-x: auto; overflow-y: hidden; }
+.reader-prose .katex-display > .katex { display: inline-block; min-width: max-content; }
 .reader-prose .katex { font-size: 1.02em; }
+.reader-prose p:has(.katex-display) { overflow-x: auto; overflow-y: hidden; }
+.reader-prose p:has(.katex-display) > .katex-display { margin: 0.9em 0; }
 .reader-prose input[type="checkbox"] { width: 1.1em; height: 1.1em; margin-inline-end: 0.35em; accent-color: var(--reader-primary); }
 .reader-prose details.reader-answer { margin: 0 0 1.4em; border-top: 1px solid var(--reader-line); border-bottom: 1px solid var(--reader-line); }
 .reader-prose > * + details.reader-answer-separated { margin-top: calc(5 * var(--reader-line-height) * var(--reader-font-size)); }
@@ -608,3 +611,13 @@ button.reader-rail-brand { cursor: pointer; }
   .reader-viewport { height: auto; overflow: visible; background: #fff; }
   .reader-paper { width: 100%; border: 0; box-shadow: none; }
 }
+
+.reader-toc-book { gap: 10px; }
+.reader-toc-chapter { border-bottom: 1px solid var(--reader-line); padding-bottom: 6px; }
+.reader-toc-chapter:last-child { border-bottom: 0; padding-bottom: 0; }
+.reader-toc-chapter-title { min-height: 48px; width: 100%; padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--reader-ink); cursor: pointer; text-align: start; font-family: var(--reader-font-ui); font-size: 15px; font-weight: 700; line-height: 1.45; }
+.reader-toc-chapter-title:hover { background: var(--reader-primary-weak); }
+.reader-toc-chapter-title[aria-current="location"] { color: var(--reader-primary); background: var(--reader-primary-weak); }
+.reader-toc-chapter-title span { display: block; overflow-wrap: anywhere; }
+.reader-toc-chapter-sections { display: grid; gap: 1px; }
+.reader-toc-chapter-sections .reader-toc-item { padding-left: calc(20px + var(--reader-toc-depth, 0) * 14px); font-size: 13px; }

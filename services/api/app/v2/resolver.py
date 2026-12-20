@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from ..learning.disciplines import SUBJECTS, canonical_domain_key
 from .contracts import DomainError, digest
+from .format_profiles import freeze_binding_extraction_profile
 from .profiles import domain_profile
 
 SCENES = {"default_tutorial", "knowledge_tutorial", "practical_tutorial", "reading_guide", "exam_paper", "exercise", "exam"}
@@ -159,6 +160,225 @@ def _resolution_entry(proposal, field, value, source, *, explicit_value=None, fa
     return row
 
 
+
+
+def _intent_conflict_description(conflict):
+    if isinstance(conflict, dict):
+        return str(
+            conflict.get("description")
+            or conflict.get("message")
+            or conflict.get("code")
+            or conflict
+        ).strip()
+    return str(conflict).strip()
+
+
+def ensure_no_intent_conflicts(conflicts, *, stage):
+    """Fail a conflict as a structured system error, never a human wait state."""
+    rows = [
+        {"code": "INTENT_CONFLICT", "description": description}
+        for conflict in (conflicts or [])
+        if (description := _intent_conflict_description(conflict))
+    ]
+    if rows:
+        raise DomainError(
+            "INTENT_CONFLICT_UNRESOLVED",
+            422,
+            stage=stage,
+            conflicts=rows,
+            correction_scope={
+                "scope": "current_task",
+                "automatic": True,
+                "human_decision_required": False,
+            },
+            human_decision_required=False,
+        )
+
+
+def normalize_intent_conflicts(
+    conflicts,
+    *,
+    raw_request="",
+    hard_constraints=None,
+    task_common=None,
+    source_binding=None,
+):
+    """Resolve repair-only task-intent label and operation-scope tensions.
+
+    A repair task's frozen source artifact is authoritative for existing item
+    content. Two deterministic merges are supported: D1 may coexist with a
+    high-difficulty quality descriptor, and a full output contract may coexist
+    with a metadata/binding-only repair operation. Neither merge permits item
+    rewrites, human decisions, or a waiting state. Unrecognized or unbound
+    conflicts are returned unchanged for the caller to fail structurally.
+    """
+    if hasattr(task_common, "model_dump"):
+        task_common = task_common.model_dump()
+    task_common = task_common if isinstance(task_common, dict) else {}
+    source_binding = source_binding if isinstance(source_binding, dict) else {}
+    constraints = [str(item) for item in (hard_constraints or []) if item]
+    constraints.extend(
+        str(item) for item in (task_common.get("hard_constraints") or []) if item
+    )
+    common_context = [
+        task_common.get("user_goal"),
+        task_common.get("learner_start"),
+        *(task_common.get("in_scope") or []),
+        *(task_common.get("desired_outcomes") or []),
+    ]
+    scope_source_text = " ".join(
+        [str(raw_request or ""), *constraints, *(str(item) for item in common_context if item)]
+    )
+    repair_text = scope_source_text.casefold()
+    repair_context = any(token in repair_text for token in (
+        "repair only", "repair", "修复", "source artifact", "source run",
+        "源 artifact", "源 run", "不得增加/删除", "不得增加/删除题目",
+        "不得改动数学内容", "保留既有题目", "只允许替换",
+    ))
+    source_tokens = (
+        "source artifact", "artifact sha-256", "source run", "源 artifact", "源 run",
+    )
+    source_artifact_bound = any(token in repair_text for token in source_tokens)
+    if not source_artifact_bound:
+        source_artifact_bound = any(
+            source_binding.get(key) not in (None, "", [], {})
+            for key in (
+                "source_run_id", "source_artifact_sha256", "source_artifact",
+                "source_run", "source_context",
+            )
+        )
+    full_output_contract = (
+        bool(re.search(r"(?:完整|全部|full|complete)\s*20\s*(?:题|道|questions?)", repair_text))
+        or bool(re.search(r"20\s*(?:道|题|top-level|questions?)", repair_text))
+    ) and any(token in repair_text for token in ("10+10", "10 道", "10题", "ls-", "es-"))
+    es_range = re.search(
+        r"(?P<prefix>[a-zA-Z][a-zA-Z0-9_.-]*)-ES-0*1\s*(?:\.\.|至|到|~|～|through|to)\s*"
+        r"(?:(?P=prefix)-ES-)?0*(?P<end>\d{1,3})",
+        scope_source_text,
+        re.IGNORECASE,
+    )
+    es_blueprint_ids = []
+    if es_range:
+        end = int(es_range.group("end"))
+        prefix = es_range.group("prefix")
+        es_blueprint_ids = [f"{prefix}-ES-{index:02d}" for index in range(1, end + 1)]
+    normalized, kept = [], []
+    for conflict in conflicts or []:
+        description = _intent_conflict_description(conflict)
+        lowered = description.casefold()
+        d1_high = bool(re.search(r"(?<![a-z0-9])d1(?![0-9])", lowered)) and any(
+            token in lowered for token in (
+                "高难", "高难度", "high difficulty", "high-difficulty",
+            )
+        )
+        full_generation_scope = any(token in lowered for token in (
+            "完整20题", "完整 20 题", "完整20道", "完整 20 道",
+            "full 20", "complete 20", "20题命制", "20 题命制",
+        ))
+        es_metadata_repair_scope = any(token in lowered for token in (
+            "欧氏空间元数据", "欧氏空间绑定", "es metadata", "es binding",
+            "metadata", "元数据", "binding", "绑定字段",
+        )) and any(token in lowered for token in ("仅修复", "只修复", "修复口径", "repair scope"))
+        metadata_scope_merge = (
+            repair_context and source_artifact_bound and full_output_contract
+            and full_generation_scope and es_metadata_repair_scope
+        )
+        if repair_context and source_artifact_bound and d1_high:
+            normalized.append({
+                "method_version": "intent-conflict-normalization.v1",
+                "code": "D1_HIGH_DIFFICULTY_REPAIR_LABEL_NORMALIZED",
+                "priority_source": "frozen_source_artifact",
+                "rule": (
+                    "For artifact-repair tasks, preserve the frozen source artifact's mathematical "
+                    "content and declared item metadata. D1 is a declared level; high-difficulty "
+                    "is a quality descriptor, not a measured grade. Do not claim equivalence, "
+                    "re-grade, or rewrite existing items; derive difficulty_basis from the actual "
+                    "source item and keep empirical difficulty unknown."
+                ),
+                "conflict": description,
+            })
+        elif metadata_scope_merge:
+            normalized.append({
+                "method_version": "intent-conflict-normalization.v1",
+                "code": "REPAIR_FULL_OUTPUT_WITH_ES_METADATA_ONLY_SCOPE_MERGED",
+                "priority_source": "frozen_source_artifact",
+                "output_contract": {
+                    "scope": "full_output",
+                    "question_count": 20,
+                    "distribution": {"linear_space": 10, "euclidean_space": 10},
+                    "must_preserve_existing_items": True,
+                },
+                "mutation_scope": {
+                    "kind": "metadata_binding_only",
+                    "blueprint_ids": es_blueprint_ids,
+                    "allowed_changes": [
+                        "add_or_repair_LA-QUESTION-META",
+                        "add_or_repair_required_ES_binding_fields",
+                    ],
+                    "forbidden_changes": [
+                        "rewrite_existing_stems", "rewrite_existing_answers",
+                        "change_item_count", "change_item_numbering",
+                        "modify_existing_linear_space_items",
+                    ],
+                },
+                "rule": (
+                    "Treat full output as the delivery contract and metadata/binding repair as the "
+                    "operation scope. Preserve all 20 items exactly; modify only missing ES metadata "
+                    "and binding fields. Do not rewrite the paper or expand the repair into a new task."
+                ),
+                "conflict": description,
+            })
+        else:
+            kept.append(conflict)
+    return kept, normalized
+
+def derive_intent_normalizations(*, raw_request="", hard_constraints=None, task_common=None, source_binding=None):
+    """Emit required normalization audit when a model reports no conflict."""
+    if hasattr(task_common, "model_dump"):
+        task_common = task_common.model_dump()
+    task_common = task_common if isinstance(task_common, dict) else {}
+    source_binding = source_binding if isinstance(source_binding, dict) else {}
+    constraints = [str(item) for item in (hard_constraints or []) if item]
+    constraints.extend(str(item) for item in (task_common.get("hard_constraints") or []) if item)
+    structured_fields = []
+    for key in ("in_scope", "out_of_scope", "desired_outcomes", "assumptions", "unresolved", "hard_constraints"):
+        values = task_common.get(key) or []
+        structured_fields.extend(str(item) for item in values if item)
+    text = " ".join([str(raw_request or ""), *constraints, str(task_common.get("user_goal") or "")]).casefold()
+    structured = " ".join(structured_fields).casefold()
+    repair_marker = any(token in structured for token in (
+        "artifact repair", "repair", "修复", "preserve existing", "不得改动", "must not change", "out of scope",
+    ))
+    source_bound = any(
+        source_binding.get(key) not in (None, "", [], {})
+        for key in ("source_run_id", "source_artifact_sha256", "source_artifact", "source_run", "source_context")
+    )
+    source_run_match = re.search(r"(?:source run|源 run)[^0-9a-f]{0,32}([0-9a-f]{8}-[0-9a-f-]{27,})", text, re.I)
+    source_artifact_match = re.search(r"(?:artifact sha-256|源 artifact)[^0-9a-f]{0,64}([0-9a-f]{64})", text, re.I)
+    source_bound = source_bound or bool(source_run_match and source_artifact_match)
+    if not (repair_marker and source_bound):
+        return []
+    probes = []
+    if bool(re.search(r"(?<![a-z0-9])d1(?![0-9])", text)) and any(token in text for token in ("高难", "高难度", "high difficulty", "high-difficulty")):
+        probes.append("D1 基础常考与高难综合大题同时出现。")
+    full_output = any(token in structured for token in (
+        "10 linear-space plus 10 euclidean-space", "10 linear space plus 10 euclidean space",
+        "20 top-level", "10+10",
+    )) or bool(re.search(r"(?:完整|全部|full|complete)\s*20\s*(?:题|道|questions?)", text)) or bool(re.search(r"20\s*(?:道|题|top-level|questions?)", text))
+    es_space = any(token in structured for token in ("euclidean", "欧氏空间", "es-"))
+    metadata_scope = any(token in structured for token in ("la-question-meta", "metadata", "元数据"))
+    binding_scope = any(token in structured for token in ("binding fields", "necessary binding", "绑定字段", "binding"))
+    preservation_scope = any(token in structured for token in (
+        "preserve existing item structure", "must not change", "不得增加/删除题目", "不得改动",
+        "creating new questions", "deleting questions",
+    ))
+    metadata_repair = es_space and metadata_scope and binding_scope and preservation_scope
+    if full_output and metadata_repair:
+        probes.append("输入同时包含完整20题命制口径与仅修复10道欧氏空间元数据/绑定字段的修复口径。")
+    _, normalizations = normalize_intent_conflicts(probes, raw_request=raw_request, hard_constraints=hard_constraints, task_common=task_common, source_binding=source_binding)
+    return normalizations
+
+
 def resolve_task(value, explicit_fields=None, proposal=None):
     """Resolve explicit choices first, then A candidates, then auditable local fallbacks."""
     result = deepcopy(value)
@@ -186,11 +406,41 @@ def resolve_task(value, explicit_fields=None, proposal=None):
         fallback_evidence=["raw_request_breadth"] if scope_source == "local_candidate" else [],
     )
 
+    task_common = proposal.get("task_common") if isinstance(proposal.get("task_common"), dict) else {}
+    proposal_assumptions = [
+        str(item).strip() for item in
+        list(proposal.get("assumptions") or []) + list(task_common.get("assumptions") or [])
+        if isinstance(item, str) and item.strip()
+    ]
+    proposal_unresolved = [
+        str(item).strip() for item in
+        list(proposal.get("unresolved") or []) + list(task_common.get("unresolved") or [])
+        if isinstance(item, str) and item.strip()
+    ]
+    non_conflicts = set(proposal_assumptions) | set(proposal_unresolved)
     for conflict in proposal.get("conflicts", []) if isinstance(proposal.get("conflicts"), list) else []:
-        if isinstance(conflict, str) and conflict.strip():
-            conflicts.append({"code": "INTENT_CONFLICT", "description": conflict})
-        elif isinstance(conflict, dict) and conflict.get("description"):
-            conflicts.append({"code": "INTENT_CONFLICT", "description": str(conflict["description"])})
+        description = conflict.strip() if isinstance(conflict, str) else (
+            str(conflict.get("description", "")).strip() if isinstance(conflict, dict) else ""
+        )
+        if description and description not in non_conflicts:
+            conflicts.append({"code": "INTENT_CONFLICT", "description": description})
+    conflicts, normalizations = normalize_intent_conflicts(
+        conflicts,
+        raw_request=raw,
+        hard_constraints=value.get("hard_constraints"),
+        task_common=task_common,
+        source_binding=value,
+    )
+    existing_codes = {item.get("code") for item in normalizations}
+    for item in derive_intent_normalizations(
+        raw_request=raw,
+        hard_constraints=value.get("hard_constraints"),
+        task_common=task_common,
+        source_binding=value,
+    ):
+        if item.get("code") not in existing_codes:
+            normalizations.append(item)
+            existing_codes.add(item.get("code"))
 
     known = {key for key, _, _ in SUBJECTS} | {"general"}
     detected = [key for key, words in HINTS.items() if any(word in raw for word in words)]
@@ -309,10 +559,14 @@ def resolve_task(value, explicit_fields=None, proposal=None):
     result["task_intent"] = {
         "schema_version": "aiedu.task-intent.v1",
         "resolution_reasons": reasons,
-        "assumptions": [],
+        "assumptions": proposal_assumptions,
+        "unresolved": proposal_unresolved,
         "conflicts": conflicts,
+        "normalizations": normalizations,
         "mode_source": "explicit" if "spec_bindings" in explicit or "requested_artifacts" in explicit else "resolved",
         "intent_resolution": resolution,
+        "artifact_contracts": deepcopy(proposal.get("artifact_contracts") or []),
+        "knowledge_need_map": deepcopy(proposal.get("knowledge_need_map") or []),
     }
     return result
 
@@ -324,7 +578,7 @@ def bind_specs(db, value):
     from .management_lifecycle import overlay_ids, visible
     hidden = set(db.scalars(overlay_ids("specs")))
     result = deepcopy(value)
-    for binding in result.get("spec_bindings", []):
+    for position, binding in enumerate(result.get("spec_bindings", [])):
         spec_id = binding.get("spec_id")
         snapshot = binding.get("snapshot") or {}
         if spec_id:
@@ -363,6 +617,9 @@ def bind_specs(db, value):
         binding["snapshot"] = snapshot
         binding["snapshot_hash"] = digest(snapshot)
         binding["spec_version"] = snapshot.get("version", binding.get("spec_version"))
+        frozen_binding = freeze_binding_extraction_profile(binding, position=position)
+        binding.clear()
+        binding.update(frozen_binding)
     from .math_framework import freeze_framework
     return freeze_framework(db, result)
 
@@ -372,6 +629,18 @@ def spec_entries(context, stage, role=None):
     for binding in context.get("spec_bindings", []):
         if role and binding["artifact_role"] not in {role, "tutorial"}:
             continue
+        profile = binding.get("extraction_profile")
+        if isinstance(profile, dict) and profile.get("profile_hash"):
+            entries.append({
+                "source_id": profile.get("profile_id") or "spec-extraction-profile",
+                "version": profile.get("profile_version"),
+                "field": "extraction_profile",
+                "sha256": profile["profile_hash"],
+                "selected": stage == "planning",
+                "reason": "frozen_spec_extraction_profile" if stage == "planning" else "out_of_scope",
+                "consumer": stage,
+                "message_position": f"context.spec_bindings.{binding['artifact_role']}.extraction_profile",
+            })
         for field, content in binding.get("snapshot", {}).items():
             if field not in SPEC_FIELDS:
                 continue

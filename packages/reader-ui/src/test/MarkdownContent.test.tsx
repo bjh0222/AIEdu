@@ -142,6 +142,60 @@ describe("MarkdownContent", () => {
     expect(container).not.toHaveTextContent("\\[");
   });
 
+  it("renders the screenshot-like exam Markdown without leaking raw TeX or emphasis markers", () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={[
+          "**一、**设 $n$ 阶矩阵 $A_n=[a_{ij}]$，其中对角线元素 $a_{ii}=2$，非对角线元素 $a_{ij}=(-1)^{i-j}(i\\ne j)$。求行列式 $|A|$。",
+          "",
+          "**二、**设 $A \\in M_{m\\times n}$，若方程组 $Ax=b$ 有 $x_1,x_2$ 两个不同解。",
+          "",
+          "1. 若 $n \\le m$，是否存在 $c$，使得 $Ax=c$ 无解？",
+          "",
+          "**五、**已知线性空间 $V=\\mathbb{R}^{2\\times2}$ 中定义加法和数乘，线性空间",
+          "",
+          "$W=\\left\\{ X \\in \\mathbb{R}^{2\\times2} \\mid X=\\begin{pmatrix} a & c \\\\ c & b \\end{pmatrix}, a,b,c \\in \\mathbb{R} \\right\\}$。证明：",
+          "",
+          "1. $W$ 是 $V$ 的子空间；",
+          "",
+          "2. $\\alpha_{1}=\\begin{pmatrix}1&1\\\\1&1\\end{pmatrix}$，$\\alpha_{2}=\\begin{pmatrix}1&0\\\\0&1\\end{pmatrix}$ 是 $W$ 的一组基；",
+        ].join("\n")}
+      />,
+    );
+    const visible = Array.from(container.querySelectorAll(".katex-html"))
+      .map((node) => node.textContent ?? "").join(" ");
+    expect(visible).not.toContain("\\begin");
+    expect(visible).not.toContain("\\mathbb");
+    expect(container.textContent ?? "").not.toContain("**");
+    expect(container.querySelector("strong")?.textContent).toBe("一、");
+    expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(6);
+    expect(container.querySelector(".katex-error")).toBeNull();
+  });
+
+  it("supports GFM task lists, footnotes and table overflow wrapping", () => {
+    const { container } = render(
+      <MarkdownContent
+        markdown={[
+          "- [x] 已完成",
+          "- [ ] 待完成",
+          "",
+          "脚注引用[^1]。",
+          "",
+          "[^1]: 脚注正文。",
+          "",
+          "| 列一 | 列二 |",
+          "| --- | --- |",
+          "| 很长的内容 | 公式 $x^2$ |",
+        ].join("\n")}
+      />,
+    );
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(container.querySelector('input[type="checkbox"]')).toBeChecked();
+    expect(container.querySelector(".footnotes")).not.toBeNull();
+    expect(container.querySelector(".reader-table-wrap")).not.toBeNull();
+    expect(container.querySelector(".katex")).not.toBeNull();
+  });
+
   it("restarts question spacing after a later top-level section follows answers", () => {
     const { container } = render(
       <MarkdownContent

@@ -11,7 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Re
 
 from ..config import settings
 from ..db import SessionLocal
-from ..model_settings import configured_concurrency
+from ..model_settings import concurrency_capacity, configured_concurrency
 from ..models import GenerationJob, GoalMaterial, LearningGoal, Tutorial, TutorialVersion
 from ..schemas import ChatRequest
 from ..v2 import exports, tasks
@@ -59,9 +59,12 @@ def capabilities(domain_key: str = "general", scene: str = "knowledge_tutorial",
     from ..v2.model_roles import public_roles, public_workflow_roles
     preview = compile_plan({"domain_key": domain_key, "runtime_target": runtime_target,
                             "spec_bindings": [{"scene": scene, "artifact_role": "tutorial"}]})
+    capacity = concurrency_capacity()
     return {"schema_version": "aiedu.task-run.v2", "scenes": sorted(SCENES), "obsidian_delivery": False,
-              "paid_calls_enabled": settings.v2_allow_paid, "active_root_limit": 1,
+              "paid_calls_enabled": settings.v2_allow_paid,
+              "active_root_limit": capacity["max_active_roots"],
               "provider_concurrency": configured_concurrency(),
+              "concurrency_capacity": capacity,
             "repair_policy": POLICY, "calibration_status": "not_calibrated", "ps51_sandbox": "not_run",
             "model_roles": ["generation", "blind_solver", "review", "secondary_review", "benchmark_panel", "benchmark_refiner", "chat"],
             "verifiers": {"markdown.v1": "available", "coverage.v1": "available", "ps51_sandbox.v1": "unsupported",

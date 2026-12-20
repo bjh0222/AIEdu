@@ -7,7 +7,7 @@ import { useToast } from "@/components/ui/Toast";
 import ResourceActions from "@/components/library/ResourceActions";
 import ResourceManager from "@/components/library/ResourceManager";
 
-type Profile = { id: string; name: string; model: string; base_url: string; has_key: boolean; thinking?: string | null; reasoning_effort?: string | null; model_family?: string; output_limit_tokens?: number | null };
+type Profile = { id: string; name: string; model: string; base_url: string; has_key: boolean; thinking?: string | null; reasoning_effort?: string | null; model_family?: string; output_limit_tokens?: number | null; max_context_tokens?: number | null; max_input_tokens?: number | null };
 type WorkflowRoleKey = "understanding_planning" | "generation_repair" | "quality" | "chat";
 type WorkflowRoleStatus = {
   configured: boolean;
@@ -49,8 +49,8 @@ const WORKFLOW_ROLE_HELP: Record<WorkflowRoleKey, string> = {
   chat: "用于阅读页围绕当前版本的提问与追问。",
 };
 
-type ProfileForm = { name: string; base_url: string; model: string; api_key: string; model_family: string; thinking: string; reasoning_effort: string; output_limit_tokens: string; reuse_id: string };
-const EMPTY_PROFILE: ProfileForm = { name: "", base_url: "", model: "", api_key: "", model_family: "unknown", thinking: "", reasoning_effort: "", output_limit_tokens: "", reuse_id: "" };
+type ProfileForm = { name: string; base_url: string; model: string; api_key: string; model_family: string; thinking: string; reasoning_effort: string; output_limit_tokens: string; max_context_tokens: string; max_input_tokens: string; reuse_id: string };
+const EMPTY_PROFILE: ProfileForm = { name: "", base_url: "", model: "", api_key: "", model_family: "unknown", thinking: "", reasoning_effort: "", output_limit_tokens: "", max_context_tokens: "", max_input_tokens: "", reuse_id: "" };
 
 function profileId(form: ProfileForm): string {
   const source = (form.model || form.name || "profile").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "profile";
@@ -68,7 +68,7 @@ export default function Settings() {
   const [discovering, setDiscovering] = useState(false);
   const [workflowAssignments, setWorkflowAssignments] = useState<Partial<Record<WorkflowRoleKey, string>>>({});
   const [background, setBackground] = useState("");
-  const [maxConcurrency, setMaxConcurrency] = useState(5);
+  const [maxConcurrency, setMaxConcurrency] = useState(1);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [managementRevision, setManagementRevision] = useState(0);
@@ -104,7 +104,7 @@ export default function Settings() {
       setWorkflowAssignments(next);
       setModels(m);
       setBackground(m.config.user_profile ?? "");
-      setMaxConcurrency(m.config.max_concurrency ?? 5);
+      setMaxConcurrency(m.config.max_concurrency ?? 1);
       setBackendDown(false);
     }).catch((e) => { setBackendDown(true); setError(explain(e)); });
   };
@@ -142,8 +142,12 @@ export default function Settings() {
     if (!models) return;
     try {
       const extraOutput = form.output_limit_tokens.trim() ? Number(form.output_limit_tokens) : null;
-      if (extraOutput !== null && (!Number.isSafeInteger(extraOutput) || extraOutput <= 0)) throw new Error("额外输出上限必须是正整数，或留空使用模型容量。");
-      const value: Record<string, unknown> = { id: profileId(form), name: (form.name || form.model).trim(), base_url: form.base_url.trim(), model: form.model.trim(), model_family: form.model_family.trim() || "unknown", thinking: form.thinking || null, reasoning_effort: form.reasoning_effort || null, output_limit_tokens: extraOutput };
+      const maxContext = form.max_context_tokens.trim() ? Number(form.max_context_tokens) : null;
+      const maxInput = form.max_input_tokens.trim() ? Number(form.max_input_tokens) : null;
+      for (const [label, value] of [["额外输出上限", extraOutput], ["最大上下文", maxContext], ["最大输入", maxInput]] as const) {
+        if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(`${label}必须是正整数，或留空。`);
+      }
+      const value: Record<string, unknown> = { id: profileId(form), name: (form.name || form.model).trim(), base_url: form.base_url.trim(), model: form.model.trim(), model_family: form.model_family.trim() || "unknown", thinking: form.thinking || null, reasoning_effort: form.reasoning_effort || null, output_limit_tokens: extraOutput, max_context_tokens: maxContext, max_input_tokens: maxInput };
       if (form.api_key) value.api_key = form.api_key;
       const ok = await writeConfig("profile", value, "模型配置已保存");
       if (ok) { setForm(EMPTY_PROFILE); setFetchedModels(null); } // 密钥保存后立即清空，永不回显
@@ -152,8 +156,8 @@ export default function Settings() {
 
   async function saveConcurrency() {
     const value = Number(maxConcurrency);
-    if (!Number.isSafeInteger(value) || value < 1 || value > 5) {
-      setError("最多并发数必须是 1 到 5 的整数。");
+    if (!Number.isSafeInteger(value) || value < 1) {
+      setError("最多并发数必须是正整数；上限由当前模型/API key 的实际容量决定。");
       return;
     }
     await writeConfig("concurrency", { max_concurrency: value }, "并发设置已保存");
@@ -245,7 +249,7 @@ export default function Settings() {
                           {models.config.active_id === p.id && <span className="profile-badge">使用中</span>}
                         </div>
                         <p className="mono profile-meta">{p.model}</p>
-                        <p className="muted" style={{ fontSize: 12 }}>{p.model_family || "unknown"} · {p.has_key ? "已保存密钥" : "没有密钥"}{p.output_limit_tokens ? ` · 额外输出上限 ${p.output_limit_tokens}` : ""}</p>
+                        <p className="muted" style={{ fontSize: 12 }}>{p.model_family || "unknown"} · {p.has_key ? "已保存密钥" : "没有密钥"}{p.output_limit_tokens ? ` · 额外输出上限 ${p.output_limit_tokens}` : ""}{p.max_context_tokens ? ` · 最大上下文 ${p.max_context_tokens}` : ""}{p.max_input_tokens ? ` · 最大输入 ${p.max_input_tokens}` : ""}</p>
                         <div className="row-actions">
                           <button className="btn btn-sm" disabled={busy || Boolean(pending)} aria-pressed={models.config.active_id === p.id} onClick={() => void select(p.id)}>{models.config.active_id === p.id ? "使用中" : "使用"}</button>
                           <ResourceActions kind="model-profiles" id={p.id} label={p.name} onChanged={() => { load(); setManagementRevision((v) => v + 1); }} />
@@ -260,7 +264,7 @@ export default function Settings() {
                 <h3 className="sub">添加供应商配置</h3>
                 <div className="field">
                   <label htmlFor="murl">接口地址（Base URL）</label>
-                  <input id="murl" type="text" required placeholder="例如 https://api.deepseek.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
+                  <input id="murl" type="text" required placeholder="例如 https://api.deepseek.com 或 cli://zcode" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
                 </div>
                 <div className="field">
                   <label htmlFor="mkey">密钥</label>
@@ -304,8 +308,18 @@ export default function Settings() {
                 </div>
                 <div className="field">
                   <label htmlFor="moutput">额外输出上限（tokens）</label>
-                  <input id="moutput" type="number" min={1} step={1} value={form.output_limit_tokens} onChange={(e) => setForm({ ...form, output_limit_tokens: e.target.value })} placeholder="留空：无额外限制（仍受模型容量约束）" />
+                  <input id="moutput" type="number" min={1} step={1} value={form.output_limit_tokens} onChange={(e) => setForm({ ...form, output_limit_tokens: e.target.value })} placeholder="例如 393216" />
                   <p className="hint">留空不会套用应用内置的 8k/16k/32k/64k 上限；系统按已登记模型容量派发。填写值不得超过登记容量，容量未知时拒绝调用。</p>
+                </div>
+                <div className="field">
+                  <label htmlFor="mcontext">最大上下文窗口（tokens）</label>
+                  <input id="mcontext" type="number" min={1} step={1} value={form.max_context_tokens} onChange={(e) => setForm({ ...form, max_context_tokens: e.target.value })} placeholder="例如 1048576" />
+                  <p className="hint">仅持久化并展示容量声明；实际派发仍以 model_capacities.json 的精确登记为权威来源。</p>
+                </div>
+                <div className="field">
+                  <label htmlFor="minput">最大输入（tokens）</label>
+                  <input id="minput" type="number" min={1} step={1} value={form.max_input_tokens} onChange={(e) => setForm({ ...form, max_input_tokens: e.target.value })} placeholder="例如 1048576" />
+                  <p className="hint">仅持久化并展示容量声明；不会绕过容量登记、预算或安全余量检查。</p>
                 </div>
                 <div><button className="btn btn-primary" type="submit" disabled={busy || Boolean(pending)} aria-busy={busy}>保存配置</button></div>
               </form>
@@ -358,10 +372,10 @@ export default function Settings() {
                 </form>
                 <form onSubmit={(e) => { e.preventDefault(); void saveConcurrency(); }} style={{ marginTop: 12, borderTop: "1px solid var(--line)", paddingTop: 12, display: "grid", gap: 8 }}>
                   <div className="field">
-                    <label htmlFor="max-concurrency">最多并发数（1–5）</label>
-                    <input id="max-concurrency" type="number" min={1} max={5} step={1} value={maxConcurrency} onChange={(e) => setMaxConcurrency(Number(e.target.value))} />
+                    <label htmlFor="max-concurrency">并发上限</label>
+                    <input id="max-concurrency" type="number" min={1} step={1} value={maxConcurrency} onChange={(e) => setMaxConcurrency(Number(e.target.value))} />
                   </div>
-                  <p className="hint">同时用于章节生成和可并行的质检任务。数值越高越快，但会同时占用更多模型接口额度；默认 5。</p>
+                  <p className="hint">同时用于章节生成和可并行的质检任务。请填写当前模型/API key 的实际并发容量；未声明的容量会按保守的单路准入处理。</p>
                   <div><button className="btn btn-sm" disabled={busy || Boolean(pending)}>保存并发设置</button></div>
                 </form>
               </div>

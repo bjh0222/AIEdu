@@ -781,3 +781,196 @@ class PropositionConfig(Base):
     __tablename__ = "proposition_config"
     id = Column(String(36), primary_key=True, default="default")
     settings_json = Column(Text, default="{}")
+
+# ---------------------------------------------------------------------------
+# Research knowledge base (additive schema; legacy knowledge tables stay intact)
+# ---------------------------------------------------------------------------
+
+class KBSource(Base, TimestampMixin):
+    __tablename__ = "kb_sources"
+    __table_args__ = (
+        Index("uq_kb_sources_canonical_key", "canonical_key", unique=True),
+        Index("ix_kb_sources_kind_access", "source_kind", "access_level"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    source_kind = Column(String(40), default="local_source")
+    canonical_key = Column(String(255), default="")
+    raw_hash = Column(String(64), default="", index=True)
+    text_hash = Column(String(64), default="", index=True)
+    title = Column(String(500), default="")
+    url = Column(Text, default="")
+    publisher = Column(String(300), default="")
+    access_level = Column(String(40), default="metadata")
+    license = Column(String(300), default="")
+    retrieved_at = Column(String(40), default="")
+    reuse_scope = Column(String(20), default="task")
+    metadata_json = Column(Text, default="{}")
+
+
+class KBEvidence(Base, TimestampMixin):
+    __tablename__ = "kb_evidence"
+    __table_args__ = (
+        Index("uq_kb_evidence_fingerprint", "fingerprint", unique=True),
+        Index("ix_kb_evidence_source_status", "source_id", "status"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    source_id = Column(String(36), ForeignKey("kb_sources.id"), index=True)
+    quote = Column(Text, default="")
+    quote_hash = Column(String(64), default="", index=True)
+    locator = Column(Text, default="")
+    claim = Column(Text, default="")
+    claim_type = Column(String(80), default="")
+    scope = Column(Text, default="")
+    conditions_json = Column(Text, default="[]")
+    limitations_json = Column(Text, default="[]")
+    confidence = Column(String(20), default="unknown")
+    status = Column(String(20), default="candidate", index=True)
+    fingerprint = Column(String(64), default="")
+
+
+class KBAsset(Base, TimestampMixin):
+    __tablename__ = "kb_assets"
+    __table_args__ = (
+        Index("uq_kb_assets_asset_key", "asset_key", unique=True),
+        Index("ix_kb_assets_type_topic", "asset_type", "topic_key"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    asset_key = Column(String(64), default="")
+    asset_type = Column(String(40), default="concept")
+    domain_keys_json = Column(Text, default="[]")
+    topic_key = Column(String(255), default="")
+    scope = Column(Text, default="")
+    scope_hash = Column(String(64), default="", index=True)
+
+
+class KBAssetVersion(Base, TimestampMixin):
+    __tablename__ = "kb_asset_versions"
+    __table_args__ = (
+        Index("uq_kb_asset_versions_identity", "asset_id", "version", unique=True),
+        Index("ix_kb_asset_versions_status_created", "status", "created_at"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    asset_id = Column(String(36), ForeignKey("kb_assets.id"), index=True)
+    version = Column(Integer, default=1)
+    title = Column(String(500), default="")
+    statement = Column(Text, default="")
+    structured_content_json = Column(Text, default="{}")
+    conditions_json = Column(Text, default="[]")
+    limitations_json = Column(Text, default="[]")
+    source_refs_json = Column(Text, default="[]")
+    status = Column(String(20), default="candidate", index=True)
+    content_hash = Column(String(64), default="", index=True)
+    supersedes_json = Column(Text, default="[]")
+    related_asset_ids_json = Column(Text, default="[]")
+    retrieval_text = Column(Text, default="")
+
+
+class KBAssetEvidence(Base):
+    __tablename__ = "kb_asset_evidence"
+    __table_args__ = (
+        Index("uq_kb_asset_evidence_link", "asset_version_id", "evidence_id", unique=True),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    asset_version_id = Column(String(36), ForeignKey("kb_asset_versions.id"), index=True)
+    evidence_id = Column(String(36), ForeignKey("kb_evidence.id"), index=True)
+    relation = Column(String(30), default="supports")
+    created_at = Column(String(40), default=lambda: _now().isoformat())
+
+
+class KBConflict(Base):
+    __tablename__ = "kb_conflicts"
+    __table_args__ = (
+        Index("ix_kb_conflicts_asset_status", "asset_id", "status"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    asset_id = Column(String(36), ForeignKey("kb_assets.id"), index=True)
+    left_version_id = Column(String(36), ForeignKey("kb_asset_versions.id"), index=True)
+    right_version_id = Column(String(36), ForeignKey("kb_asset_versions.id"), index=True)
+    scope = Column(Text, default="")
+    reason = Column(Text, default="")
+    status = Column(String(20), default="preserved")
+    created_at = Column(String(40), default=lambda: _now().isoformat(), index=True)
+
+
+class KBResearchReport(Base):
+    __tablename__ = "kb_research_reports"
+    __table_args__ = (
+        Index("uq_kb_research_reports_hash", "report_hash", unique=True),
+        Index("ix_kb_research_reports_run_need", "run_id", "need_id"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    report_id = Column(String(100), default="", index=True)
+    task_id = Column(String(64), default="", index=True)
+    run_id = Column(String(64), default="", index=True)
+    need_id = Column(String(100), default="", index=True)
+    binding_id = Column(String(100), default="")
+    field_path = Column(Text, default="")
+    question = Column(Text, default="")
+    scope = Column(Text, default="")
+    answer = Column(Text, default="")
+    answer_status = Column(String(40), default="insufficient")
+    report_json = Column(Text, default="{}")
+    report_hash = Column(String(64), default="")
+    created_at = Column(String(40), default=lambda: _now().isoformat(), index=True)
+
+
+class KBImportReceipt(Base):
+    __tablename__ = "kb_import_receipts"
+    __table_args__ = (
+        Index("uq_kb_import_receipts_idempotency", "idempotency_key", unique=True),
+        Index("ix_kb_import_receipts_report_hash", "report_hash"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    idempotency_key = Column(String(128), default="")
+    request_hash = Column(String(64), default="")
+    payload_sha256 = Column(String(64), default="")
+    report_id = Column(String(100), default="")
+    report_hash = Column(String(64), default="")
+    origin_task_id = Column(String(64), default="")
+    origin_run_id = Column(String(64), default="")
+    origin_artifact_sha256 = Column(String(64), default="")
+    origin_version_id = Column(String(64), default="")
+    operator = Column(String(100), default="")
+    receipt_json = Column(Text, default="{}")
+    before_summary_json = Column(Text, default="{}")
+    after_summary_json = Column(Text, default="{}")
+    created_at = Column(String(40), default=lambda: _now().isoformat(), index=True)
+
+
+class KBResearchReportLink(Base):
+    __tablename__ = "kb_research_report_links"
+    __table_args__ = (
+        Index("uq_kb_report_link", "report_id", "entity_type", "entity_id", "relation", unique=True),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    report_id = Column(String(36), ForeignKey("kb_research_reports.id"), index=True)
+    entity_type = Column(String(30), default="")
+    entity_id = Column(String(36), default="")
+    relation = Column(String(30), default="registers")
+    created_at = Column(String(40), default=lambda: _now().isoformat())
+
+
+class KBSearchDocument(Base, TimestampMixin):
+    __tablename__ = "kb_search_documents"
+    __table_args__ = (
+        Index("uq_kb_search_document_entity", "entity_kind", "entity_id", unique=True),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    entity_kind = Column(String(30), default="")
+    entity_id = Column(String(36), default="")
+    title = Column(Text, default="")
+    body = Column(Text, default="")
+    domain_text = Column(Text, default="")
+    scene_text = Column(Text, default="")
+    asset_type = Column(String(40), default="")
+    status = Column(String(20), default="candidate")

@@ -31,6 +31,78 @@ def test_concurrent_creation_same_key_one_resource(client):
     assert len({x["task_id"] for x in results}) == 1
 
 
+def test_unresolved_intent_conflict_fails_without_creating_awaiting_task(client, monkeypatch):
+    """A conflict is a structured system error, not an editable waiting state."""
+    from app.db import SessionLocal
+    from app.models import LearningGoal
+    from app.v2 import tasks
+    from app.v2.contracts import DomainError, TaskInput
+
+    def identity(*args, **kwargs):
+        return args[-1] if args else {}
+
+    monkeypatch.setattr(tasks, "resolve_task", lambda value, fields: {
+        "raw_input": value["raw_input"],
+        "title": value["title"],
+    })
+    monkeypatch.setattr(tasks, "research_policy", lambda value: {})
+    monkeypatch.setattr(tasks, "bind_specs", identity)
+    monkeypatch.setattr(tasks, "live_context", lambda db, value: value)
+    monkeypatch.setattr(tasks, "context_of", lambda value, revision: {
+        "raw_input": value["raw_input"],
+        "title": value["title"],
+        "domain_key": "math_logic",
+        "branch": "",
+        "context_hash": "conflict-context",
+    })
+    monkeypatch.setattr(tasks, "compile_plan", lambda context: {
+        "conflicts": [{"code": "INTENT_CONFLICT", "description": "D1 versus high difficulty"}],
+    })
+    import app.v2.knowledge as knowledge_module
+    import app.v2.insights as insights_module
+    import app.v2.import_profiles as import_profiles_module
+    import app.v2.understanding_assets as understanding_module
+    import app.v2.knowledge_assets as knowledge_assets_module
+    monkeypatch.setattr(knowledge_module, "freeze_guidance", identity)
+    monkeypatch.setattr(insights_module, "freeze_profile", identity)
+    monkeypatch.setattr(import_profiles_module, "freeze_import_profiles", identity)
+    monkeypatch.setattr(understanding_module, "freeze_subject_understanding", identity)
+    monkeypatch.setattr(knowledge_assets_module, "freeze_evaluation_frameworks", identity)
+
+    key = "intent-conflict-no-wait:" + str(uuid4())
+    with pytest.raises(DomainError) as caught:
+        tasks.create_task(TaskInput(title="conflict", raw_input="ordinary request"), key)
+    assert caught.value.code == "INTENT_CONFLICT_UNRESOLVED"
+    assert caught.value.details["human_decision_required"] is False
+    assert caught.value.details["correction_scope"]["scope"] == "current_task"
+    with SessionLocal() as db:
+        assert db.query(LearningGoal).filter_by(creation_key=key).first() is None
+
+
+def test_publish_rejects_missing_item_metadata_contract(client):
+    from app.v2.contracts import DomainError
+    from app.v2.runtime import claim_root, publish
+
+    created, run = queued(client)
+    lease = claim_root(run["run_id"], "worker")
+    unit = {
+        "unit_id": "es-unit",
+        "artifact_role": "exercise",
+        "display_order": 0,
+        "body": "缺少 metadata 的题",
+        "generation_requirements": ["LA-QUESTION-META required"],
+        "teaching_arrangement": {
+            "question_blueprint": [{
+                "group": "LA-B01-ES-01",
+                "difficulty_basis": {"topic_id": "ES-01"},
+            }],
+        },
+        "items": [{"stem_markdown": "缺少 metadata 的题", "blueprint_id": "LA-B01-ES-01"}],
+    }
+    with pytest.raises(DomainError, match="ITEM_METADATA_COMMENT_REQUIRED"):
+        publish(run["run_id"], "worker", lease["epoch"], [unit], {}, "metadata-final-gate")
+
+
 def test_lease_expiry_fences_old_worker_and_unknown_not_retried(client):
     from app.v2.contracts import DomainError
     from app.v2.runtime import authorize_call, claim_root, job, mark_sent, publish, write

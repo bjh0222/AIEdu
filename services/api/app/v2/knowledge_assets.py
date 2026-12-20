@@ -6,7 +6,15 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from ..models import DesignPrinciple, DesignPrincipleRevision, EvaluationFramework, PropositionConfig
+from ..models import (
+    Concept,
+    ConceptRelation,
+    DesignPrinciple,
+    DesignPrincipleRevision,
+    EvaluationFramework,
+    KnowledgeProposal,
+    PropositionConfig,
+)
 from ..services.proposition_knowledge import digest as text_digest
 from .contracts import DomainError, digest
 from .insights import record, save
@@ -322,3 +330,178 @@ def publish_principle(db: Session, principle: dict):
         rationale="Research-derived reusable experience; not professional calibration.",
     ))
     return {"id": row.id, "version": row.version, "evidence_hash": evidence_hash}, row
+
+def _legacy_json(value, default):
+    try:
+        parsed = load(value) if isinstance(value, str) and value.strip() else default
+        return parsed
+    except (TypeError, ValueError):
+        return default
+
+
+def _legacy_projection(
+    *, legacy_id: str, asset_type: str, title: str, statement: str,
+    legacy_status: str, domain_keys, version: int = 1,
+    structured_content: dict | None = None, conditions=None, limitations=None,
+    source_refs=None, evidence_refs=None, conflict_refs=None,
+    eligible: bool | None = None,
+) -> dict:
+    status_key = str(legacy_status or "").casefold()
+    can_retrieve = status_key not in {"rejected", "revoked", "archived"}
+    if eligible is not None:
+        can_retrieve = bool(eligible)
+    domains = sorted({canonical_domain_key(value) for value in (domain_keys or ["general"])})
+    identity = {
+        "legacy_id": legacy_id, "asset_type": asset_type,
+        "domain_keys": domains, "title": title,
+    }
+    return {
+        "asset_id": f"legacy:{legacy_id}",
+        "asset_key": digest(identity),
+        "asset_type": asset_type,
+        "domain_keys": domains,
+        "topic_key": title[:255],
+        "scope": "legacy_read_only",
+        "version_id": f"legacy:{legacy_id}:v{version}",
+        "version": version,
+        "title": title,
+        "statement": statement,
+        "structured_content": {**(structured_content or {}), "legacy_projection": True},
+        "conditions": list(conditions or []),
+        "limitations": [
+            "legacy_read_only_projection",
+            "not_promoted_to_validated_or_professional_truth",
+        ],
+        "source_refs": list(source_refs or []),
+        "evidence_refs": list(evidence_refs or []),
+        "status": "candidate",
+        "legacy_status": legacy_status or "unknown",
+        "legacy_read_only": True,
+        "legacy_retrieval_eligible": can_retrieve,
+        "content_hash": digest({
+            "legacy_id": legacy_id, "title": title, "statement": statement,
+            "status": legacy_status, "structured_content": structured_content or {},
+        }),
+        "supersedes": [],
+        "related_asset_ids": [],
+        "conflicts": list(conflict_refs or []),
+        "conflict_refs": list(conflict_refs or []),
+        "evidence_count": len(evidence_refs or []),
+        "evidence_ids": list(evidence_refs or []),
+        "field_paths": [],
+        "calibration_status": "not_calibrated",
+        "professional_certification": False,
+        "status_authority": "legacy_read_only",
+    }
+
+
+def legacy_knowledge_asset_projections(db: Session) -> list[dict]:
+    """Return read-only projections of legacy knowledge stores.
+
+    No legacy row is rewritten and no projection is assigned active/validated
+    authority. The original status is always retained as ``legacy_status``.
+    """
+    rows: list[dict] = []
+    concepts = db.query(Concept).order_by(Concept.title, Concept.id).all()
+    concept_by_id = {row.id: row for row in concepts}
+    for row in concepts:
+        aliases = _legacy_json(row.aliases, [])
+        domains = _legacy_json(row.domain_keys, []) or [row.domain_key]
+        source_refs = _legacy_json(row.source_refs, [])
+        rows.append(_legacy_projection(
+            legacy_id=f"concept:{row.id}", asset_type="concept", title=row.title,
+            statement=row.definition or row.title, legacy_status=row.status,
+            domain_keys=domains, structured_content={
+                "aliases": aliases, "goal_ids": _legacy_json(row.goal_ids, []),
+            }, source_refs=source_refs,
+            eligible=str(row.status or "").casefold() != "archived",
+        ))
+    for row in db.query(ConceptRelation).order_by(ConceptRelation.created_at, ConceptRelation.id).all():
+        left = concept_by_id.get(row.from_concept_id)
+        right = concept_by_id.get(row.to_concept_id)
+        title = f"{left.title if left else row.from_concept_id} {row.relation_type} {right.title if right else row.to_concept_id}"
+        conflicts = [row.id] if str(row.status or "").casefold() == "conflict" else []
+        rows.append(_legacy_projection(
+            legacy_id=f"relation:{row.id}", asset_type="relation", title=title,
+            statement=row.rationale or title, legacy_status=row.status,
+            domain_keys=sorted({*(_legacy_json(left.domain_keys, []) if left else []),
+                                (_legacy_json(right.domain_keys, []) if right else [])}) or ["general"],
+            structured_content={
+                "from_concept_id": row.from_concept_id, "to_concept_id": row.to_concept_id,
+                "relation_type": row.relation_type, "origin": row.origin,
+                "confidence": row.confidence,
+            },
+            source_refs=_legacy_json(row.source_refs, []),
+            evidence_refs=_legacy_json(row.evidence_refs, []),
+            conflict_refs=conflicts,
+            eligible=str(row.status or "").casefold() not in {"rejected", "revoked"},
+        ))
+    for row in db.query(KnowledgeProposal).order_by(KnowledgeProposal.created_at, KnowledgeProposal.id).all():
+        payload = _legacy_json(row.payload, {})
+        proposal_type = str(row.proposal_type or "concept")
+        asset_type = "relation" if proposal_type == "relation" else "concept"
+        title = str(payload.get("title") or payload.get("statement") or row.id)
+        statement = str(payload.get("definition") or payload.get("rationale") or payload.get("statement") or title)
+        rows.append(_legacy_projection(
+            legacy_id=f"proposal:{row.id}", asset_type=asset_type, title=title,
+            statement=statement, legacy_status=row.status, domain_keys=["general"],
+            structured_content={"proposal_type": proposal_type, "payload": payload,
+                                "rationale": row.rationale},
+            evidence_refs=_legacy_json(row.evidence_refs, []),
+            eligible=str(row.status or "").casefold() == "confirmed",
+        ))
+    for row in db.query(DesignPrinciple).order_by(DesignPrinciple.domain_key, DesignPrinciple.title, DesignPrinciple.id).all():
+        rows.append(_legacy_projection(
+            legacy_id=f"principle:{row.id}", asset_type="pedagogical_asset",
+            title=row.title or row.id, statement=row.statement or row.guidance or row.title,
+            legacy_status=row.status, domain_keys=[row.domain_key], version=row.version or 1,
+            structured_content={
+                "mechanism": row.mechanism, "guidance": row.guidance,
+                "applicability": row.applicability, "scope": _legacy_json(row.scope, {}),
+                "confidence": row.confidence,
+            },
+            evidence_refs=_legacy_json(row.positive_refs, []),
+            eligible=str(row.status or "").casefold() in {"confirmed", "auto_accepted"},
+        ))
+    for row in db.query(EvaluationFramework).order_by(EvaluationFramework.domain_key, EvaluationFramework.title, EvaluationFramework.id).all():
+        rows.append(_legacy_projection(
+            legacy_id=f"framework:{row.id}", asset_type="assessment_asset",
+            title=row.title or row.id, statement=row.title or row.id,
+            legacy_status=row.status, domain_keys=[row.domain_key], version=row.version or 1,
+            structured_content={
+                "standards": _legacy_json(row.standards, []),
+                "source_map": _legacy_json(row.source_map, {}),
+                "warnings": _legacy_json(row.warnings, []),
+            },
+            evidence_refs=_legacy_json(row.source_map, {}).get("evidence_refs", []),
+            eligible=str(row.status or "").casefold() == "active",
+        ))
+    for wrapped in imported_cards(db):
+        content = wrapped.get("content", {})
+        legacy_id = f"card:{wrapped.get('id', '')}:{wrapped.get('version', 1)}"
+        rows.append(_legacy_projection(
+            legacy_id=legacy_id, asset_type="concept", title=content.get("title") or content.get("id", ""),
+            statement=content.get("summary") or content.get("title") or "",
+            legacy_status=content.get("status") or wrapped.get("status"), domain_keys=[content.get("domain_key") or "general"],
+            version=int(wrapped.get("version", 1) or 1),
+            structured_content={"knowledge_model": content.get("knowledge_model", []),
+                                "common_misconceptions": content.get("common_misconceptions", []),
+                                "difficulty_features": content.get("difficulty_features", [])},
+            evidence_refs=content.get("evidence_refs", []),
+            eligible=str(content.get("status") or "").casefold() == "confirmed",
+        ))
+    for wrapped in imported_frameworks(db):
+        content = wrapped.get("content", {})
+        legacy_id = f"imported-framework:{wrapped.get('id', '')}:{wrapped.get('version', 1)}"
+        rows.append(_legacy_projection(
+            legacy_id=legacy_id, asset_type="assessment_asset",
+            title=content.get("title") or content.get("id", ""), statement=content.get("title") or "",
+            legacy_status=content.get("status") or wrapped.get("status"),
+            domain_keys=[content.get("domain_key") or "general"],
+            version=int(wrapped.get("version", 1) or 1),
+            structured_content={"standards": content.get("standards", []),
+                                "source_map": content.get("source_map", {})},
+            evidence_refs=content.get("evidence_refs", []),
+            eligible=str(content.get("status") or "").casefold() == "active",
+        ))
+    return rows

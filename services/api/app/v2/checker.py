@@ -396,7 +396,11 @@ def _evaluate_core(run_id, worker, epoch, state, units, version_id, provider_fac
         state.get("check_plan", {}).get("check_items", []), units,
         state.get("context", {}))
     baseline["quality_preflight"] = preflight
-    concurrency = max(1, min(5, state.get("execution_policy", {}).get("check_concurrency", 1)))
+    concurrency_value = state.get("execution_policy", {}).get("check_concurrency", 1)
+    try:
+        concurrency = max(1, int(concurrency_value))
+    except (TypeError, ValueError):
+        concurrency = 1
     checks = {c["item_id"]: c for c in baseline["checks"]}
     findings = baseline["findings"]
     traces, rejected_candidates, item_observations = [], [], []
@@ -662,7 +666,11 @@ def l4_review(run_id, worker, epoch, state, units, findings, version_id, provide
         return f, record
 
     eligible = [f for f in findings if f["status"] in {"confirmed", "unsupported"}]
-    concurrency = max(1, min(5, state.get("execution_policy", {}).get("check_concurrency", 1)))
+    concurrency_value = state.get("execution_policy", {}).get("check_concurrency", 1)
+    try:
+        concurrency = max(1, int(concurrency_value))
+    except (TypeError, ValueError):
+        concurrency = 1
     if concurrency > 1 and len(eligible) > 1:
         with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="v2-L4") as pool:
             reviewed = list(pool.map(review_one, eligible))

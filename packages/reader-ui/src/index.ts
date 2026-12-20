@@ -20,6 +20,7 @@ export {
   type ReaderBookmark,
   type ReaderBookmarkDraft,
   type ReaderDocument,
+  type ReaderDocumentChapter,
   type ReaderFontFamily,
   type ReaderHeading,
   type ReaderMermaidRenderer,

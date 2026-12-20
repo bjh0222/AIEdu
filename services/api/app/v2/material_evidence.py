@@ -549,3 +549,4 @@ def render_material_claim_citations(text, bindings):
 
     return {"text": re.sub(r"\[\[claim:([^\]]+)\]\]", replace, text), "claim_ids": used,
             "citation_count": len(used)}
+

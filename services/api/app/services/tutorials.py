@@ -3412,12 +3412,14 @@ def _render_format_spec_document(content: dict, goal, sections: list[dict], line
             lines.append(f"- {item}")
         lines.append("")
     for idx, section in enumerate(sections, 1):
-        title = str(section.get("title", "") or "").strip()
+        raw_title = str(section.get("title", "") or "").strip()
+        title = _ORDINAL_PREFIX_RE.sub("", raw_title).strip()
         if title:
             heading = headings.get(_norm_ws(title))
             if heading is None:
                 # 模板没有该章标题（如按材料分章交付）：统一补中文序号，
-                # 保证「## 一、…」「## 二、…」全篇同式，不再出现有的章带序号有的不带
+                # 保证「## 一、…」「## 二、…」全篇同式，不再出现有的章带序号有的不带。
+                # 模型有时把序号写进 section.title；必须先剥掉，避免「一、一、」。
                 heading = f"## {format_specs_service.cn_numeral(idx)}、{title}"
             lines.append(heading)
             lines.append("")

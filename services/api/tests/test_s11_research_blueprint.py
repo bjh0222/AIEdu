@@ -514,11 +514,19 @@ def test_b_blueprint_execution_allows_only_low_risk_noncore_deviation():
     }
     with pytest.raises(DomainError) as exc:
         validate_blueprint_execution(core, artifact)
-    assert exc.value.code == "BLUEPRINT_REQUIRES_HUMAN_DECISION"
+    assert exc.value.code == "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED"
+    assert exc.value.details["correction_scope"] == {"scope": "current_unit"}
+    assert exc.value.details["decision_id"] == "d1"
+    with pytest.raises(DomainError) as exc:
+        validate_blueprint_execution({"blueprint_execution": {
+            "status": "requires_correction", "deviations": []}}, artifact)
+    assert exc.value.code == "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED"
+    assert exc.value.details["blueprint_status"] == "requires_correction"
     with pytest.raises(DomainError) as exc:
         validate_blueprint_execution({"blueprint_execution": {
             "status": "requires_human_decision", "deviations": []}}, artifact)
-    assert exc.value.code == "BLUEPRINT_REQUIRES_HUMAN_DECISION"
+    assert exc.value.code == "BLUEPRINT_EXECUTION_CORRECTION_REQUIRED"
+    assert exc.value.details["blueprint_status"] == "requires_human_decision"
 
 
 def test_c_blueprint_review_targets_follow_frozen_unit_titles():

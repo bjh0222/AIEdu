@@ -126,14 +126,39 @@ export type ReaderSyncSnapshot = {
 };
 
 export function readSyncEtag(): string {
-  try { return localStorage.getItem(SYNC_ETAG_KEY) ?? ""; } catch { return ""; }
+  try { return normalizeSyncEtag(localStorage.getItem(SYNC_ETAG_KEY) ?? ""); } catch { return ""; }
 }
 
 export function rememberSyncEtag(etag: string, ownerId: string): void {
   try {
-    localStorage.setItem(SYNC_ETAG_KEY, etag);
+    const normalized = normalizeSyncEtag(etag);
+    if (normalized) localStorage.setItem(SYNC_ETAG_KEY, normalized);
+    else localStorage.removeItem(SYNC_ETAG_KEY);
     localStorage.setItem(SYNC_OWNER_KEY, ownerId);
   } catch { /* optional cache */ }
+}
+
+export function clearSyncEtag(): void {
+  try {
+    localStorage.removeItem(SYNC_ETAG_KEY);
+    localStorage.removeItem(SYNC_OWNER_KEY);
+  } catch { /* optional cache */ }
+}
+
+/** Normalize backend/legacy ETags to the quoted form used by the snapshot endpoint. */
+export function normalizeSyncEtag(raw: string): string {
+  const value = raw.trim().replace(/^W\//, "");
+  if (!value) return "";
+  if (value.startsWith('"') && value.endsWith('"')) {
+    return value.length > 2 ? value : "";
+  }
+  if (/^[0-9a-f]{64}$/i.test(value)) return `"${value}"`;
+  return "";
+}
+
+export function compatibleSyncEtag(etag: string, cachedOwnerId: string, currentOwnerId: string): string {
+  if (!etag || (cachedOwnerId && cachedOwnerId !== currentOwnerId)) return "";
+  return normalizeSyncEtag(etag);
 }
 
 export function syncTombstones(metadata?: ReaderSyncMetadata | null): ReaderSyncTombstone[] {
@@ -165,6 +190,7 @@ export async function loadReaderSyncStatus(): Promise<ReaderSyncState> {
 export async function pairReader(serverUrl: string, code: string, deviceName: string): Promise<ReaderSyncState> {
   try {
     const status = await readerSyncLogin(serverUrl.trim(), code.trim(), deviceName.trim());
+    clearSyncEtag();
     return { status, lastSyncAt: status.lastSyncAt, lastError: null, online: navigator.onLine };
   } catch (error) {
     throw normalizeReaderError(error, "pairing");
@@ -487,6 +513,7 @@ export async function syncReaderLibrary(
   previousMaterials: readonly ReaderMaterial[] = [],
   tombstones: readonly ReaderSyncTombstone[] = [],
   etag = readSyncEtag(),
+  cachedOwnerId = "",
 ): Promise<SyncMergeResult> {
   let status: NativeSyncStatus;
   let response: Awaited<ReturnType<typeof readerSyncSnapshot>>;
@@ -496,7 +523,8 @@ export async function syncReaderLibrary(
     throw normalizeReaderError(error, "status");
   }
   try {
-    response = await readerSyncSnapshot(etag);
+    const requestEtag = compatibleSyncEtag(etag, cachedOwnerId, status.ownerId);
+    response = await readerSyncSnapshot(requestEtag);
   } catch (error) {
     throw normalizeReaderError(error, "snapshot");
   }
@@ -508,7 +536,7 @@ export async function syncReaderLibrary(
       syncedBooks: books.filter((book) => book.source === "sync"),
       materials: [...previousMaterials],
       status,
-      etag: response.etag || etag,
+      etag: normalizeSyncEtag(response.etag || etag),
       notModified: true,
       issues: [],
       tombstones: normalizedTombstones,
@@ -522,7 +550,7 @@ export async function syncReaderLibrary(
     throw { code: "READER_SNAPSHOT_OWNER_MISMATCH", message: "同步快照不属于当前已配对用户", stage: "validation", retryable: false } satisfies ReaderSyncError;
   }
   try {
-    return await mergeReaderSnapshot(snapshot, status, existing, previousMaterials, normalizedTombstones, response.etag);
+    return await mergeReaderSnapshot(snapshot, status, existing, previousMaterials, normalizedTombstones, normalizeSyncEtag(response.etag));
   } catch (error) {
     throw normalizeReaderError(error, "materialize");
   }

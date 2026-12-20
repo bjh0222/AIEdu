@@ -80,6 +80,8 @@ class ResearchRequest(BaseModel):
     model_config = ConfigDict(extra="allow", strict=True)
     enabled: StrictBool = False
     requirements: list[str] = Field(default_factory=list)
+    # Public facets only; raw prompts and material text are never valid here.
+    public_topic: dict = Field(default_factory=dict)
 
 
 class TaskInput(Contract):

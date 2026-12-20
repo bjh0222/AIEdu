@@ -59,7 +59,7 @@
     },
     "http://127.0.0.1:8787/v1|wb-bridge": {
       "model_version": "wb-bridge (local WorkBuddy bridge; operator-declared alias)",
-      "context_tokens": 600000,
+      "context_tokens": 2000000,
       "max_output_tokens": 131072,
       "output_limit_parameter": "max_tokens",
       "source_uri_or_config": "local bridge /v1/health self-report (model=wb-bridge); capacity is an operator-declared envelope for the local bridge, not an upstream capacity certification",
@@ -67,6 +67,17 @@
       "tokenizer_id": null,
       "tokenizer_version": null,
       "estimate_method": "operator-declared local envelope; alias identity is self-reported, upstream capacity not independently verified",
+      "safety_margin_tokens": 4096
+    },
+    "cli://zcode|GLM-5.3-Flash": {
+      "model_version": "GLM-5.3-Flash (ZCode CLI account channel; operator-declared upstream GLM-5.3-Flash)",
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash (same documented ceilings as the gateway glm-5.3-flash registry entry); ZCode account route identity is operator-declared via the local CLI provider registry, upstream identity and capacity not independently verified through this route",
+      "checked_at": "2026-12-20",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; capacity copied from the existing gateway glm-5.3-flash entry with the account channel marked operator-declared",
       "safety_margin_tokens": 4096
     },
     "https://api.deepseek.com/v1|deepseek-flash": {

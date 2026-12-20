@@ -12,7 +12,7 @@ use std::{
     fs,
     io::Read,
     path::PathBuf,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
 
@@ -444,6 +444,14 @@ fn string_field(value: &Value, key: &str) -> ReaderResult<String> {
         .ok_or_else(|| ReaderError::Data(format!("同步服务响应缺少 {key}")))
 }
 
+fn now_seconds() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0)
+        .to_string()
+}
+
 fn validate_material_id(material_id: &str) -> ReaderResult<()> {
     if material_id.is_empty()
         || material_id.len() > 64
@@ -463,16 +471,50 @@ fn validate_hash(value: &str) -> ReaderResult<String> {
     Ok(value.to_ascii_lowercase())
 }
 
-fn parse_etag_hash(raw: &str) -> ReaderResult<String> {
+fn normalize_etag(raw: &str) -> ReaderResult<String> {
     let value = raw.trim();
+    if value.is_empty() || value.len() > MAX_ETAG_BYTES {
+        return Err(ReaderError::Data("同步响应 ETag 无效".to_string()));
+    }
     let value = value.strip_prefix("W/").unwrap_or(value);
-    let value = value
+    let inner = if let Some(inner) = value
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+    {
+        inner
+    } else if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        // Accept the legacy bare hash stored by the first Reader sync build.
+        value
+    } else {
+        return Err(ReaderError::Data("同步响应 ETag 无效".to_string()));
+    };
+    if inner.is_empty()
+        || inner.len() > MAX_ETAG_BYTES
+        || inner
+            .bytes()
+            .any(|byte| !byte.is_ascii_graphic() || byte == b'"')
+    {
+        return Err(ReaderError::Data("同步响应 ETag 无效".to_string()));
+    }
+    Ok(format!("\"{inner}\""))
+}
+
+fn request_etag_or_empty(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        String::new()
+    } else {
+        normalize_etag(raw).unwrap_or_default()
+    }
+}
+
+fn parse_etag_hash(raw: &str) -> ReaderResult<String> {
+    let normalized = normalize_etag(raw)?;
+    let value = normalized
         .strip_prefix('"')
         .and_then(|inner| inner.strip_suffix('"'))
         .ok_or_else(|| ReaderError::Data("同步响应 ETag 无效".to_string()))?;
     validate_hash(value)
 }
-
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -595,16 +637,15 @@ pub fn login(
 }
 
 pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotResult> {
-    let session = require_session(app)?;
-    let request_etag = etag
+    let mut session = require_session(app)?;
+    let raw_request_etag = etag
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or(&session.last_etag)
-        .to_string();
-    if !request_etag.is_empty() {
-        parse_etag_hash(&request_etag)?;
-    }
+        .map(str::to_string)
+        .unwrap_or_else(|| session.last_etag.clone());
+    // A stale ETag from an older app build or owner must never block a full sync.
+    let request_etag = request_etag_or_empty(&raw_request_etag);
     let mut request = client()?
         .get(format!("{}/api/v2/reader/sync", session.server_url))
         .bearer_auth(&session.token);
@@ -615,6 +656,8 @@ pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotR
         .send()
         .map_err(|error| network_failure("snapshot", "同步网络不可用，继续使用本地缓存", error))?;
     if response.status() == StatusCode::NOT_MODIFIED {
+        session.last_sync_at = now_seconds();
+        write_session(app, &session)?;
         return Ok(SnapshotResult {
             not_modified: true,
             etag: request_etag,
@@ -628,11 +671,26 @@ pub fn snapshot(app: &AppHandle, etag: Option<String>) -> ReaderResult<SnapshotR
         .headers()
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| ReaderError::Data("同步响应缺少 ETag".to_string()))?;
-    let response_etag = parse_etag_hash(response_etag)?;
+        .ok_or_else(|| sync_failure(
+            "READER_SNAPSHOT_ETAG_MISSING",
+            "snapshot",
+            false,
+            "同步响应缺少 ETag",
+        ))?;
+    let response_etag = normalize_etag(response_etag).map_err(|_| {
+        sync_failure(
+            "READER_SNAPSHOT_ETAG_INVALID",
+            "snapshot",
+            false,
+            "同步响应 ETag 无效",
+        )
+    })?;
     let body = read_limited_body(response, MAX_SNAPSHOT_BYTES, "snapshot response")?;
     let value: Value = serde_json::from_slice(&body)
         .map_err(|_| sync_failure("READER_SNAPSHOT_INVALID_JSON", "snapshot", false, "同步快照不是有效 JSON"))?;
+    session.last_etag = response_etag.clone();
+    session.last_sync_at = now_seconds();
+    write_session(app, &session)?;
     Ok(SnapshotResult {
         not_modified: false,
         etag: response_etag,
@@ -844,6 +902,17 @@ mod tests {
         assert!(validate_stored_session(&invalid_url).is_err());
     }
 
+    #[test]
+    fn normalizes_snapshot_etags_and_ignores_invalid_cached_values() {
+        let digest = sha256_hex(b"Reader");
+        let quoted = format!("\"{digest}\"");
+        assert_eq!(normalize_etag(&quoted).unwrap(), quoted);
+        assert_eq!(normalize_etag(&digest).unwrap(), quoted);
+        assert_eq!(normalize_etag(&format!("W/\"{digest}\"")).unwrap(), quoted);
+        assert_eq!(request_etag_or_empty("legacy-cache-value"), "");
+        assert_eq!(request_etag_or_empty(&quoted), quoted);
+        assert!(normalize_etag("not-an-etag").is_err());
+    }
     #[test]
     fn validates_base64_and_hash_payloads() {
         let digest = sha256_hex(b"Reader");

@@ -77,6 +77,13 @@ function toReaderDocument(book: ReaderBook, unitId: string | undefined): ReaderD
     collection: book.version?.artifactId ? undefined : book.rootName,
     versionLabel: version ? `v${version}` : undefined,
     statusLabel: book.version?.history ? "历史版本" : status === "final" ? "当前版本" : undefined,
+    chapters: book.units.map((item) => ({
+      id: item.id,
+      title: item.title,
+      markdown: item.markdown,
+      headings: item.headings,
+    })),
+    activeChapterId: unit?.id,
   };
 }
 
@@ -255,6 +262,21 @@ function App() {
     });
   }, [reader.activeUnit?.id, reader.bookmarks, reader.selectUnit]);
 
+  const handleChapterSelect = useCallback((chapterId: string, headingId?: string) => {
+    if (chapterId !== reader.activeUnit?.id) {
+      reader.selectUnit(chapterId);
+    }
+    const unit = reader.activeBook?.units.find((item) => item.id === chapterId);
+    const heading = headingId
+      ? unit?.headings.find((item) => item.id === headingId)
+      : undefined;
+    setReaderPosition({
+      progress: 0,
+      headingId: heading?.id ?? null,
+      scrollTop: 0,
+    });
+  }, [reader.activeBook, reader.activeUnit?.id, reader.selectUnit]);
+
   const handleBookmarkRemove = useCallback((bookmark: ReaderBookmark) => {
     void reader.deleteBookmark(bookmark.id);
   }, [reader]);
@@ -298,6 +320,7 @@ function App() {
           onAddBookmark={handleAddBookmark}
           onRemoveBookmark={handleBookmarkRemove}
           onBookmarkOpen={handleBookmarkOpen}
+          onChapterSelect={handleChapterSelect}
           onPreviousChapter={reader.previousUnit}
           onNextChapter={reader.nextUnit}
           previousChapterLabel={reader.activeUnitIndex > 0 ? reader.activeBook.units[reader.activeUnitIndex - 1]?.title : undefined}

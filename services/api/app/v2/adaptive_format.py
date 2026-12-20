@@ -673,10 +673,21 @@ def validate_item(candidate, unit_contract, *, ordinal=None):
         if design.get("difficulty_target"):
             is_paper = unit_contract.get("artifact_role") == "paper"
             target = design["difficulty_target"]
-            if not is_paper and (len(basis["nonroutine_operations"]) < target["minimum_nonroutine_operations"] or
-                    len(basis["concept_interactions"]) < target["minimum_concept_interactions"] or
-                    basis["dependency_depth"] < target["minimum_dependency_depth"]):
-                raise DomainError("ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET", 422)
+            if not is_paper:
+                comparisons = {
+                    "nonroutine_operations": (len(basis["nonroutine_operations"]), target["minimum_nonroutine_operations"]),
+                    "concept_interactions": (len(basis["concept_interactions"]), target["minimum_concept_interactions"]),
+                    "dependency_depth": (basis["dependency_depth"], target["minimum_dependency_depth"]),
+                }
+                below = {key: {"actual": actual, "minimum": minimum}
+                         for key, (actual, minimum) in comparisons.items() if actual < minimum}
+                if below:
+                    raise DomainError(
+                        "ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET", 422,
+                        ordinal=ordinal,
+                        blueprint_id=blueprint_id or None,
+                        below=below,
+                    )
         # These are declared counts only; C must recompute them from the actual
         # question. This structural gate is not a difficulty certificate.
     value = {"question_form": form, "difficulty_basis": deepcopy(basis),
@@ -837,8 +848,9 @@ def render(items, unit, answers_only=False, *, answer_gap=True):
         separator = "" if score else " "
         stem = item["stem_markdown"].strip()
         if item.get("blueprint_id"):
+            # Blueprint IDs are machine metadata only. Never project them into
+            # learner-visible stems, titles, or answer text.
             stem = _BLUEPRINT_STEM_PREFIX_RE.sub("", stem)
-            stem = f"[{item['blueprint_id']}] {stem}".strip()
         if item.get("question_form") == "judgement":
             # 判断题作答位由 wrapper 投影，右对齐复选框与练习规范 v27 一致。
             from .format_runtime import JUDGEMENT_CHECKBOX

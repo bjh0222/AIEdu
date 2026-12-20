@@ -17,8 +17,14 @@ from .runtime import cas, dump, job, materialize, write
 from .storage import BlobStore, ExportSet
 
 
+_LA_QUESTION_META_RE = r"<!-- LA-QUESTION-META [^\r\n]*? -->"
+_SAFE_EXPORT_HTML_RE = re.compile(
+    f"({re.escape(JUDGEMENT_CHECKBOX)}|{_LA_QUESTION_META_RE})"
+)
+
+
 def safe_markdown(body, targets, wiki_mode="relative"):
-    """Portable Markdown with only the wrapper-owned judgement slot as safe HTML. Source/version blobs stay unchanged."""
+    """Portable Markdown preserving only the wrapper checkbox and exact LA metadata comments."""
     changes = []
     def safe_url(value):
         decoded = re.sub(r"[\s\x00-\x20]", "", unquote(html.unescape(value))).replace("\\","")
@@ -39,36 +45,46 @@ def safe_markdown(body, targets, wiki_mode="relative"):
         changes.append({"kind":"wikilink", "target":target, "resolved":bool(filename)})
         return f"[{label}]({filename}{'#'+heading if marker else ''})" if filename and wiki_mode == "relative" else label
     def part(text):
-        text = re.sub(r"!?\[\[([^\]\n]+)\]\]", wiki, text)
-        def link(match):
-            prefix, label, url = match.groups()
-            if prefix or not safe_url(url):
-                changes.append({"kind":"image_or_unsafe_link_removed"})
-                return label
-            return match.group(0)
-        text = re.sub(r"(!?)\[([^\]\n]*)\]\(([\s\S]*?)\)(?!\))", link, text)
-        text = re.sub(r"!\[([^\]\n]*)\](?:\[[^\]\n]*\])?",lambda m:m.group(1),text)
-        # Reference-link destinations get the same allowlist; HTML never stays executable.
-        text = re.sub(r"(?m)^(\s*\[[^\]]+\]:\s*)(\S+).*$",
-            lambda m: m.group(0) if safe_url(m.group(2)) else m.group(1)+"#", text)
-        # The wrapper-owned judgement slot is the only HTML that may survive
-        # export. Escape every other tag; preserve the exact fixed slot for
-        # Markdown readers (including Obsidian) to render a checkbox.
-        if JUDGEMENT_CHECKBOX in text:
+        chunks = _SAFE_EXPORT_HTML_RE.split(text)
+        judgement_count = sum(
+            chunk == JUDGEMENT_CHECKBOX for chunk in chunks[1::2]
+        )
+        metadata_count = sum(
+            chunk.startswith("<!-- LA-QUESTION-META ") for chunk in chunks[1::2]
+        )
+        output = []
+        for index, chunk in enumerate(chunks):
+            if index % 2:
+                output.append(chunk)
+                continue
+            chunk = re.sub(r"!?\[\[([^\]\n]+)\]\]", wiki, chunk)
+            def link(match):
+                prefix, label, url = match.groups()
+                if prefix or not safe_url(url):
+                    changes.append({"kind":"image_or_unsafe_link_removed"})
+                    return label
+                return match.group(0)
+            chunk = re.sub(r"(!?)\[([^\]\n]*)\]\(([\s\S]*?)\)(?!\))", link, chunk)
+            chunk = re.sub(r"!\[([^\]\n]*)\](?:\[[^\]\n]*\])?",lambda m:m.group(1),chunk)
+            # Reference-link destinations get the same allowlist; HTML never stays executable.
+            chunk = re.sub(r"(?m)^(\s*\[[^\]]+\]:\s*)(\S+).*$",
+                lambda m: m.group(0) if safe_url(m.group(2)) else m.group(1)+"#", chunk)
+            # Escape the tag opener, not Markdown blockquote markers such as
+            # line-leading ">" (including callout syntax).
+            output.append(chunk.replace("<", "&lt;"))
+        if judgement_count:
             changes.append({"kind": "judgement_checkbox_preserved",
-                            "count": text.count(JUDGEMENT_CHECKBOX)})
-            return JUDGEMENT_CHECKBOX.join(
-                piece.replace("<", "&lt;").replace(">", "&gt;")
-                for piece in text.split(JUDGEMENT_CHECKBOX)
-            )
-        # Escape the tag opener, not Markdown blockquote markers such as
-        # line-leading ">" (including callout syntax).
-        return text.replace("<", "&lt;")
+                            "count": judgement_count})
+        if metadata_count:
+            changes.append({"kind": "la_question_meta_preserved",
+                            "count": metadata_count})
+        return "".join(output)
     # Preserve literal code and math spans. KaTeX treats ``<``/``>`` as math
     # syntax; HTML-escaping them here would change the source and force a
     # visible math fallback in exported Markdown and PDF.
     protected = (
-        r"(^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$"
+        "(" + _LA_QUESTION_META_RE
+        + r"|^\s*`{3,}[^\n]*\n.*?^\s*`{3,}\s*$"
         r"|^\s*~{3,}[^\n]*\n.*?^\s*~{3,}\s*$"
         r"|`[^`\n]+`"
         r"|\$\$[\s\S]*?\$\$"
@@ -77,7 +93,19 @@ def safe_markdown(body, targets, wiki_mode="relative"):
         r"|(?<!\\)\$(?!\$)[^\n$]+?(?<!\\)\$(?!\$))"
     )
     pieces = re.split(protected, body, flags=re.M|re.S)
-    return "".join(piece if index%2 else part(piece) for index,piece in enumerate(pieces)), changes
+    output = []
+    metadata_count = 0
+    for index, piece in enumerate(pieces):
+        if index % 2:
+            if re.fullmatch(_LA_QUESTION_META_RE, piece):
+                metadata_count += 1
+            output.append(piece)
+        else:
+            output.append(part(piece))
+    if metadata_count:
+        changes.append({"kind": "la_question_meta_preserved",
+                        "count": metadata_count})
+    return "".join(output), changes
 
 
 def _safe_download_stem(value) -> str:
@@ -137,6 +165,10 @@ def create_export(artifact_id, payload, key):
             synthesis_attachment = attachment(db, version, payload.options["synthesis"], delivery_kind=payload.kind)
     from .items import project_units
     selected = [u for u in project_units(units) if not payload.roles or u["artifact_role"] in payload.roles]
+    from .items import validate_item_metadata_contract
+    for unit in selected:
+        if unit.get("items"):
+            validate_item_metadata_contract(unit["items"], unit, unit.get("unit_id"))
     missing = sorted(required - {u["artifact_role"] for u in selected})
     if not selected:
         raise DomainError("EMPTY_DRAFT", 422)
