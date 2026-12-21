@@ -153,6 +153,10 @@ def _codex_extract_usage(events_stdout: str) -> dict[str, Any] | None:
             continue
         info = event.get("info") if isinstance(event.get("info"), dict) else event
         usage = info.get("usage") if isinstance(info.get("usage"), dict) else None
+        if usage and "input_tokens" in usage and "output_tokens" in usage:
+            prompt, completion = int(usage["input_tokens"]), int(usage["output_tokens"])
+            return dict(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt+completion,
+                        cached_input_tokens=int(usage.get("cached_input_tokens", 0)), usage_source="provider")
         if usage and ("total_token_count" in usage or "total_tokens" in usage):
             prompt = int(usage.get("input_token_count") or usage.get("prompt_tokens") or 0)
             completion = int(usage.get("output_token_count") or usage.get("completion_tokens") or 0)
@@ -163,9 +167,36 @@ def _codex_extract_usage(events_stdout: str) -> dict[str, Any] | None:
 
 
 def _codex_post(provider: Any, messages: list[dict], response_format: dict | None) -> tuple[str, int, dict | None, str]:
-    prompt = render_prompt(messages)
+    import base64
+    import tempfile
     sandbox = _workspace_dir(provider)
-    argv = [*_cli_prefix(provider, "codex"), "exec", "--json", "--skip-git-repo-check"]
+    if not getattr(provider, "training_request", False) and all(isinstance(m.get("content"), str) for m in messages):
+        argv = [*_cli_prefix(provider, "codex"), "exec", "--json", "--skip-git-repo-check"]
+        return _codex_request(provider, argv, sandbox, render_prompt(messages), response_format)
+    with tempfile.TemporaryDirectory(prefix="request-", dir=sandbox) as folder:
+        argv = [*_cli_prefix(provider, "codex"), "exec", "--json", "--skip-git-repo-check",
+                "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=false",
+                "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0"]
+        text_messages = []
+        for message in messages:
+            if isinstance(message.get("content"), str):
+                text_messages.append(message)
+                continue
+            for part in message["content"]:
+                if part["type"] == "text":
+                    text_messages.append({"role":message["role"],"content":part["text"]})
+                    continue
+                url = part.get("image_url", {}).get("url", "")
+                prefix = "data:image/jpeg;base64,"
+                if not url.startswith(prefix):
+                    raise LLMError("Codex 图片必须是本地 JPEG。")
+                image = Path(folder) / f"image-{len(argv)}.jpg"
+                image.write_bytes(base64.b64decode(url[len(prefix):], validate=True))
+                argv.extend(["--image", str(image)])
+        return _codex_request(provider, argv, Path(folder), render_prompt(text_messages), response_format)
+
+
+def _codex_request(provider, argv, sandbox, prompt, response_format):
     if getattr(provider, "model", ""):
         argv += ["-c", f'model="{provider.model}"']
     effort = getattr(provider, "reasoning_effort", None)

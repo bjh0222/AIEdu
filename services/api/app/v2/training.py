@@ -126,15 +126,21 @@ def execute(run_id, worker, epoch, state, factory):
             else:
                 sources.append(text)
     require(sources or photos)
+    cpp = bool(re.search(r"(?i)c\s*\+\s*\+|cpp|Ｃ＋＋", ctx["raw_input"]))
+    if cpp:
+        skill = Path(__file__).with_name("training_cpp.md").read_text(encoding="utf8")
 
     def call(stage, role, data, instruction):
         return invoke(run_id, worker, epoch, state, stage=stage, unit_id=stage, role=role,
                       data=data, system=skill+"\n"+instruction, provider_factory=factory,
-                      entries=[dict(name="training_skill", sha256=sha(skill), version=VERSION)],
+                      entries=[dict(name="training_cpp" if cpp else "training_skill", sha256=sha(skill), version="cpp17.v1" if cpp else VERSION)],
                       _json_repair=False)
 
     b, audit = call("training_b", "generation", dict(request=ctx["raw_input"], sources=sources, photos=photos),
                     "执行 B，识别全部题面并输出 B 对象。")
+    if cpp:
+        from .training_cpp import deliver
+        return deliver(run_id, worker, epoch, state, call, b, audit)
     try:
         candidate = build(b)
     except (ValueError, LookupError, TypeError, SyntaxError, RecursionError):
@@ -153,10 +159,15 @@ def execute(run_id, worker, epoch, state, factory):
         require(build(b, review) == candidate)
     except (ValueError, LookupError, TypeError, SyntaxError, RecursionError):
         raise DomainError("TRAINING_CHECK_FAILED", 422) from None
+    publish_training(run_id,worker,epoch,state,audit,receipt,dict(problem=b, review=review, **candidate))
+
+
+def publish_training(run_id,worker,epoch,state,audit,receipt,package):
+    from .tasks import live_context
     with write() as db:
         obj = job(db, run_id)
         fence(obj, worker, epoch)
-        live_context(db, ctx)
+        live_context(db, state["context"])
         from .model_roles import qualified_family
         gen, rev = (qualified_family(a.get("model_family")) for a in (audit, receipt))
         independent = bool(gen and rev and gen != rev)
@@ -164,7 +175,6 @@ def execute(run_id, worker, epoch, state, factory):
             calibration_status="not_calibrated", professional_certification=False,
             model_family_independent=independent, family_relationship=(
                 "different" if independent else "same" if gen and rev else "unknown"))
-        package = dict(problem=b, review=review, **candidate)
         state["training_quality"]["package_hash"] = digest(package)
         state.update(training_package=package, training_hash=digest(package), training_c_audit=receipt,
                      stop_reason="training_ready", stages={"training_b":"done","training_c":"done"})
@@ -180,9 +190,12 @@ def access(task_id, run_id, body=None):
         state = load(obj.state_json)
         p = state.get("training_package")
         if (state.get("training_quality", {}).get("verdict") != "pass"
-                or obj.goal_id != task_id or obj.status != "completed" or not p or p.get("version") != VERSION
+                or obj.goal_id != task_id or obj.status != "completed" or not p or p.get("version") not in (VERSION, "cpp17.v1")
                 or state.get("training_hash") != digest(p) or state.get("stop_reason") != "training_ready"):
             raise DomainError("TRAINING_NOT_READY", 409)
+    if p["version"] == "cpp17.v1":
+        from .training_cpp import access as evaluate
+        return evaluate(p, body)
     b = p["problem"]
     if body is None:
         return {k:b[k] for k in ("title","statement","fields","samples")} | dict(budget=p["budget"])

@@ -601,7 +601,7 @@ class AuditedProvider(OpenAICompatibleProvider):
                 raise AttemptFailure(code, "failed", exc.usage) from None
             if usage is None:
                 from ..llm.service import estimate_usage
-                usage = estimate_usage(system + "\n" + user, content)
+                usage = estimate_usage(system + "\n" + (user if isinstance(user, str) else json.dumps(user)), content)
             data = {"choices": [{"message": {"content": content}, "finish_reason": finish}]}
             return self._parse_completion(data, started, usage, None)
         try:
@@ -748,7 +748,7 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
     image_reserve = 0
     if stage == "training_b" and data.get("photos"):
         from .storage import BlobStore as PhotoStore
-        if getattr(profile, "llm_transport", "http") == "local_cli":
+        if getattr(profile, "llm_transport", "http") == "local_cli" and profile.llm_base_url not in ("cli://workbuddy", "cli://codex"):
             raise DomainError("TRAINING_VISION_REQUIRED", 422)
         training_parts = [{"type":"text", "text":messages[1]["content"]}]
         for photo in data["photos"]:
@@ -954,6 +954,8 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         getattr(profile, "llm_model_family", "unknown"), manifest=manifest, request=call_request)
     mark_sent(call_id, worker, epoch)
     provider = provider_factory(profile) if provider_factory else AuditedProvider(profile)
+    if not provider_factory and stage in ("training_b", "training_c"):
+        provider.training_request = True
     try:
         if contract is not None:
             output, latency, usage = provider.complete_json(

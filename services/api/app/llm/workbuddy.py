@@ -105,6 +105,31 @@ def _result(proc, started):
         return content, int((time.monotonic() - started) * 1000), tokens, "stop"
 
 
+def _native_content(messages, config, model, render_prompt):
+    if not any(isinstance(m.get("content"), list) for m in messages):
+        return render_prompt(messages)
+    spec = next((s for s in config["models"] if s["id"] == model), {})
+    if not spec.get("supportsImages") or spec.get("disabledMultimodal"):
+        raise LLMError("WorkBuddy 当前模型不支持图片。")
+    texts, images = [], []
+    for message in messages:
+        parts = message["content"]
+        if isinstance(parts, str):
+            texts.append(message)
+            continue
+        for part in parts:
+            if part["type"] == "text":
+                texts.append({"role": message["role"], "content": part["text"]})
+                continue
+            url = part.get("image_url", {}).get("url", "")
+            prefix = "data:image/jpeg;base64,"
+            if not url.startswith(prefix):
+                raise LLMError("WorkBuddy 只接收本地 JPEG。")
+            images.append({"type":"image", "source":{"type":"base64", "media_type":"image/jpeg",
+                                                     "data":url[len(prefix):]}})
+    return [{"type":"text","text":render_prompt(texts)}, *images]
+
+
 def run(provider=None, messages=None):
     from .transports import render_prompt
     started = time.monotonic()
@@ -135,8 +160,9 @@ def run(provider=None, messages=None):
                 if provider.model not in options or (provider.reasoning_effort and
                                                        provider.reasoning_effort not in options[provider.model]):
                     raise LLMError("WorkBuddy 模型或思考强度已不可用，请刷新模型。")
+                content = _native_content(messages, config, provider.model, render_prompt)
                 sent = True
-                _send(proc, {"type": "user", "message": {"role": "user", "content": render_prompt(messages)},
+                _send(proc, {"type": "user", "message": {"role": "user", "content": content},
                              "parent_tool_use_id": None, "session_id": ""})
                 return _result(proc, started)
             finally:

@@ -38,14 +38,38 @@ test("训练入口、样例和提交", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("可训练")).toBeVisible();
   await page.getByRole("link",{name:"训练", exact:true}).click();
-  await page.getByLabel("代码").fill("print(x)");
-  await page.getByText("运行样例", {exact:false}).first().click();
+  await page.getByRole("textbox",{name:"代码",exact:true}).fill("print(x)");
+  await page.getByRole("button",{name:"运行样例",exact:true}).click();
   await expect(page.getByText("1 / 1 通过")).toBeVisible();
-  await page.getByRole("button",{name:"提交"}).click();
+  await page.getByRole("button",{name:"提交",exact:true}).click();
   await expect(page.getByText("2 / 2 通过")).toBeVisible();
   for (const width of [1440,390]) {
     await page.setViewportSize({width,height:900});
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     if (process.env.TRAINING_SHOTS) await page.screenshot({path:process.env.TRAINING_SHOTS+"/"+width+".png",fullPage:true});
   }
+});
+
+test("专注布局与独立题目草稿", async ({page}) => {
+  await page.route("**/api/v2/tasks/sample/training/run", route=>route.fulfill({json:{
+    language:"C++17",problems:["第一题","第二题"].map(title=>({
+      title,statement:"fixture",starter:"int main() {}",budget:100000,samples:[{input:"1",output:"1"}]
+    }))
+  }}));
+  await page.goto("/tasks/sample/train?run=run");
+  await expect(page.locator(".sidebar")).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"提交",exact:true})).toBeEnabled();
+  await expect(page.getByText("C++17",{exact:true}).first()).toBeVisible();
+  await page.getByLabel("代码",{exact:true}).fill("int main(){return 0;}");
+  await page.getByRole("button",{name:"下一题"}).click();
+  await expect(page.getByRole("heading",{name:"2. 第二题"})).toBeVisible();
+  await expect(page.getByLabel("代码",{exact:true})).not.toContainText("return");
+  await page.getByRole("button",{name:"题目目录"}).click();
+  await page.getByRole("button",{name:/第一题/}).click();
+  await expect(page.getByLabel("代码",{exact:true})).toContainText("return");
+  await page.getByRole("button",{name:"笔记"}).click();
+  await page.getByLabel("本题笔记").fill("note");
+  await page.reload();
+  await page.getByRole("button",{name:"笔记"}).click();
+  await expect(page.getByLabel("本题笔记")).toHaveValue("note");
 });
