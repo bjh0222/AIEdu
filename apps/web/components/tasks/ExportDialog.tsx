@@ -136,15 +136,15 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
   const [integration, setIntegration] = useState<SynthesisRead | null>(null);
   const [includeIntegration, setIncludeIntegration] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
+  function closeDialog() {
     setFormat(null);
     setManifest(null);
     setError("");
     setPendingKey(null);
     setIncludeIntegration(false);
     setKey(newKey());
-  }, [open, binding.version_id]);
+    onClose();
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -204,10 +204,8 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
       saveBlob(result.blob, downloadedName);
     }
     toast(nextFormat === "pdf" ? "PDF 已下载" : "Markdown 已下载");
-    setPendingKey(null);
     clearPending(key);
-    setKey(newKey());
-    onClose();
+    closeDialog();
   }
 
   async function startExport(nextFormat: ExportFormat) {
@@ -269,7 +267,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
   }
 
   return (
-    <Dialog open={open} onClose={() => { if (!locked) onClose(); }} title={`下载 ${versionLabel}`}>
+    <Dialog open={open} onClose={() => { if (!locked) closeDialog(); }} title={`下载 ${versionLabel}`}>
       <p className="muted">选择格式后立即生成并下载，文件只包含当前固定版本的原文。</p>
       {integrationCandidate && (
         <label className="export-choice-row" style={{ marginTop: 12 }}>
@@ -325,7 +323,7 @@ function FixedExportDialog({ open, onClose, binding, versionLabel, title, delive
         </div>
       )}
       {error && <div className="banner banner-danger" role="alert"><div>{error}</div></div>}
-      <div className="dlg-actions"><button className="btn" onClick={onClose} disabled={locked}>取消</button></div>
+      <div className="dlg-actions"><button className="btn" onClick={closeDialog} disabled={locked}>取消</button></div>
     </Dialog>
   );
 }
