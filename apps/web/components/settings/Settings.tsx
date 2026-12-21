@@ -1,5 +1,6 @@
 "use client";
 
+import { accountProfile, channels, profileAccess, type Channel } from "./accountChannels";
 import { useEffect, useState } from "react";
 import { act, explain, get, getReceipt, newKey, post, UnknownOutcomeError } from "@/lib/v2/client";
 import { defaultPrefs, readPrefs, savePrefs, type Prefs } from "@/lib/prefs";
@@ -7,7 +8,7 @@ import { useToast } from "@/components/ui/Toast";
 import ResourceActions from "@/components/library/ResourceActions";
 import ResourceManager from "@/components/library/ResourceManager";
 
-type Profile = { id: string; name: string; model: string; base_url: string; has_key: boolean; thinking?: string | null; reasoning_effort?: string | null; model_family?: string; output_limit_tokens?: number | null; max_context_tokens?: number | null; max_input_tokens?: number | null };
+type Profile = { transport?: string; id: string; name: string; model: string; base_url: string; has_key: boolean; thinking?: string | null; reasoning_effort?: string | null; model_family?: string; output_limit_tokens?: number | null; max_context_tokens?: number | null; max_input_tokens?: number | null };
 type WorkflowRoleKey = "understanding_planning" | "generation_repair" | "quality" | "chat";
 type WorkflowRoleStatus = {
   configured: boolean;
@@ -63,6 +64,8 @@ export default function Settings() {
   const [models, setModels] = useState<ModelSettings | null>(null);
   const [error, setError] = useState("");
   const [backendDown, setBackendDown] = useState(false);
+  const [channel, setChannel] = useState<Channel | "api">("api");
+  const [provider, setProvider] = useState("account:bigmodel-start-plan");
   const [form, setForm] = useState<ProfileForm>(EMPTY_PROFILE);
   const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
   const [discovering, setDiscovering] = useState(false);
@@ -141,6 +144,14 @@ export default function Settings() {
     e.preventDefault();
     if (!models) return;
     try {
+      if (channel !== "api") {
+        const account = accountProfile(channel, form.name, form.model, provider);
+        if (!account.model || (channel === "zcode" && !account.cli_provider_id)) throw new Error("请填写模型和账号提供方 ID。");
+        const ok = await writeConfig("profile", { id: profileId(form), ...account }, "账号配置已保存，未验证登录状态");
+        if (ok) { setForm(EMPTY_PROFILE); setProvider("account:bigmodel-start-plan"); }
+        return;
+      }
+      if (/^cli:/i.test(form.base_url.trim())) throw new Error("请在接入方式中选择对应账号。");
       const extraOutput = form.output_limit_tokens.trim() ? Number(form.output_limit_tokens) : null;
       const maxContext = form.max_context_tokens.trim() ? Number(form.max_context_tokens) : null;
       const maxInput = form.max_input_tokens.trim() ? Number(form.max_input_tokens) : null;
@@ -249,7 +260,7 @@ export default function Settings() {
                           {models.config.active_id === p.id && <span className="profile-badge">使用中</span>}
                         </div>
                         <p className="mono profile-meta">{p.model}</p>
-                        <p className="muted" style={{ fontSize: 12 }}>{p.model_family || "unknown"} · {p.has_key ? "已保存密钥" : "没有密钥"}{p.output_limit_tokens ? ` · 额外输出上限 ${p.output_limit_tokens}` : ""}{p.max_context_tokens ? ` · 最大上下文 ${p.max_context_tokens}` : ""}{p.max_input_tokens ? ` · 最大输入 ${p.max_input_tokens}` : ""}</p>
+                        <p className="muted" style={{ fontSize: 12 }}>{p.model_family || "unknown"} · {profileAccess(p)}{p.output_limit_tokens ? ` · 额外输出上限 ${p.output_limit_tokens}` : ""}{p.max_context_tokens ? ` · 最大上下文 ${p.max_context_tokens}` : ""}{p.max_input_tokens ? ` · 最大输入 ${p.max_input_tokens}` : ""}</p>
                         <div className="row-actions">
                           <button className="btn btn-sm" disabled={busy || Boolean(pending)} aria-pressed={models.config.active_id === p.id} onClick={() => void select(p.id)}>{models.config.active_id === p.id ? "使用中" : "使用"}</button>
                           <ResourceActions kind="model-profiles" id={p.id} label={p.name} onChanged={() => { load(); setManagementRevision((v) => v + 1); }} />
@@ -261,10 +272,43 @@ export default function Settings() {
               </div>
 
               <form onSubmit={saveProfile} style={{ display: "grid", gap: 12, borderTop: "1px solid var(--line)", paddingTop: 16 }}>
-                <h3 className="sub">添加供应商配置</h3>
+                <h3 className="sub">添加模型配置</h3>
+                <div className="field">
+                  <label htmlFor="mchannel">接入方式</label>
+                  <select id="mchannel" value={channel} disabled={busy || discovering || Boolean(pending)} onChange={(e) => {
+                    setChannel(e.target.value as Channel | "api");
+                    setForm(EMPTY_PROFILE);
+                    setFetchedModels(null);
+                    setProvider("account:bigmodel-start-plan");
+                    setError("");
+                  }}>
+                    <option value="api">API 接口</option>
+                    <optgroup label="本机账号 · 无需 API Key">
+                      {Object.entries(channels).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+                    </optgroup>
+                  </select>
+                </div>
+                {channel !== "api" ? <>
+                  <p className="hint">{channels[channel].hint}</p>
+                  {channel === "zcode" && <div className="field">
+                    <label htmlFor="mprovider">账号提供方 ID</label>
+                    <input id="mprovider" required maxLength={200} pattern="account:.+" value={provider} onChange={(e) => setProvider(e.target.value)} />
+                  </div>}
+                  <div className="field">
+                    <label htmlFor="maccountmodel">模型 ID</label>
+                    <input id="maccountmodel" required maxLength={200} readOnly={channel !== "codex"}
+                      pattern="[a-zA-Z0-9._\-]+" placeholder="输入 Codex 模型 ID"
+                      value={channels[channel].model || form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="malias">配置名称（可选）</label>
+                    <input id="malias" maxLength={80} value={form.name} placeholder={channels[channel].label} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                  </div>
+                  <p className="hint">使用本机当前登录的账号。保存不会验证登录或消耗额度。</p>
+                </> : <>
                 <div className="field">
                   <label htmlFor="murl">接口地址（Base URL）</label>
-                  <input id="murl" type="text" required placeholder="例如 https://api.deepseek.com 或 cli://zcode" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
+                  <input id="murl" type="text" required placeholder="例如 https://api.deepseek.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
                 </div>
                 <div className="field">
                   <label htmlFor="mkey">密钥</label>
@@ -321,6 +365,7 @@ export default function Settings() {
                   <input id="minput" type="number" min={1} step={1} value={form.max_input_tokens} onChange={(e) => setForm({ ...form, max_input_tokens: e.target.value })} placeholder="例如 1048576" />
                   <p className="hint">仅持久化并展示容量声明；不会绕过容量登记、预算或安全余量检查。</p>
                 </div>
+                </>}
                 <div><button className="btn btn-primary" type="submit" disabled={busy || Boolean(pending)} aria-busy={busy}>保存配置</button></div>
               </form>
 
