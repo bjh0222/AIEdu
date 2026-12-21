@@ -557,6 +557,9 @@ class OpenAICompatibleProvider:
         if self.transport == "local_cli":
             # S12 零 key 订阅通道：本地账号 CLI 后端（zcode app-server / codex exec）。
             # 失败映射与 http 分支同语义（429/401/5xx/unknown），由 transports 统一实现。
+            if self.base_url == "cli://workbuddy":
+                from .workbuddy import run
+                return run(self, messages)
             from .transports import local_cli_post
 
             return local_cli_post(self, messages, response_format)

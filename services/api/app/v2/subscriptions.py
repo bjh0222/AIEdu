@@ -11,14 +11,14 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
+from ..llm import workbuddy
 
 from .capacity import get_capacity
 from .contracts import DomainError
 
 CHANNELS = {"codex": ("cli://codex", "ChatGPT", "unknown"),
             "zcode": ("cli://zcode", "ZCode", "glm"),
-            "workbuddy": ("http://127.0.0.1:8787/v1", "WorkBuddy", "workbuddy-bridge")}
+            "workbuddy": ("cli://workbuddy", "WorkBuddy", "unknown")}
 EFFORTS = {"disabled", "enabled", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 _lock = threading.RLock()
 _sessions = {}
@@ -131,12 +131,7 @@ def zcode_models(env):
 def discover(session):
     channel = session["channel"]
     if channel == "workbuddy":
-        with httpx.Client(trust_env=False, timeout=4) as client:
-            response = client.get(CHANNELS[channel][0] + "/models")
-            response.raise_for_status()
-            if any(m.get("id") == "wb-bridge" for m in response.json()["data"]):
-                return [model_info(channel, "wb-bridge", [])]
-        raise ValueError()
+        return [model_info(channel, name, efforts) for name, efforts in workbuddy.run()]
     from ..llm import transports
     env = os.environ.copy()
     if channel == "zcode":
@@ -167,6 +162,10 @@ def discover(session):
 def _run(session):
     try:
         models = discover(session)
+    except workbuddy.LoginRequired:
+        with _lock:
+            session.update(state="login_required", models=[], url=None)
+        return
     except Exception:
         # Never expose CLI errors, callback parameters, credentials or raw model metadata.
         models = []
@@ -184,7 +183,7 @@ def connect(channel, action, token):
             raise DomainError("MODEL_PROFILE_INVALID", 422)
         if action in ("start", "relogin"):
             session = _sessions.get(channel)
-            if not session or session["state"] in ("ready", "failed"):
+            if not session or session["state"] in ("ready", "failed", "login_required"):
                 session = dict(channel=channel, state="waiting", token=secrets.token_urlsafe(24),
                                expires=now + 600, relogin=action == "relogin")
                 _sessions[channel] = session
@@ -211,7 +210,7 @@ def apply_account(config, value):
     profile = ModelProfile(id=profile_id, name=label + " · " + model["id"][:60], model=model["id"],
                            base_url=base, api_key="", model_family=family, reasoning_effort=effort,
                            max_context_tokens=model["context"],
-                           transport="http" if channel == "workbuddy" else "local_cli",
+                           transport="local_cli",
                            cli_provider_id="account:bigmodel-start-plan" if channel == "zcode" else None)
     saved = profile.model_dump()
     for previous in config["profiles"]:

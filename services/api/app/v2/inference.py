@@ -592,9 +592,8 @@ class AuditedProvider(OpenAICompatibleProvider):
             payload["response_format"] = {"type": "json_object"}
         started = time.monotonic()
         if self.transport == "local_cli":
-            from ..llm.transports import local_cli_post
             try:
-                content, _, usage, finish = local_cli_post(self, payload["messages"], payload.get("response_format"))
+                content, _, usage, finish = self._post(payload["messages"], self.json_mode, payload.get("response_format"))
             except LLMError as exc:
                 if exc.outcome_unknown:
                     raise AttemptFailure("PROVIDER_TRANSPORT_UNKNOWN", "unknown", exc.usage) from None

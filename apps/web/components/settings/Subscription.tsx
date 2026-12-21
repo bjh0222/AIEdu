@@ -5,16 +5,16 @@ import { post } from "@/lib/v2/client";
 import type { Channel } from "./accountChannels";
 
 type Model = { id: string; efforts: string[]; context?: number; output?: number; registered: boolean };
-type Result = { state: "waiting" | "login" | "ready" | "failed"; token: string; models?: Model[]; url?: string };
+type Result = { state: "waiting" | "login" | "ready" | "failed" | "login_required"; token: string; models?: Model[]; url?: string };
 const services = { codex: "ChatGPT", workbuddy: "WorkBuddy", zcode: "ZCode" };
 const hints = {
   codex: "通过本机 Codex 连接 ChatGPT。未登录时将打开官方授权页。",
-  workbuddy: "先在 WorkBuddy 登录并启动本机桥接。连接后由 WorkBuddy 处理队列。",
+  workbuddy: "在本机 WorkBuddy 登录后，点击「连接 WorkBuddy」读取模型。",
   zcode: "通过 ZCode 打开智谱授权页，完成后自动返回模型选择。",
 };
 const failures = {
   codex: "无法读取 ChatGPT 账号或模型。请检查 Codex CLI 和登录方式，或重新授权。",
-  workbuddy: "未找到 WorkBuddy 桥接模型。请检查本机 8787 端口的 wb-bridge。",
+  workbuddy: "未能读取模型，请检查 WorkBuddy 桌面端和内置 CLI。",
   zcode: "智谱授权未完成。请检查本机 ZCode 安装和登录状态。",
 };
 const labels: Record<string, string> = { low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", minimal: "最低", none: "关闭" };
@@ -57,7 +57,7 @@ export default function Subscription({ busy, save }: { busy: boolean; save: (val
           tab.location.href = r.url;
           opened = true;
         }
-        if (r.state === "failed" || r.state === "ready") {
+        if (r.state === "failed" || r.state === "ready" || r.state === "login_required") {
           setModel(r.models?.[0]?.id ?? "");
           break;
         }
@@ -83,15 +83,16 @@ export default function Subscription({ busy, save }: { busy: boolean; save: (val
       {channel === "workbuddy" && <a className="btn" href="workbuddy://">打开 WorkBuddy</a>}
       {waiting ? <button type="button" className="btn" onClick={reset}>停止等待</button> :
         <button type="button" className="btn" disabled={busy} onClick={() => void connect()}>
-          {selected ? "刷新模型" : channel === "workbuddy" ? "连接桥接" : channel === "codex" ? "连接 ChatGPT" : "登录 ZCode"}
+          {selected ? "刷新模型" : channel === "workbuddy" ? "连接 WorkBuddy" : channel === "codex" ? "连接 ChatGPT" : "登录 ZCode"}
         </button>}
       {channel === "codex" && !waiting && <button type="button" className="btn" disabled={busy} onClick={() => void connect(true)}>重新授权</button>}
       {result?.url && <a href={result.url} target="_blank" rel="noreferrer" className="btn">打开授权页</a>}
     </div>
     {waiting && <p role="status">{result.url || channel === "zcode" ? "等待浏览器授权…" : "正在连接…"}</p>}
+    {result?.state === "login_required" && <p role="alert" className="err">内置 CLI 未确认登录。请打开 WorkBuddy 登录后重新连接。若仍失败，客户端可能仅向桌面会话授权。</p>}
     {result?.state === "failed" && <p role="alert" className="err">{failures[channel]}</p>}
     {selected && <>
-      <p role="status" className="hint">{channel === "workbuddy" ? "桥接可用，无法核实上游账号和模型。" : channel === "codex" ? "已连接本机 ChatGPT 账号" : "授权完成，以下为本机登记的 ZCode 模型。"}</p>
+      <p role="status" className="hint">{channel === "workbuddy" ? "已连接本机 WorkBuddy CLI" : channel === "codex" ? "已连接本机 ChatGPT 账号" : "授权完成，以下为本机登记的 ZCode 模型。"}</p>
       <div className="field"><label htmlFor="maccountmodel">模型</label>
         <select id="maccountmodel" value={model} onChange={e => { setModel(e.target.value); setEffort(""); }}>
           {result?.models?.map(m => <option key={m.id}>{m.id}</option>)}
