@@ -3,8 +3,9 @@
 
   <h1>AI Edu 2.0</h1>
 
-  <p><strong>把完整学习需求，变成可阅读、可检查、可恢复的学习材料。</strong></p>
+  <p><strong>把完整学习需求，变成可阅读、可检查、可恢复、可训练的学习材料。</strong></p>
   <p>自然语言任务 · 教程 / 练习 / 试卷 · 材料证据 · 阅读问答 · 固定版本导出</p>
+  <p>编程仿真训练 · 知识库生长 · 零 key 订阅通道 · Reader 离线阅读 · Autonomous Lab 实验</p>
 
   <p>
     <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg" /></a>
@@ -14,7 +15,9 @@
   </p>
 </div>
 
-> AI Edu 2.0 是本地优先、面向单用户的智能教程生成与学习阅读工作台。你只需要描述学习目标、时间、难度、题量和输出形式，系统会把需求理解、结构规划、材料证据、内容生成、质量检查和阅读整理串成一条可追踪的任务链。
+> AI Edu 2.0 是本地优先、面向单用户的智能教程生成、学习阅读与编程训练工作台。你只需要描述学习目标、时间、难度、题量和输出形式，系统会把需求理解、结构规划、材料证据、内容生成、质量检查和阅读整理串成一条可追踪的任务链。
+>
+> 2026 年 12 月之后，这条链又长出四条新支线：**编程仿真训练**把上传的题目照片或试卷变成可运行、可逐点复算的训练页；**知识库生长**把本地优先研究和教程结论沉淀成可检索的加法式知识资产；**零 key 订阅通道**让本机已登录的桌面账号直接参与生成；**Reader** 把固定版本带到离线移动设备，并配套两个确定性工具。独立的 **Autonomous Lab** 正在另一个工作区做实验，通过版本化 MCP 边界复用本项目的生成与评价能力。
 >
 > 它不是“输入一句话就直接吐出一篇正文”的聊天壳。生成完成、测试通过和后台 `completed` 都不自动等于质量通过；系统会保留哪些检查做了、哪些没有做，以及哪些结论仍然未知。
 
@@ -24,6 +27,12 @@
 - [功能总览](#功能总览)
 - [一条任务如何完成](#一条任务如何完成)
 - [核心能力详解](#核心能力详解)
+- [12 月新增能力](#12-月新增能力)
+  - [编程仿真训练](#1-编程仿真训练题面到可复算训练页)
+  - [知识库生长](#2-知识库生长本地优先研究与加法式知识库)
+  - [零 key 订阅通道](#3-零-key-订阅通道与账号接管)
+  - [Reader 与两个配套工具](#4-reader-与两个配套工具)
+  - [Autonomous Lab（实验中）](#5-autonomous-lab实验中)
 - [跨模块联动](#跨模块联动)
 - [首次使用建议](#首次使用建议)
 - [典型使用场景](#典型使用场景)
@@ -60,6 +69,14 @@
 
 任务支持暂停、恢复、继续生成和显式隔离未知调用。每次模型调用的阶段、耗时、token、费用、重试来源和未知状态都进入任务证据；历史失败不会被后续成功覆盖。
 
+### 6. 知识会生长，但只生长有证据的结论
+
+新任务先查当前材料和本地知识库，只有你允许联网且本地证据不足时才访问公开来源。只有高置信、具备完整 source / evidence / quote / hash 链的结论才会被接纳为知识资产；一个都不采纳也是正常结果。教程完成后，结构化知识链与误解结论会按最终版本 hash 幂等登记，下次任务就能复用。
+
+### 7. 训练题包可重放，判定不靠模型自评
+
+编程仿真训练把题面、参考解、测试点、判定版本和模型回执一起保存在本地。程序在受限解释器或 Wasm 沙箱里逐点执行、复算期望输出并记录步数与耗时；C 的盲解和 B 的参考解一致只是必要条件，不是题面转录正确或测试集完备的证明。
+
 ## 功能总览
 
 | 功能域 | 你可以做什么 | 关键能力 |
@@ -76,23 +93,34 @@
 | 固定版本导出 | 下载稳定的 Markdown 文档或 ZIP 学习包 | 当前版本交付、历史版本只读草稿、题答投影、质量清单、草稿与最终交付区分 |
 | 模型与设置 | 配置理解、生成、质检和答疑角色 | 模型档案、工作流角色、并发设置、模型发现、密钥只保存在私有目录 |
 | 本地与移动 | 在本机使用，也可在手机和平板上阅读 | 默认仅本机访问、数据不进 Git、响应式阅读、主屏安装元信息 |
+| 编程仿真训练 | 上传题目照片或试卷，生成可运行、可提交的独立训练页 | 模式级门禁、B/C 盲复核、确定性整数 VM、C++17 / Wasm 沙箱、逐点复算与耗时、题包可重放 |
+| 知识库生长 | 让本地证据与教程结论沉淀成可检索资产 | 本地优先研究、结构化研究报告、`knowledge-acceptance.v1` 严格门、幂等登记、冲突保留、只读资产视图 |
+| 零 key 订阅通道 | 用本机已登录的桌面账号参与生成，不填 API Key | 可插拔 `local_cli` 传输、Codex / ZCode / WorkBuddy 原生 stdio、账号级全局角色接管与恢复、诚实记账 |
+| Reader 离线阅读 | 把固定版本带到手机和平板离线阅读 | Tauri 2 Android 壳、Markdown 导入与导出、配对同步与并集、目录/搜索/书签、文字型 PDF；配套两个确定性工具 |
 
 ## 一条任务如何完成
 
 ```mermaid
 flowchart TD
-  U[自然语言需求 + 可选资料] --> A[A · 理解任务与规划结构]
-  A --> E[材料证据与可选的联网研究]
-  E --> B[B · 按安排生成正文与题答]
+  U[自然语言需求 + 可选资料] --> T{编程仿真训练?}
+  T -->|是，需上传照片或文件| TB[B · 识别题面并生成题包/参考解]
+  TB --> TC[C · 盲复核与逐点复算]
+  TC -->|全部通过才放行| TR[独立训练页：编辑、运行、提交]
+  T -->|否| A[A-intent · 任务合同与知识需求]
+  A --> E[本地优先 Research：当前材料 → 本地知识库 → 可选公开来源]
+  E --> A1[A1 · 消费冻结合同与结构化研究包]
+  A1 --> B[B · 按安排生成正文与题答]
   B --> C[C · 题答正确性检查]
   C -->|发现可定向问题| R[定向整改与复检]
   R -->|首次修复后只复检目标题| C
   C --> V[冻结可阅读版本]
+  V --> KB[知识链与误解按版本 hash 登记入库]
   V --> READ[阅读、问答、知识整理]
   V --> EXP[草稿导出或最终交付导出]
+  EXP --> RD[Reader 离线阅读与导出]
 ```
 
-规划、生成和检查使用版本化合同、hash 绑定与可审计回执。每次运行都记录阶段、调用和结果；没有发生的检查不会显示为通过，历史失败也不会被新一次成功改写。
+规划、生成和检查使用版本化合同、hash 绑定与可审计回执。每次运行都记录阶段、调用和结果；没有发生的检查不会显示为通过，历史失败也不会被新一次成功改写。编程仿真训练是独立模式，不走通用 A 规划、没有 TutorialVersion，也不能通过下载、阅读或免复检交付；它只在受限仿真环境执行程序。
 
 需要特别区分两个结论：
 
@@ -141,7 +169,7 @@ flowchart TD
 
 模型调用上限是整条任务的共同上限，理解、研究、生成、检查和优化都会计入。留空表示不额外限制；预算耗尽时任务停止并保留已有草稿。
 
-联网研究只使用结构化的学科、模式和产物类型进行公共教育检索，不把附件原文直接发出去。研究失败或证据不足时会显示降级提示，不会把没有取得的材料写成已经核验。当前用户端只走真实生成入口；真实调用不可用时，页面会明确说明无法开始，不会自动替成演示内容。
+「允许联网研究」是一个显式开关，决定本地证据不足时是否访问公开来源，默认按任务合同冻结。新任务固定 `knowledge-need-local-first.v1`：A-intent 先产出 `task_common`、规范字段合同和 `knowledge_need_map`，Research 先查当前任务和本地知识库，只有缺口仍未解决且开关打开时才做公开主题检索与已校验的公开 URL 读取，不是通用网页搜索。A1 只接收结构化 Research Bundle，原始网页正文、来源 URL 和用于检索的来源标识不会转给 B；附件原文也不会上传。研究 partial、gap、limitation 和 conflict 都是可审计缺口，不阻断交付；unknown 调用、取消、租约丢失、隐私越界和数据库故障仍是硬失败。当前用户端只走真实生成入口；真实调用不可用时，页面会明确说明无法开始，不会自动替成演示内容。
 
 ### 3. 覆盖多种学习产出，并服从任务意图
 
@@ -323,6 +351,67 @@ flowchart TD
 - 历史版本只能阅读和下载草稿，不能绕过当前版本绑定冒充最终交付。
 - 出现缺项、未完成检查、校准不足或其他硬阻断时，系统只允许明确标记的草稿；最终交付被拒绝时不会偷偷换用另一个版本。
 
+## 12 月新增能力
+
+以下内容对应 2026-12 的提交（`458ee25` … `c975204`，含 PR #11 / #13 / #16 / #19），只描述已经进入代码主链路的能力，并保留各自的未验证边界。实现细节见 [编程训练说明](docs/training.md)、[技术决策记录](docs/decisions.md) 和 [ADR-2026-12-11-01](docs/decisions.md)。
+
+### 1. 编程仿真训练：题面到可复算训练页
+
+需求含「编程仿真训练」或显式选中该选项即进入独立模式：必须有本人上传的照片或文件，任务直接按 B → C 冻结，不经过通用 A 规划、不开联网研究、不登记知识库，也没有 `TutorialVersion`，因此不能通过下载、阅读或免复检 `final` 交付。账务、隔离、模型角色、并发、容量、隐私和取消照常生效。
+
+B 取得完整文字层或缩放至最长边 2048 像素的 JPEG，原始文件另存；照片可走支持图像的 HTTP 模型、Codex 图片附件或声明图像能力的 WorkBuddy 原生通道，是否可调用仍取决于账号与模型，每图按额外 24576 个上下文单位估算，不推断真实计费。附件和程序都按不可信数据处理。C 只看识别后的题面、样例、变量和输出类型，不看 B 的解答，所以双解一致不能证明照片转录完全正确。
+
+**Python 整数子集（`integer-vm.v1`）**：每包一道整数题，1–8 个闭区间字段，可包含由前置字段决定长度的数组；无样例、无独立隐藏点、额外关联约束、浮点或多解等情况不放行。生成器覆盖上下界、相邻值、中点、负零正代表、两字段组合、数组升降序与交替；C 确认后用另一程序逐点比对，再核对重建的输入、期望值和步数。`integer-vm.v1` 用 AST 白名单解释，禁止主机执行：程序至多 4096 字符、512 个 AST 节点，整数绝对值小于 2⁶³，至多输出 256 个整数；每条语句、表达式、for 迭代和聚合元素访问计一步，参考解与复算程序每点上限 50000 步，提交限额为参考解最慢点的两倍。超时记 `limit`，其它异常记 `error`，按完整整数序列比对得到 `ok` / `wrong`；耗时用 `perf_counter_ns` 只计解释过程并换算成微秒，不含解析和传输。判定只依赖固定输入、代码和解释器版本，倍率借鉴 ICPC 题包格式，未校准到纸面秒数。
+
+**C++17 试卷模式（`cpp17.v1`）**：需求含 C++ / cpp 时，B 接收完整需求及按来源保存的资料，按源顺序产出 1–15 题的题目、补充约定、起始代码、语义种子、输入验证器和参考程序；任一题失败整包不发布。编译只在虚拟文件系统内完成（`@yowasp/clang 22.0.0-git20695-13`，固定 C++17 / `-O1` / 禁用异常 / 4 MiB 栈），Wasmtime 51 每点创建全新 store，不预开放目录、不继承环境与标准流；内存上限 64 MiB、输出 16 KiB、输入代码 32768 字节。`training_cpp.assess` 对单题语义种子做相邻值、零、正负数、大小写和长度变异，最多 48 点；精确模式比较完整 token 序列，float 模式拒绝非有限数并允许 1e-6 绝对或相对误差；每点指令预算为全题参考程序最慢点的两倍。微秒计时包含实例化与执行、不含编译，不能当作原试卷限时。
+
+**独立训练页**：只显示本次题包，目录按题目顺序定位，索引、语言、代码和进度与任务运行绑定；编辑内容、笔记和最近 20 次提交记录保存在本机浏览器。移动端分题面与代码两个视图，桌面分栏与下方控制台可拖动；CodeMirror 提供高亮、缩进和折叠，`Ctrl+Enter` 运行、`Ctrl+Shift+Enter` 提交。受保护接口 `GET/POST /api/v2/tasks/{task_id}/training/{run_id}` 会校验本机身份、任务归属、回收状态、C 结论、版本和包散列；`run` 只跑公开样例，`submit` 才包含隐藏点，隐藏点只返回状态、步数和耗时，提交代码不写入数据库，旧解释器版本不兼容时拒绝评测。
+
+训练包、判定版本、来源记录、模型回执和散列保存在本地任务状态，可以重放。但这些记录不是专业结论：两解一致只覆盖实际测试点，不证明题面转录无误、测试集完备或模型族独立；真实照片、真实模型费用、准确率、时延、误拒率和返工量仍需单独验证。
+
+### 2. 知识库生长：本地优先研究与加法式知识库
+
+新任务冻结 `knowledge-need-local-first.v1`（旧任务保留各自的研究策略，不静默迁移）。A-intent 产出 `task_common`、与 profile 绑定的规范字段合同和 `knowledge_need_map`；每个冻结的 `SpecBinding` 得到独立的 `spec-extraction.v1` 抽取 profile，练习与试卷合同要求题目蓝图。Research 先解析任务材料和本地知识库，只有需求缺口未解决且用户开关允许时才访问公开来源；当前外部能力是学术索引发现加已校验的公开 URL 直读，不是通用网页搜索。
+
+每个知识需求都会产生结构化 Research Report。证据不足、来源不可用、partial 报告和冲突都作为可审计缺口保留，不进入停止原因、正确性检查或交付硬阻断；unknown 调用、取消、租约丢失、实际隐私数据外发和数据库故障仍是硬失败。A1 只接收冻结任务合同与净化后的 Research Bundle，原始网页正文、来源 URL、无限来源列表和检索用来源标识不转给 B。可用报告按幂等登记进入加法式知识库，网页只新增 `/api/v2/knowledge/*` 只读视图与资源库的「知识库资产」页（资产数量、状态分布、检索、研究报告来源抽屉）。
+
+**知识接纳与自动入库**：`knowledge-acceptance.v1` 是确定性严格门，只有高置信且具备完整 source / evidence / quote / hash 链的结论才进入 active KB；metadata / abstract / 无引文 / 未校准限制 / 研究指针等低质量结论只留在报告审计，不进入 Research Bundle 或主动检索，一个都不采纳也是合法结果。configured 教程完成后，只把冻结计划里结构化的 `knowledge_chain` 与 `misconceptions` 按最终 `TutorialVersion` hash 幂等登记，无需手动确认；构建和验收任务应使用 `execution_policy.kb_promotion=false`，不把验收过程结论写进真实知识库。
+
+加法式 KB 使用 `kb_sources`、`kb_evidence`、`kb_assets`、`kb_asset_versions`、`kb_conflicts`、`kb_research_reports` 与 FTS 检索文档。资产族稳定、内容版本不可变、真值冲突保留双方、教学/示例变体可按 scope 共存；旧 Concept / Relation / Proposal / Principle / Framework 表只是只读投影，不会自动升级为已验证或专业真值。维护工具 `scripts/maintain_knowledge_base.py` 按明确的 task / run / report 来源清除构建期数据与孤儿依赖并可选重建索引，`scripts/rebuild_knowledge_index.py` 只重建 FTS、不改动源/证据/资产内容。
+
+研究报告用于说明证据来源与缺口，不等于专业认证；KB 目前可能在语义不同的同字段结论间产生冲突版本，冲突保留是有意设计，检索与摘要质量仍待评估。
+
+### 3. 零 key 订阅通道与账号接管
+
+provider 层新增可插拔传输：`http` 默认且逐字节不变，`local_cli` 支持 codex `exec`、zcode `app-server`，WorkBuddy 自 2026-12-21 起只走桌面内置 CLI 的原生 stdio（`cli://workbuddy`），不复用队列桥或自动回退。profile 增加 `transport` / `cli_command` / `cli_provider_id` 与 `cli://` 校验；失败映射对齐既有 429 / 401 / 5xx / unknown 语义；usage 可得则透传，不可得记 `estimated`；`harness_wrapped` 与 `upstream_identity_not_verified` 随 `call_request.transport` 落库，订阅消耗价格照旧「未知」而不写 0 元，进程被杀或连接断开仍是 unknown 隔离、不自动重试。并发上限始终只读 `profile.provider_concurrency` / `AIEDU_PROVIDER_CONCURRENCY`，任何账号实测限额都不写死。
+
+设置页把「账号订阅」与「API Key」拆成两个折叠表单：本机已登录账号可只保存不激活；确认后可以一次把 `active_id` 和所有工作流角色切换到订阅账号，并保留可恢复的备用链。`services/bridge/` 把 WorkBuddy 作业队列桥产品化（参数化工具、协议自测、模板），zcode 通道不经过桥。容量条目按 operator-declared 登记，固定可见模型清单与推理档映射随版本化配置保存。真实 OAuth、上游身份、积分与费用、任务耗时、质量和失败率变化不能由代码存在推出，README 不作通过宣称。
+
+### 4. Reader 与两个配套工具
+
+**Reader** 是正式产品名，采用 Tauri 2 + Vite React，共享 `packages/reader-data`（不导入 React / 网络 / 文件系统的确定性 Markdown 数据核）与 `packages/reader-ui`（纯 React 阅读组件包）。首版正式交付 Android（当前 r10 为 `0.1.6 / 1006`），iOS 只完成代码与工程准备，Windows 不交付离线阅读器。它只保留本地书架、Markdown 文件或文件夹导入、离线阅读、目录、书内搜索、阅读进度、书签、上一章/下一章、点按正文显隐工具、字号/行距/段落间距/边距/字体/主题和屏幕常亮；任务中心、生成、工作台、资源库、模型设置、阅读问答、知识图和跨章整合等依赖后端的入口都从代码中移除，不启动 Python、FastAPI 或本地 HTTP 服务。
+
+同步采用单本地 owner + 一次性配对码换只读设备令牌，支持 ETag 快照与失败码/阶段诊断；教程集合满足 `R1 ⊇ R0 ∪ F0`，上一轮同步书即使暂不在新快照中也保留并标记 `remoteMissing`，显式 tombstone 优先于并集，离线时继续使用本地缓存。Release 只接受 HTTPS，Debug 额外允许 loopback、私有局域网地址和 `.local` 的 HTTP。**当前只实现了 Reader 侧并集**：缺少安全可审计的写入路径，前端看不到 Reader 本地导入的书，不以只读令牌隐式上传或宣称双向完成。系统返回按「弹窗/面板 → 阅读页 → 书架 → 退出」逐级消费，升级时清除 WebView 缓存并提高 `versionCode`，避免实机仍显示旧界面。
+
+点击「下载」只有两个出口：**导出为 Markdown**（单文件、仅保留文字）和 **导出为 PDF**（Reader 阅读版式、A4 文字型可搜索，Android 走系统文字打印，不用截图冒充）。导出面板不拼接质量报告，也不加「演示/草稿」标签。
+
+仓库还提供**两个确定性的 Reader 配套工具**：
+
+| 工具 | 作用 |
+| --- | --- |
+| [`scripts/export_reader_markdown.py`](scripts/export_reader_markdown.py) | 把已提交的教程版本导出为 `aiedu.reader.markdown.v1` Reader Markdown 与 `aiedu.reader.export-summary.v1` 摘要。只读运行：SQLite 用 `mode=ro` 单事务、API 模式只接受 loopback，正文投影复用 v2 服务函数而不重写；front matter body hash 与 reference-style 图片引用已按 12 月修复处理。 |
+| [`scripts/generate_reader_brand_assets.py`](scripts/generate_reader_brand_assets.py) | 从 `packages/reader-ui/src/assets/reader-brand.png` 母版确定性生成 `apps/reader/public/brand`、Tauri icons、Android / iOS overlay 图标与 favicon。开屏动画仍使用旧 AI Edu 三组山水视觉、旧标识和随站点分发的华文行楷子集字体，字体校验失败时跳过开屏而不显示回退字体。 |
+
+边界：Android Debug APK 的签名、zipalign、ABI、原生库 hash 与资源一致性可静态复核；真机安装与视觉验收、Release / 正式签名、iOS Xcode 构建、飞行模式、安全区、字体缩放和 TalkBack 仍需目标设备与工具链验证，静态检查和解包核验不能替代真机表现。
+
+### 5. Autonomous Lab（实验中）
+
+**Autonomous Lab 是独立工作区（`D:\桌面\Autonomous Lab`）里的独立实验项目，不在本仓库，也不属于本仓库的交付与验收范围。** 这里只说明它与 AI Edu 的接口关系，便于理解后续可能形成的联动；它正在实验，不能当作已上线的产品能力。
+
+它的设想链路是 `Mission → Task Portfolio → TaskSpec / Experiment → Run / QueueJob / RunEvent → AI Edu MCP 生成 → Artifact → Evaluation → import_external → Publication`：确定性队列租约、重试、取消和预算，多实例按健康与容量路由，每个 Run 锁定真实的 `instance_id`、构建信息和外部句柄，事件与制品只追加；评价复用 AI Edu 的 review 输出而不信任生成器自评，质量门未通过不发布，并且从不直接写 AI Edu 产品数据库。
+
+本仓库提供连接点 `services/api/integrations/mcp`：stdio MCP 服务暴露 17 个工具与 7 个只读资源，正常生成路径是 `create_task → start_task → get_generation_status` 轮询 → `get_generation_result`，`create_generation` 只在 `create_task` 不可用时作兼容回退，发布只走 `import_external`。服务强制隔离：`AIEDU_LAB_ISOLATED_DB=1`、显式 `DATABASE_URL`、唯一 `AIEDU_INSTANCE_ID`、独立的 `AIEDU_BLOB_DIR` / `AIEDU_EXPORT_DIR`，生产数据库和生产标记 URL 一律拒绝。Lab 侧 demo 模式使用确定性 mock，real 模式需要至少一个已注册实例；其验收脚本、报告和证据留在 Lab 自己的 `docs/` 与 `scripts/` 下。
+
 ## 跨模块联动
 
 AI Edu 2.0 的核心不是孤立按钮，而是各板块共享同一套版本、证据和状态。
@@ -333,6 +422,10 @@ AI Edu 2.0 的核心不是孤立按钮，而是各板块共享同一套版本、
 4. **质检 → 交付 → 导出**：最终交付同时检查完整制品、检查结果、校准资格和阻断项。运行完成、后台 `completed` 或模型自评都不能单独放行。
 5. **知识图 → 阅读 → 知识卡 → 跨章整合**：知识图可跳到章节，章节可生成知识卡，知识卡和整合结果绑定当前固定版本；版本变化后旧结果不能带入新版本交付。
 6. **未知调用 → 暂停 → 隔离 → 继续**：可能已经发出的模型调用不会被当成“没执行”。系统要求先暂停、查看风险、隔离，再决定是否重做。
+7. **知识需求 → 本地优先研究 → 结构化结论 → 知识库 → 下次任务**：研究报告只把合格的结论交给 A1 和加法式知识库；教程完成后的知识链与误解按版本 hash 反哺下一轮任务，构建/验收任务不参与登记。
+8. **题面照片/试卷 → B/C 盲复核 → 沙箱复算 → 独立训练页**：只有题包全部通过且可重放才开放「可训练」，训练运行不产生 TutorialVersion，也不进入阅读与导出链路。
+9. **固定版本 → 两个下载出口 → 离线 Reader 与两个工具**：`export_reader_markdown.py` 生成离线可用的 Reader Markdown，`generate_reader_brand_assets.py` 维护品牌资源；Reader 通过只读配对令牌做并集同步，离线继续读本地缓存。
+10. **订阅账号 → 可插拔传输 → 同一套调用账本**：无论 http 还是 local_cli，调用记账、容量、lease、取消和 unknown 隔离语义一致；订阅通道的未验证上游身份与估计用量如实保留。
 
 ## 首次使用建议
 
@@ -348,6 +441,9 @@ AI Edu 2.0 的核心不是孤立按钮，而是各板块共享同一套版本、
 10. 批量管理资源前先看引用关系。移入回收站可以恢复，永久清除不可逆。
 11. 桌面端可使用 `Shift+F7` 折叠导航、`Shift+F6` 折叠问答、`Shift+F8` 打开 ChatGPT、`Shift+F9` 打开 DeepSeek。
 12. 手机阅读时向下拖动问答面板可以关闭；系统返回手势会先关闭问答，而不是离开阅读页。
+13. 想让知识库生长，就保持「允许联网研究」关闭先用本地证据，或按需打开；教程完成后到资源库「知识库资产」看有多少结论真正通过了严格门，一个都没有也是正常结果。
+14. 做编程训练要上传题目照片或试卷文件并显式选中该模式；需求里写「C++」才会走多题 C++17 分支，否则沿用 Python 整数子集。只有题包全部复算通过才会出现「可训练」。
+15. 导出到 Reader 只使用「导出为 Markdown / 导出为 PDF」两个出口；需要重建离线素材或品牌图标时，用 `scripts/` 下对应的两个工具，不要手改生成物。
 
 ## 典型使用场景
 
@@ -365,7 +461,15 @@ AI Edu 2.0 的核心不是孤立按钮，而是各板块共享同一套版本、
 
 ### 跨学科主题研究
 
-把多个领域的材料、知识结构和评价要求放进同一任务，借助规划、证据和跨章整合形成可阅读的学习材料，并明确哪些结论仍需专业校准。
+把多个领域的材料、知识结构和评价要求放进同一任务，借助规划、证据和跨章整合形成可阅读的学习材料，并明确哪些结论仍需专业校准。合格的结构化结论会进入本地知识库，供后续任务优先复用。
+
+### 把题目照片或试卷做成可运行训练
+
+上传题目照片或试卷文件并选中「编程仿真训练」，系统识别题面、生成参考解与测试点，经 C 盲复核和沙箱逐点复算后才开放独立训练页；你在页内编辑代码、运行样例、提交隐藏点，逐步看到状态、步数和耗时。
+
+### 离线阅读与移动同步
+
+在电脑上导出固定版本的 Markdown 或 A4 文字型 PDF，把 Markdown 导入平板或手机上的 Reader；配对后同步当前教程与资料，断网时继续用本地书架、目录、搜索和书签。
 
 ## 技术架构
 
@@ -374,12 +478,16 @@ AI Edu 2.0 的核心不是孤立按钮，而是各板块共享同一套版本、
 | Web 前端 | Next.js 16、React 19、TypeScript、Tailwind CSS |
 | API 后端 | Python 3.12、FastAPI、SQLite（WAL/FULL） |
 | 文档渲染 | React Markdown、GFM、KaTeX、Mermaid、代码复制和公式复制 |
-| 生成链路 | A0 研究策略、A1 blueprint、B 生成与定向修复、C 题答正确性检查 |
+| 生成链路 | A-intent 任务合同 / 知识需求、本地优先 Research、A1 blueprint、B 生成与定向修复、C 题答正确性检查 |
+| 知识生长 | `knowledge-need-local-first.v1`、结构化研究报告、`knowledge-acceptance.v1`、加法式 KB 与 FTS 检索、`/api/v2/knowledge/*` 只读视图 |
+| 编程训练 | `integer-vm.v1` AST 白名单解释器、`cpp17.v1` Wasmtime/clang 沙箱、盲复核与逐点复算、CodeMirror 独立训练页 |
 | 合同与版本 | 版本化 schema、hash 绑定、冻结版本、幂等回执 |
 | 质量体系 | 现行 correctness-only 单检查、可执行修复指令、目标复检和封存接口 |
-| 模型运行 | 角色配置、并发与 lease、调用记账、unknown 隔离、取消护栏 |
+| 模型运行 | 角色配置、http / local_cli 可插拔传输、并发与 lease、调用记账、unknown 隔离、取消护栏 |
+| Reader 工具链 | Tauri 2 / Vite React、`@aiedu/reader-data` 数据核、`@aiedu/reader-ui` 组件、Markdown 导出与品牌资产生成两个脚本 |
+| 外部集成 | `services/api/integrations/mcp` stdio 服务（17 工具 / 7 只读资源）、强制隔离的 Lab 实例边界 |
 | 兼容层 | Obsidian 插件基线、旧路由只读重定向 |
-| 移动端 | 响应式阅读、平板侧栏、手机底部面板、PWA 主屏安装元信息 |
+| 移动端 | 响应式阅读、平板侧栏、手机底部面板、PWA 主屏安装元信息、Android 离线 Reader |
 
 浏览器只访问前端同源的 `/api/*`；Next.js 将其转发到本机 FastAPI。任务、材料、版本、调用记录和阅读偏好保存在运行后端的电脑上，前端和后端不要求你把真实数据库或密钥放进仓库。
 
@@ -475,6 +583,19 @@ pnpm dev
 
 > 当前用户界面不提供演示模式入口，也不会在真实调用不可用时自动生成演示内容。演示能力只保留给自动化测试、基准和内部验证。
 
+### 5. 可选组件：编程训练、Reader 与知识库工具
+
+编程仿真训练的 C++17 分支需要额外依赖：在 `services/api` 安装 `requirements.txt`，在 `services/api/training-compiler` 执行 `npm ci --ignore-scripts`，在 `apps/web` 按 `pnpm-lock.yaml` 安装依赖，并保证 `node` 命令可从 PATH 访问。未指定语言时沿用 Python 整数子集，目前没有通用多语言编译支持。启动脚本已支持把运行目录放到工作区内，便于桌面训练发布。
+
+知识库工具不联网、不调用模型，可用隔离数据库安全复跑：
+
+```powershell
+python scripts/rebuild_knowledge_index.py --database-url "sqlite:///D:/path/to/aiedu.db" --dry-run
+python scripts/maintain_knowledge_base.py --dry-run --purge-task-id <任务ID>
+```
+
+Reader 的品牌与离线导出工具位于 `scripts/generate_reader_brand_assets.py` 和 `scripts/export_reader_markdown.py`；Android 工程与命令清单见 [Reader Tauri 说明](apps/reader/src-tauri/README.md)，训练接口与判定细节见 [docs/training.md](docs/training.md)。
+
 ## 本地、平板与手机访问
 
 ### 本机电脑
@@ -530,6 +651,10 @@ http://127.0.0.1:3001
 - 资源管理采用归档、回收站和永久清除分层操作；有历史引用时永久清除会被拒绝。
 - 大表的 `migration_delta_log` 默认使用 `AIEDU_DELTA_MODE=summary`，只记录变更列和字节数；小型表继续保留 v1 全量行。修改环境变量后必须重启后端才会重建触发器。
 - 设置页提供存储占用、用户数据/运行记录分区和 14 天默认保留策略。清理不会自动运行；真正删除主库审计行必须停服并通过离线 CLI 完成保护表备份、delta 元数据归档和 `VACUUM INTO` 校验。默认备份不复制待删除的整张 delta 大表，并默认只保留 1 份 `delta-prune` 备份，避免为清理再额外占用几十 GB。
+- 编程训练的程序只在 `integer-vm.v1` AST 白名单解释器或 Wasmtime 虚拟文件系统的受限环境执行，绝不交给主机；提交代码不写数据库，隐藏点只回状态、步数与耗时；附件与程序均按不可信数据处理。
+- Reader 设备令牌只存哈希、可撤销且只读，不能修改任务、资料、版本或质量结论；Reader 不申请外部存储权限，release 只允许 HTTPS。
+- 外部 MCP / Autonomous Lab 实例必须使用隔离数据库、blob 与导出目录及唯一 instance id；生产数据库和生产标记 URL 一律拒绝，Lab 不直写 AI Edu 产品数据库。
+- 订阅通道的 CLI 传输如实记录 harness 包装与上游身份未验证；缺少 usage 记 `estimated`，订阅价格保持「未知」，断线/被杀记 unknown 隔离且不自动重试。
 - 材料、导出、日志、数据库和模型配置不应提交到 Git。
 
 ## 质量与能力边界
@@ -544,21 +669,34 @@ AI Edu 2.0 优先展示真实状态：
 - **学习反馈不是学习收益测量**。用户的收藏、自报掌握和困惑记录不会被改写为能力结论。
 - **当前版本定位为本地单用户开发基线**，不代表已具备多用户、公网运营或生产迁移能力。
 - **功能介绍不等于真实运行验收**。README 描述的是已进入主链路的产品能力；真实付费生成、质检、阅读答疑和跨章整合仍应在你的模型与材料配置下单独验证。
+- **知识资产不是专业真值**。严格门只保证证据链完整和高置信，研究报告的缺口、冲突与未校准限制仍会保留；检索和摘要质量尚未评估。
+- **训练判定不是原试卷限时**。步数/指令倍率与微秒计时由固定解释器、编译器和运行时版本决定，未校准到纸面秒数；两解一致不证明题面转录正确或测试集完备。
+- **Reader 静态证据不是真机验收**。APK 解包、hash、签名与 DEX 检查不能替代安装后的界面表现、系统返回、打印导出、离线与无障碍验收；双向同步并集尚未实现。
+- **Autonomous Lab 处于实验阶段**。它是另一个工作区的独立项目，本仓库只提供版本化 MCP 边界，不宣称其真实生成、质量门与发布管线已通过验收。
 
 ## 项目结构
 
 | 路径 | 内容 |
 | --- | --- |
-| [`apps/web/`](apps/web/) | Next.js 前端、任务工作台、阅读器、资源库与浏览器测试 |
-| [`apps/web/app/tasks/`](apps/web/app/tasks/) | 任务详情、运行记录、阅读页和固定版本下载入口 |
+| [`apps/web/`](apps/web/) | Next.js 前端、任务工作台、阅读器、资源库、知识资产页与浏览器测试 |
+| [`apps/web/app/tasks/`](apps/web/app/tasks/) | 任务详情、运行记录、阅读页、独立训练页和固定版本下载入口 |
+| [`apps/reader/`](apps/reader/) | Tauri 2 离线 Reader（Android 主交付、iOS 工程准备） |
+| [`packages/reader-data/`](packages/reader-data/) | 无 React / 网络 / 文件系统的确定性 Markdown 数据核 |
+| [`packages/reader-ui/`](packages/reader-ui/) | 纯 React 阅读组件、书架与 Markdown 安全渲染 |
 | [`apps/web/app/library/`](apps/web/app/library/) | 格式规范、知识与命题、质量量规、资料和资源管理 |
 | [`apps/web/app/settings/`](apps/web/app/settings/) | 模型档案、工作流角色、并发和阅读偏好 |
 | [`services/api/`](services/api/) | FastAPI 后端、v2 API、生成质检链路、数据与迁移 |
 | [`services/api/app/v2/`](services/api/app/v2/) | 理解、规划、生成、检查、修复、交付和导出合同 |
+| `services/api/app/v2/training*.py`、`training_vm.py`、`training_wasm.py` | 编程训练门禁、题包生成、整数 VM 与 C++17 Wasm 沙箱判定 |
+| `services/api/app/v2/knowledge_base.py`、`research_*.py`、`knowledge_quality.py` | 加法式知识库、本地优先研究管线与严格接纳门 |
+| `services/api/app/llm/transports.py`、`app/v2/subscriptions.py` | 可插拔传输、原生 stdio 与订阅账号接管 |
+| [`services/api/integrations/mcp/`](services/api/integrations/mcp/) | 供外部实验项目使用的版本化 stdio MCP 服务 |
+| [`services/bridge/`](services/bridge/) | 零 key 订阅通道的本地作业队列桥与探针工具 |
+| `services/api/training-compiler/` | C++17 训练编译器（Wasm clang / Wasmtime） |
 | [`obsidian-plugin/`](obsidian-plugin/) | 旧版兼容基线，不表示真实 Vault 已完成验收 |
-| [`docs/`](docs/) | 架构说明、ADR、生成合同与 Skill 文档 |
+| [`docs/`](docs/) | 架构说明、ADR、编程训练说明、生成合同与 Skill 文档 |
 | [`fixtures/`](fixtures/) | 可公开的测试与基准夹具，不包含用户数据 |
-| [`scripts/`](scripts/) | 启动、停止、构建、合同生成与架构地图脚本 |
+| [`scripts/`](scripts/) | 启动、停止、构建、合同生成、Reader 导出/品牌资产与知识库维护脚本 |
 
 ## 开发与验证
 
@@ -584,9 +722,32 @@ pnpm build
 python scripts/generate_v2_contracts.py --check
 ```
 
+新增能力的定向验证：
+
+```powershell
+# 编程训练、知识库与订阅传输
+Set-Location services/api
+python -m pytest tests/test_training.py tests/test_training_cpp.py tests/test_v2_knowledge_base.py tests/test_tutorial_knowledge.py tests/test_research_pipeline.py tests/test_local_cli_transport.py -q
+
+# Reader 数据核、UI 组件与离线壳
+Set-Location ../..
+pnpm --filter @aiedu/reader-data test
+pnpm --filter @aiedu/reader-ui test
+pnpm --filter @aiedu/reader verify:bundle
+node apps/reader/src-tauri/static-check.mjs
+
+# 知识库索引与来源维护（先 dry-run）
+python scripts/rebuild_knowledge_index.py --dry-run
+python scripts/maintain_knowledge_base.py --dry-run --purge-task-id <任务ID>
+```
+
 进一步阅读：
 
 - [后端运行、API 与能力边界](services/api/README-v2.md)
+- [编程仿真训练：接口与判定规格](docs/training.md)
+- [Reader Tauri 原生壳、命令与安全边界](apps/reader/src-tauri/README.md)
+- [AI Edu MCP Adapter](services/api/integrations/mcp/README.md)
+- [本地桥接与订阅通道](services/bridge/README.md)
 - [存储与数据维护](docs/storage.md)
 - [技术决策记录](docs/decisions.md)
 - [自动生成的架构地图](docs/ARCHITECTURE.generated.md)
@@ -594,18 +755,18 @@ python scripts/generate_v2_contracts.py --check
 
 ## 近期能力演进
 
-以下能力来自当前 Git 提交记录，README 只列已经进入产品主链路的用户可见变化：
+README 只列已经进入产品主链路的用户可见变化。2026-12 之前的基线包括：v2 网站与统一任务工作台、阅读问答与知识图/知识卡/跨章整合、资源治理与回收站、暂停/恢复与 unknown 隔离、`correctness_only.v1` 与 RepairDirective 定向复检、固定版本与 Markdown/ZIP 导出、移动端响应式阅读及外部多格式材料导入。
 
-- **网页主链路与统一任务**：整合 v2 网站、任务工作台、阅读器和生成质检记录。
-- **阅读与知识整理**：加入目录、知识图谱、知识卡、阅读聊天、选中引用和跨章整合。
-- **资源治理**：格式规范、知识与命题、质量量规、资料归档和回收站。
-- **运行控制**：暂停、恢复、unknown 隔离、回执查询、调用费用和并发设置。
-- **题答正确性闭环**：A0 研究策略、A1 blueprint、B 实际消费蓝图，以及 correctness-only 检查、RepairDirective、定向复检和失败保留。
-- **完整质量归档**：旧完整质量套件已冻结，当前用户入口只保留 correctness-only。
-- **交付出口**：固定版本、题答分离、Markdown/ZIP 下载和草稿/最终交付判定。
-- **阅读体验**：题目与选项间距按题型边界收敛，平板响应式、PWA 主屏安装、手机竖屏阅读和底部问答面板。
-- **外部材料**：本地多格式材料上传，以及带图片附件的外部 Markdown 导入。
-- **交互细节**：移动端选中文字拉起问答，公式、代码、表格和图片的安全渲染。
+2026 年 12 月的提交（`458ee25`、`1c8a7a7`、`02c9a1e`、`719a9cd`、`a407cd5`、`3e6abf7` … `c975204`）新增：
+
+- **Reader 离线交付与可靠性**（PR #11 / #13、`3e6abf7` … `78e105a`）：Tauri 2 Android 移动阅读器、共享数据核与组件包、导入导出与配对同步、版本升级缓存清理、ETag 恢复、r6–r10 构建记录；随仓提供 `export_reader_markdown.py` 与 `generate_reader_brand_assets.py` 两个工具。
+- **生成合同加固**（`4f5f39c`、`0e9a8ae`、`7c239ae`）：无效结构化输出的有界修复、审查判定归一化、候选身份去重和材料/自适应合同收紧。
+- **知识库生长**（`7120b61`、`02a711d`、`15997ba`）：本地优先知识需求研究管线、结构化研究报告、加法式 KB 与 FTS 检索、`knowledge-acceptance.v1` 严格门、教程结论按版本 hash 幂等登记、低质量导入清理、KB 重置后隐藏旧投影；对应 ADR-2026-12-11-01。
+- **零 key 订阅通道**（`70f1d00`、ADR-2026-12-20-01）：provider 可插拔 `local_cli` 传输、`cli://` profile 校验、容量与逐调用记账、`services/bridge` 产品化，以及 12-13..19 轮 Reader 同步/体验、后端并发与配额故障转移、MCP stdio 集成包的整体入库（PR #19）。
+- **编程仿真训练**（`27ba726`、`3068dc4`、`72ab337`）：模式级门禁、B/C 审计与照片识别、确定性 `integer-vm.v1`、C++17 多题 Wasm 沙箱复算、盲复核、独立训练页与桌面运行目录支持；见 [docs/training.md](docs/training.md)。
+- **订阅账号入口与原生 stdio**（`fb2a500` … `c975204`）：账号/API 双折叠、本机已登录账号只保存不启用、可逆的全局角色接管、WorkBuddy 桌面内置 CLI 原生通道、固定模型目录与推理档映射、zcode 配置成对注入；对应 ADR-2026-12-20-01。
+
+独立的 **Autonomous Lab** 仍在另一个工作区实验，不属于上述提交或本仓库验收范围；本仓库只提供版本化 MCP 边界。
 
 ## 参与贡献
 
