@@ -176,6 +176,14 @@ def models():
             "workflow_role_fallbacks":fallbacks}
 
 
+@router.post("/model-settings/subscription")
+def subscription(payload: dict):
+    from ..v2.subscriptions import connect
+    if payload.get("action") not in ("start", "poll", "relogin") or not isinstance(payload.get("channel"), str):
+        raise DomainError("MODEL_CONFIG_ACTION_INVALID", 422)
+    return connect(payload["channel"], payload["action"], payload.get("token"))
+
+
 class ConfigWrite(Contract):
     expected_config_hash:str
     action:str
@@ -196,7 +204,15 @@ def configure_models(payload:ConfigWrite,key=Depends(action_key)):
             return {"applied_revision":old["applied_revision"],"applied":True}
         if models()["config_hash"] != payload.expected_config_hash:
             raise DomainError("MODEL_CONFIG_STALE",409)
-        if payload.action == "profile":
+        from ..v2.subscriptions import apply_account, restore
+        if config.get("subscription_id") and (payload.action in {"select", "roles", "workflow_roles", "workflow_role_fallbacks"}
+                or (payload.action == "profile" and payload.value.get("id") == config["subscription_id"])):
+            raise DomainError("SUBSCRIPTION_ACTIVE", 409)
+        if payload.action == "subscription":
+            apply_account(config, payload.value)
+        elif payload.action == "restore_roles":
+            restore(config)
+        elif payload.action == "profile":
             try:
                 profile = store.ModelProfile.model_validate(payload.value)
             except ValidationError:

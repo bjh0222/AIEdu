@@ -29,7 +29,7 @@ class ModelProfile(BaseModel):
     temperature: float | None = Field(default=0.3, ge=0, le=2)
     json_mode: bool = True
     thinking: Literal["enabled", "disabled"] | None = None
-    reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
+    reasoning_effort: Literal["enabled", "disabled", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] | None = None
     model_family: str = "unknown"
     output_limit_tokens: int | None = Field(default=None, ge=1)
     max_context_tokens: int | None = Field(default=None, ge=1)
@@ -128,6 +128,7 @@ def public_config() -> dict:
     capacity = concurrency_capacity(config)
     return {
         "active_id": config["active_id"],
+        "subscription_id": config.get("subscription_id"),
         "user_profile": config.get("user_profile", ""),
         "profiles": [
             {**{k: v for k, v in p.items() if k != "api_key"}, "has_key": bool(p.get("api_key"))}

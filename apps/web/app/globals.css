@@ -797,18 +797,16 @@ body:has(.pdf-export-document) { background: #fff; }
 /* 设置页接入方式 */
 .settings-model, .connection-methods, .connection-method, .connection-fields { min-width: 0; }
 .connection-methods { border: 1px solid var(--line); border-radius: var(--r3); }
-.connection-method + .connection-method { border-top: 1px solid var(--line); }
-.connection-toggle {
-  display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center;
-  width: 100%; text-align: left; font: inherit; color: var(--ink); background: transparent;
-  border: 0; cursor: pointer; padding: 14px 16px;
-}
-.connection-toggle svg, .connection-toggle[aria-expanded="true"] strong { color: var(--primary); }
-.connection-toggle small { display: block; font-size: 13px; color: var(--ink-3); margin-top: 2px; }
-.connection-toggle:hover { background: var(--sunk); }
-.connection-toggle[aria-expanded="true"] { background: var(--primary-tint); }
-.connection-toggle::after { content: ""; width: 8px; height: 8px; border: solid var(--primary); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: 0 4px 4px; }
-.connection-toggle[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 8px; }
+.method-tabs, .service-tabs { display: flex; gap: 4px; }
+.method-tabs { border-bottom: 1px solid var(--line); }
+.method-tabs button, .service-tabs button { flex: 1; cursor: pointer; color: var(--ink-2); font: inherit; font-weight: 600; border: 0; background: none; min-height: 44px; padding: 4px; }
+.method-tabs button[aria-pressed=true] { color: var(--primary); box-shadow: inset 0 -3px var(--primary); }
+.service-tabs { padding: 4px; border-radius: var(--r3); background: var(--sunk); }
+.service-tabs button { min-width: 0; font-size: clamp(12px,3vw,14px); border-radius: var(--r2); }
+.service-tabs button[aria-pressed=true] { color: var(--on-primary); background: var(--primary); }
+.account-live, .account-capacity { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; padding: 12px; color: var(--primary); background: var(--primary-tint); border-radius: var(--r2); overflow-wrap: anywhere; }
+.account-capacity span { flex: 1; font-size: 13px; }
+.account-capacity strong { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
 .connection-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; }
 .connection-fields :is(input, select) { min-width: 0; width: 100%; }
 .connection-fields input:read-only { background: var(--sunk); }

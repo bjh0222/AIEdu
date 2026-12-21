@@ -69,6 +69,127 @@
       "estimate_method": "operator-declared local envelope; alias identity is self-reported, upstream capacity not independently verified",
       "safety_margin_tokens": 4096
     },
+    "cli://codex|gpt-6.3-astra": {
+      "model_version": "gpt-6.3-astra (ChatGPT via Codex CLI)",
+      "context_tokens": 272000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6.3-astra (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 17696
+    },
+    "cli://codex|gpt-6.2-astra": {
+      "model_version": "gpt-6.2-astra (ChatGPT via Codex CLI)",
+      "context_tokens": 272000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6.2-astra (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 17696
+    },
+    "cli://codex|gpt-6.2-sol": {
+      "model_version": "gpt-6.2-sol (ChatGPT via Codex CLI)",
+      "context_tokens": 500000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6.2-sol (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 29096
+    },
+    "cli://codex|gpt-6.1-terra": {
+      "model_version": "gpt-6.1-terra (ChatGPT via Codex CLI)",
+      "context_tokens": 500000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6.1-terra (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 29096
+    },
+    "cli://codex|gpt-6.1-sol": {
+      "model_version": "gpt-6.1-sol (ChatGPT via Codex CLI)",
+      "context_tokens": 500000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6.1-sol (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 29096
+    },
+    "cli://codex|gpt-6-astra": {
+      "model_version": "gpt-6-astra (ChatGPT via Codex CLI)",
+      "context_tokens": 272000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6-astra (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 17696
+    },
+    "cli://codex|gpt-6-sol": {
+      "model_version": "gpt-6-sol (ChatGPT via Codex CLI)",
+      "context_tokens": 272000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6-sol (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 17696
+    },
+    "cli://codex|gpt-6-luna": {
+      "model_version": "gpt-6-luna (ChatGPT via Codex CLI)",
+      "context_tokens": 272000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-6-luna (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 17696
+    },
+    "cli://codex|gpt-5.6-luna": {
+      "model_version": "gpt-5.6-luna (ChatGPT via Codex CLI)",
+      "context_tokens": 272000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "https://developers.openai.com/api/docs/models/gpt-5.6-luna (model output ceiling); Codex models_cache.json exact slug context_window and effective_context_window_percent. Local planning envelope only, subscription limits and upstream identity unverified.",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope; reserve Codex context overhead and 4096 tokens",
+      "safety_margin_tokens": 17696
+    },
+    "cli://zcode|GLM-5.2": {
+      "model_version": "GLM-5.2 (ZCode account:bigmodel-start-plan)",
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "source_uri_or_config": "ZCode builtin zcode-builtin.json config.modelConfigRules.modelRules and builtinProviderModelRules for GLM-5.2 (local client declaration, upstream unverified)",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope",
+      "safety_margin_tokens": 4096
+    },
+    "cli://zcode|GLM-5-Turbo": {
+      "model_version": "GLM-5-Turbo (ZCode account:bigmodel-start-plan)",
+      "context_tokens": 200000,
+      "max_output_tokens": 64000,
+      "source_uri_or_config": "ZCode builtin zcode-builtin.json config.modelConfigRules.modelRules and builtinProviderModelRules for GLM-5-Turbo (local client declaration, upstream unverified)",
+      "checked_at": "2026-12-21",
+      "tokenizer_id": null,
+      "tokenizer_version": null,
+      "estimate_method": "utf8-byte-upper-bound-plus-envelope",
+      "safety_margin_tokens": 4096
+    },
     "cli://zcode|GLM-5.3-Flash": {
       "model_version": "GLM-5.3-Flash (ZCode CLI account channel; operator-declared upstream GLM-5.3-Flash)",
       "context_tokens": 1000000,

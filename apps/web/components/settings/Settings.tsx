@@ -1,6 +1,7 @@
 "use client";
 
-import { accountProfile, channels, profileAccess, type Channel } from "./accountChannels";
+import Subscription from "./Subscription";
+import { profileAccess } from "./accountChannels";
 import { useEffect, useState } from "react";
 import { act, explain, get, getReceipt, newKey, post, UnknownOutcomeError } from "@/lib/v2/client";
 import { defaultPrefs, readPrefs, savePrefs, type Prefs } from "@/lib/prefs";
@@ -20,7 +21,7 @@ type WorkflowRoleStatus = {
   members?: Record<string, { configured: boolean; profile_id?: string | null; model?: string | null; model_family?: string | null; reason?: string }>;
 };
 type ModelSettings = {
-  config: { active_id: string | null; user_profile: string; profiles: Profile[]; max_concurrency?: number; delivery_policy?: { auto_waiver_enabled: boolean; source: string } };
+  config: { subscription_id?: string | null; active_id: string | null; user_profile: string; profiles: Profile[]; max_concurrency?: number; delivery_policy?: { auto_waiver_enabled: boolean; source: string } };
   config_hash: string;
   roles: Record<string, { configured: boolean; model?: string; model_family?: string; reason?: string }>;
   role_assignments?: Record<string, string>;
@@ -64,10 +65,7 @@ export default function Settings() {
   const [models, setModels] = useState<ModelSettings | null>(null);
   const [error, setError] = useState("");
   const [backendDown, setBackendDown] = useState(false);
-  const [channel, setChannel] = useState<Channel>("codex");
-  const [openMethod, setOpenMethod] = useState<"account" | "api" | null>(null);
-  const [accountDraft, setAccountDraft] = useState({ name: "", model: "" });
-  const [provider, setProvider] = useState("account:bigmodel-start-plan");
+  const [openMethod, setOpenMethod] = useState<"account" | "api">("account");
   const [form, setForm] = useState<ProfileForm>(EMPTY_PROFILE);
   const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
   const [discovering, setDiscovering] = useState(false);
@@ -142,17 +140,10 @@ export default function Settings() {
     finally { setDiscovering(false); }
   }
 
-  async function saveProfile(e: React.FormEvent, method: "account" | "api") {
+  async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!models) return;
     try {
-      if (method === "account") {
-        const account = accountProfile(channel, accountDraft.name, accountDraft.model, provider);
-        if (!account.model || (channel === "zcode" && !account.cli_provider_id)) throw new Error("请填写模型和账号提供方 ID。");
-        const ok = await writeConfig("profile", { id: profileId({ ...EMPTY_PROFILE, model: account.model }), ...account }, "账号配置已保存，未验证登录状态");
-        if (ok) { setAccountDraft({ name: "", model: "" }); setProvider("account:bigmodel-start-plan"); }
-        return;
-      }
       if (/^cli:/i.test(form.base_url.trim())) throw new Error("请在接入方式中选择对应账号。");
       const extraOutput = form.output_limit_tokens.trim() ? Number(form.output_limit_tokens) : null;
       const maxContext = form.max_context_tokens.trim() ? Number(form.max_context_tokens) : null;
@@ -251,128 +242,89 @@ export default function Settings() {
             <p className="muted">{backendDown ? "后端不可用时无法读取模型配置。" : "正在读取模型配置…"}</p>
           ) : (
             <>
+              {models.config.subscription_id && <div className="account-live">
+                <strong>全局账号 · {models.config.profiles.find(p => p.id === models.config.subscription_id)?.name}</strong>
+                <button className="btn btn-sm" disabled={busy || !!pending} onClick={() => void writeConfig("restore_roles", {}, "已恢复原模型分工")}>恢复原分工</button>
+              </div>}
               <div className="connection-methods">
-                {(["account", "api"] as const).map((method) => {
-                  const expanded = openMethod === method;
-                  const subscription = method === "account";
-                  return (
-                    <div className="connection-method" key={method}>
-                      <button type="button" className="connection-toggle" aria-expanded={expanded} aria-controls={method + "-fields"}
-                        onClick={() => setOpenMethod(expanded ? null : method)}>
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          {subscription ? <><circle cx="12" cy="7" r="4" /><path d="M4 21v-2a8 6 0 0 1 16 0v2" /></> :
-                            <path d="M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-3h3z M17 7h.1" />}
-                        </svg>
-                        <span><strong>{subscription ? "账号订阅" : "API Key"}</strong>
-                          <small>{subscription ? "ChatGPT · WorkBuddy · ZCode" : "自定义接口与模型"}</small>
-                        </span>
-                      </button>
-                      <form hidden={!expanded} id={method + "-fields"} onSubmit={(e) => void saveProfile(e, method)}>
-                        <div className="connection-fields">
-                        {subscription ? <>
-                          <div className="field">
-                            <label htmlFor="mchannel">订阅服务</label>
-                            <select id="mchannel" value={channel} disabled={busy || Boolean(pending)} onChange={(e) => {
-                              setChannel(e.target.value as Channel);
-                              setAccountDraft({ name: "", model: "" });
-                              setProvider("account:bigmodel-start-plan");
-                              setError("");
-                            }}>
-                              {Object.entries(channels).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
-                            </select>
-                          </div>
-                          <p className="hint">{channels[channel].hint}</p>
-                          {channel === "zcode" && <div className="field">
-                            <label htmlFor="mprovider">账号提供方 ID</label>
-                            <input id="mprovider" required maxLength={200} pattern="account:.+" value={provider} onChange={(e) => setProvider(e.target.value)} />
-                          </div>}
-                          <div className="field">
-                            <label htmlFor="maccountmodel">模型 ID</label>
-                            <input id="maccountmodel" required maxLength={200} readOnly={channel !== "codex"}
-                              pattern="[a-zA-Z0-9._\-]+" placeholder="输入 Codex 模型 ID"
-                              value={channels[channel].model || accountDraft.model} onChange={(e) => setAccountDraft({ ...accountDraft, model: e.target.value })} />
-                          </div>
-                          <div className="field">
-                            <label htmlFor="malias">配置名称（可选）</label>
-                            <input id="malias" maxLength={80} value={accountDraft.name} placeholder={channels[channel].label} onChange={(e) => setAccountDraft({ ...accountDraft, name: e.target.value })} />
-                          </div>
-                          <p className="hint">使用本机当前登录的账号。保存时不验证登录，不消耗额度。</p>
-                        </> : <>
-                          <div className="field">
-                            <label htmlFor="murl">接口地址（Base URL）</label>
-                            <input id="murl" type="url" required pattern="https?://.+" disabled={discovering} placeholder="https://api.example.com/v1" value={form.base_url} onChange={(e) => { setFetchedModels(null); setForm({ ...form, base_url: e.target.value, api_key: "", reuse_id: "" }); }} />
-                          </div>
-                          <div className="field">
-                            <label htmlFor="mkey">密钥</label>
-                            <input id="mkey" type="password" disabled={discovering} autoComplete="off" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value, reuse_id: "" })} placeholder="输入 API Key，免密接口可留空" />
-                            <p className="hint">保存后不再显示密钥。修改接口地址会清空密钥。</p>
-                          </div>
-                          {!form.api_key && models.config.profiles.some((p) => p.has_key && p.base_url === form.base_url.trim().replace(/\/+$/, "")) && <>
-                          <div className="field">
-                            <label htmlFor="mreuse">仅查询模型列表时借用同地址密钥</label>
-                            <select id="mreuse" value={form.reuse_id} onChange={(e) => setForm({ ...form, reuse_id: e.target.value })}>
-                              <option value="">不复用，使用上面输入的密钥</option>
-                              {models.config.profiles.filter((p) => p.has_key && p.base_url === form.base_url.trim().replace(/\/+$/, "")).map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
-                            </select>
-                            <p className="hint">新配置不会继承这把密钥，保存前请填写自己的 API Key。</p>
-                          </div>
-                          </>}
-                          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                            <button className="btn" type="button" disabled={discovering || busy || Boolean(pending)} aria-busy={discovering} onClick={() => void discoverModels()}>获取模型列表</button>
-                            {fetchedModels && <span className="hint num">已获取 {fetchedModels.length} 个模型</span>}
-                          </div>
-                          <div className="field">
-                            <label htmlFor="mmodel">模型 ID</label>
-                            <input id="mmodel" type="text" required list="model-list" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="从列表选择，或手动输入模型 ID" />
-                            <datalist id="model-list">
-                              {(fetchedModels ?? []).map((m) => <option key={m} value={m} />)}
-                            </datalist>
-                          </div>
-                          <div className="field">
-                            <label htmlFor="mname">配置名称（可选）</label>
-                            <input id="mname" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="留空则使用模型 ID" />
-                          </div>
-                          <details className="connection-advanced">
-                            <summary>高级设置 · 推理与容量</summary>
-                            <div className="connection-fields">
-                          <div className="field">
-                            <label htmlFor="mfamily">模型族（可选，仅用于审计）</label>
-                            <input id="mfamily" value={form.model_family} onChange={(e) => setForm({ ...form, model_family: e.target.value })} />
-                          </div>
-                          <div className="field">
-                            <label htmlFor="mthinking">思考模式</label>
-                            <select id="mthinking" value={form.thinking} onChange={(e) => setForm({ ...form, thinking: e.target.value })}><option value="">模型默认</option><option value="enabled">启用</option><option value="disabled">关闭</option></select>
-                          </div>
-                          <div className="field">
-                            <label htmlFor="meffort">推理强度</label>
-                            <select id="meffort" value={form.reasoning_effort} onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value })}><option value="">模型默认</option><option value="low">低（low）</option><option value="medium">中（medium）</option><option value="high">高（high）</option><option value="max">最大（max）</option></select>
-                          </div>
-                          <div className="field">
-                            <label htmlFor="moutput">额外输出上限（tokens）</label>
-                            <input id="moutput" type="number" min={1} step={1} value={form.output_limit_tokens} onChange={(e) => setForm({ ...form, output_limit_tokens: e.target.value })} placeholder="例如 393216" />
-                            <p className="hint">留空使用登记上限。未登记容量的模型暂不能派发任务。</p>
-                          </div>
-                          <div className="field">
-                            <label htmlFor="mcontext">最大上下文窗口（tokens）</label>
-                            <input id="mcontext" type="number" min={1} step={1} value={form.max_context_tokens} onChange={(e) => setForm({ ...form, max_context_tokens: e.target.value })} placeholder="例如 1048576" />
-                            <p className="hint">仅作记录，实际容量以已登记的模型为准。</p>
-                          </div>
-                          <div className="field">
-                            <label htmlFor="minput">最大输入（tokens）</label>
-                            <input id="minput" type="number" min={1} step={1} value={form.max_input_tokens} onChange={(e) => setForm({ ...form, max_input_tokens: e.target.value })} placeholder="例如 1048576" />
-
-                          </div>
-                            </div>
-                          </details>
-                        </>}
-                          <div><button className="btn btn-primary" type="submit" disabled={busy || Boolean(pending) || (!subscription && (discovering || !!form.reuse_id))}>
-                            {subscription ? "保存账号配置" : "保存 API 配置"}
-                          </button></div>
-                        </div>
-                      </form>
+                <div className="method-tabs" role="group" aria-label="接入方式">
+                  <button type="button" aria-pressed={openMethod === "account"} onClick={() => setOpenMethod("account")}>账号订阅</button>
+                  <button type="button" aria-pressed={openMethod === "api"} onClick={() => setOpenMethod("api")}>API Key</button>
+                </div>
+                <div hidden={openMethod !== "account"}>
+                  <Subscription busy={busy || !!pending} save={value => writeConfig("subscription", value, "账号已接管全部 AI 服务")} />
+                </div>
+                <form hidden={openMethod !== "api"} id="api-fields" onSubmit={saveProfile}>
+                  <div className="connection-fields">
+                    <div className="field">
+                      <label htmlFor="murl">接口地址（Base URL）</label>
+                      <input id="murl" type="url" required pattern="https?://.+" disabled={discovering} placeholder="https://api.example.com/v1" value={form.base_url} onChange={(e) => { setFetchedModels(null); setForm({ ...form, base_url: e.target.value, api_key: "", reuse_id: "" }); }} />
                     </div>
-                  );
-                })}
+                    <div className="field">
+                      <label htmlFor="mkey">密钥</label>
+                      <input id="mkey" type="password" disabled={discovering} autoComplete="off" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value, reuse_id: "" })} placeholder="输入 API Key，免密接口可留空" />
+                      <p className="hint">保存后不再显示密钥。修改接口地址会清空密钥。</p>
+                    </div>
+                    {!form.api_key && models.config.profiles.some((p) => p.has_key && p.base_url === form.base_url.trim().replace(/\/+$/, "")) && <>
+                    <div className="field">
+                      <label htmlFor="mreuse">仅查询模型列表时借用同地址密钥</label>
+                      <select id="mreuse" value={form.reuse_id} onChange={(e) => setForm({ ...form, reuse_id: e.target.value })}>
+                        <option value="">不复用，使用上面输入的密钥</option>
+                        {models.config.profiles.filter((p) => p.has_key && p.base_url === form.base_url.trim().replace(/\/+$/, "")).map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
+                      </select>
+                      <p className="hint">新配置不会继承这把密钥，保存前请填写自己的 API Key。</p>
+                    </div>
+                    </>}
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <button className="btn" type="button" disabled={discovering || busy || Boolean(pending)} aria-busy={discovering} onClick={() => void discoverModels()}>获取模型列表</button>
+                      {fetchedModels && <span className="hint num">已获取 {fetchedModels.length} 个模型</span>}
+                    </div>
+                    <div className="field">
+                      <label htmlFor="mmodel">模型 ID</label>
+                      <input id="mmodel" type="text" required list="model-list" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="从列表选择，或手动输入模型 ID" />
+                      <datalist id="model-list">
+                        {(fetchedModels ?? []).map((m) => <option key={m} value={m} />)}
+                      </datalist>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="mname">配置名称（可选）</label>
+                      <input id="mname" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="留空则使用模型 ID" />
+                    </div>
+                    <details className="connection-advanced">
+                      <summary>高级设置 · 推理与容量</summary>
+                      <div className="connection-fields">
+                    <div className="field">
+                      <label htmlFor="mfamily">模型族（可选，仅用于审计）</label>
+                      <input id="mfamily" value={form.model_family} onChange={(e) => setForm({ ...form, model_family: e.target.value })} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="mthinking">思考模式</label>
+                      <select id="mthinking" value={form.thinking} onChange={(e) => setForm({ ...form, thinking: e.target.value })}><option value="">模型默认</option><option value="enabled">启用</option><option value="disabled">关闭</option></select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="meffort">推理强度</label>
+                      <select id="meffort" value={form.reasoning_effort} onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value })}><option value="">模型默认</option><option value="low">低（low）</option><option value="medium">中（medium）</option><option value="high">高（high）</option><option value="max">最大（max）</option></select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="moutput">额外输出上限（tokens）</label>
+                      <input id="moutput" type="number" min={1} step={1} value={form.output_limit_tokens} onChange={(e) => setForm({ ...form, output_limit_tokens: e.target.value })} placeholder="例如 393216" />
+                      <p className="hint">留空使用登记上限。未登记容量的模型暂不能派发任务。</p>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="mcontext">最大上下文窗口（tokens）</label>
+                      <input id="mcontext" type="number" min={1} step={1} value={form.max_context_tokens} onChange={(e) => setForm({ ...form, max_context_tokens: e.target.value })} placeholder="例如 1048576" />
+                      <p className="hint">仅作记录，实际容量以已登记的模型为准。</p>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="minput">最大输入（tokens）</label>
+                      <input id="minput" type="number" min={1} step={1} value={form.max_input_tokens} onChange={(e) => setForm({ ...form, max_input_tokens: e.target.value })} placeholder="例如 1048576" />
+
+                    </div>
+                      </div>
+                    </details>
+                    <div><button className="btn btn-primary" type="submit" disabled={busy || !!pending || discovering || !!form.reuse_id}>保存 API 配置</button></div>
+                  </div>
+                </form>
               </div>
               {error && <p className="err" role="alert">{error}</p>}
               <div>
@@ -388,7 +340,7 @@ export default function Settings() {
                         <p className="mono profile-meta">{p.model}</p>
                         <p className="muted" style={{ fontSize: 12 }}>{p.model_family || "unknown"} · {profileAccess(p)}{p.output_limit_tokens ? ` · 额外输出上限 ${p.output_limit_tokens}` : ""}{p.max_context_tokens ? ` · 最大上下文 ${p.max_context_tokens}` : ""}{p.max_input_tokens ? ` · 最大输入 ${p.max_input_tokens}` : ""}</p>
                         <div className="row-actions">
-                          <button className="btn btn-sm" disabled={busy || Boolean(pending)} aria-pressed={models.config.active_id === p.id} onClick={() => void select(p.id)}>{models.config.active_id === p.id ? "使用中" : "使用"}</button>
+                          {!models.config.subscription_id && <button className="btn btn-sm" disabled={busy || Boolean(pending)} aria-pressed={models.config.active_id === p.id} onClick={() => void select(p.id)}>{models.config.active_id === p.id ? "使用中" : "使用"}</button>}
                           <ResourceActions kind="model-profiles" id={p.id} label={p.name} onChanged={() => { load(); setManagementRevision((v) => v + 1); }} />
                         </div>
                       </li>
@@ -400,6 +352,7 @@ export default function Settings() {
 
 
               <div style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
+                {!models.config.subscription_id && <>
                 <h3 className="sub" style={{ marginBottom: 6 }}>接入 AI Edu 任务</h3>
                 <p className="hint" style={{ marginTop: 6 }}>
                   同一分工下的所有步骤始终使用同一个模型配置。生成和质检可以使用同一配置。
@@ -445,6 +398,7 @@ export default function Settings() {
                 }} style={{ marginTop: 12 }}>
                   <button className="btn btn-sm" disabled={busy || Boolean(pending)}>保存模型分工</button>
                 </form>
+                </>}
                 <form onSubmit={(e) => { e.preventDefault(); void saveConcurrency(); }} style={{ marginTop: 12, borderTop: "1px solid var(--line)", paddingTop: 12, display: "grid", gap: 8 }}>
                   <div className="field">
                     <label htmlFor="max-concurrency">并发上限</label>

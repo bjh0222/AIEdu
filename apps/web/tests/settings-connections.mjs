@@ -8,30 +8,41 @@ try {
   const writes = [];
   await page.route("**/api/v2/model-settings**", async route => {
     const request = route.request();
+    if (request.url().endsWith("/subscription")) {
+      const { channel } = request.postDataJSON();
+      return route.fulfill({ json: { state: "ready", token: "fixture", models: [
+        { id: channel + "-model", registered: true, context: 120000, output: 16000, efforts: ["low", "high"] },
+      ] } });
+    }
     if (request.method() === "GET") return route.continue();
     if (request.method() !== "PUT") return route.abort();
     writes.push(request.postDataJSON().value);
     await route.fulfill({ json: { applied: true, applied_revision: 1 } });
   });
   await page.goto("http://127.0.0.1:3001/settings");
-  const toggles = page.locator(".connection-toggle");
+  const toggles = page.locator(".method-tabs button");
   await toggles.first().waitFor();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await toggles.first().click();
     assert.equal(await page.locator("#mkey").isVisible(), false);
-    for (const [channel, model] of [["workbuddy", "wb-bridge"], ["zcode", "GLM-5.3-Flash"], ["codex", ""]]) {
-      await page.selectOption("#mchannel", channel);
-      assert.equal(await page.inputValue("#maccountmodel"), model);
+    for (const [title, channel] of [["WorkBuddy","workbuddy"], ["ZCode","zcode"], ["ChatGPT","codex"]]) {
+      await page.getByRole("button", { name: title, exact: true }).click();
+      await page.locator("#account-fields .row-actions button").first().click();
+      await page.locator("#maccountmodel").waitFor();
+      assert.equal(await page.inputValue("#maccountmodel"), channel + "-model");
     }
-    await page.fill("#maccountmodel", "fixture-model");
+    await page.selectOption("#account-effort", "high");
     await page.locator("#account-fields button[type=submit]").click();
-    await page.waitForFunction(() => document.querySelector("#maccountmodel").value === "");
+    await page.locator("#maccountmodel").waitFor({state:"hidden"});
     const account = writes.pop();
-    assert.equal(account.transport, "local_cli");
+    assert.equal(account.channel, "codex");
+    assert.equal(account.effort, "high");
+    assert.equal(account.model, "codex-model");
+    assert.equal("base_url" in account, false);
     assert.equal("api_key" in account, false);
     await toggles.last().click();
-    assert.equal(await page.locator("#mchannel").isVisible(), false);
+    assert.equal(await page.locator(".service-tabs").isVisible(), false);
     await page.fill("#murl", "https://first.invalid/v1");
     await page.fill("#mkey", "fixture");
     await page.fill("#murl", "https://second.invalid/v1");
