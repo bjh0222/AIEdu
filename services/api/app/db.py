@@ -28,7 +28,8 @@ def _configure_sqlite_temp_dir(url: str) -> None:
     raw = url.removeprefix("sqlite:///")
     if raw == ":memory:" or raw.startswith("file:"):
         return
-    directory = (Path(raw).parent / ".sqlite-tmp").resolve()
+    override = os.getenv("AIEDU_SQLITE_TMPDIR")
+    directory = (Path(override) if override else Path(raw).parent / ".sqlite-tmp").resolve()
     directory.mkdir(parents=True, exist_ok=True)
     os.environ["SQLITE_TMPDIR"] = str(directory)
     if os.name == "nt":

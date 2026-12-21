@@ -489,6 +489,18 @@ def _error_detail(resp: httpx.Response) -> str:
     return str(body)[:200]
 
 
+def codex_executable():
+    """A Windows backend may have only the npm .cmd shim on PATH."""
+    import shutil
+    from pathlib import Path
+    if os.name == "nt" and os.getenv("APPDATA"):
+        package = Path(os.environ["APPDATA"]) / "npm/node_modules/@openai/codex/node_modules/@openai"
+        binary = next(package.glob("codex-win32-*/vendor/*/bin/codex.exe"), None)
+        if binary:
+            return str(binary)
+    return shutil.which("codex.exe" if os.name == "nt" else "codex") or "codex"
+
+
 class OpenAICompatibleProvider:
     def __init__(self, settings: Settings):
         self.base_url = settings.llm_base_url.rstrip("/")
@@ -505,6 +517,8 @@ class OpenAICompatibleProvider:
         # 默认 http 时所有新属性为 None/缺省，行为与历史版本逐字节一致。
         self.transport = getattr(settings, "llm_transport", "http") or "http"
         self.cli_command = getattr(settings, "llm_cli_command", None)
+        if self.transport == "local_cli" and self.base_url == "cli://codex" and not self.cli_command:
+            self.cli_command = f'"{codex_executable()}" -c forced_login_method=chatgpt -c model_provider=openai'
         self.cli_provider_id = getattr(settings, "llm_cli_provider_id", None)
         self.cli_workspace_dir = getattr(settings, "llm_cli_workspace_dir", None)
 
@@ -543,6 +557,9 @@ class OpenAICompatibleProvider:
         if self.transport == "local_cli":
             # S12 零 key 订阅通道：本地账号 CLI 后端（zcode app-server / codex exec）。
             # 失败映射与 http 分支同语义（429/401/5xx/unknown），由 transports 统一实现。
+            if self.base_url == "cli://workbuddy":
+                from .workbuddy import run
+                return run(self, messages)
             from .transports import local_cli_post
 
             return local_cli_post(self, messages, response_format)

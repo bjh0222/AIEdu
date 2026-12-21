@@ -409,6 +409,9 @@ def settle(call_id, outcome, usage=None, provider_request_id=None, raw_result=No
         if not call:
             raise DomainError("CALL_NOT_FOUND", 404)
         obj = job(db, call.run_id)
+        usage_source = "provider" if usage is not None else "unknown"
+        if isinstance(usage, dict) and usage.get("usage_source") == "estimated":
+            usage_source = "estimated"
         receipt = {"outcome": outcome, "usage": usage, "provider_request_id": provider_request_id,
                    "result_hash": digest(raw_result) if raw_result is not None else None}
         if failure_code is not None:
@@ -436,7 +439,7 @@ def settle(call_id, outcome, usage=None, provider_request_id=None, raw_result=No
                 "receipt": receipt,
                 "late_result_blob_hash": result_blob,
                 "late_usage": usage,
-                "usage_source": "provider" if usage is not None else "unknown",
+                "usage_source": usage_source,
                 "provider_request_id": provider_request_id,
                 "received_at": time.time(),
             }
@@ -471,7 +474,7 @@ def settle(call_id, outcome, usage=None, provider_request_id=None, raw_result=No
                                     job_id=obj.id, feature="task_v2", model=call.model, provider=call.provider)
             db.add(existing)
         existing.outcome, existing.status = outcome, call.status
-        existing.usage_source = "provider" if usage is not None else "unknown"
+        existing.usage_source = usage_source
         if usage is not None:
             for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 setattr(existing, field, usage.get(field) or 0)

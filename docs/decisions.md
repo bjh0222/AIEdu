@@ -969,3 +969,136 @@ Consequences:
 - Build-process/test-run KB rows are not product knowledge. They must be purged
   by explicit task/run provenance and the KB must retain zero active assets when
   no claim passes the gate.
+
+## ADR-2026-12-20-01: Zero-key subscription channels — local_cli transport abstraction and the local WorkBuddy bridge
+
+Status: accepted (2026-12-20 user ruling). Implemented in code
+(`services/api/app/llm/transports.py`, provider/profile/inference wiring, and the
+productized `services/bridge/`), with the two-channel live task validation still
+in progress; evidence directory:
+`评测/运行记录/2026-12-20-zero-key-transports/`.
+
+Context:
+
+The user ruled that subscription-account channels (ZCode account quota,
+WorkBuddy credits, and the same-shaped codex account) must be usable without API
+keys while execution stays 100% inside AI Edu. The provider layer was an
+OpenAI-compatible HTTP client only; key-less profiles already ran end to end via
+`allow_no_key`, and the capacity registry keys are plain
+`base_url|model` strings, so a `cli://` route needed no scheme migration. Earlier
+"bridge gateway" and "MCP stage driver" designs were replaced by the S12
+three-task plan. The plan also forbids encoding any account-measured concurrency
+value (such as "about 3 concurrent tasks") as a code or test constant.
+
+Decision:
+
+- The execution side is unchanged. The native workflow (A-intent → Research →
+  A-plan → A1 → B generation → C `correctness_only.v1` → repair → final), frozen
+  contracts, per-call authorize/settle accounting, lease/concurrency/cancel,
+  capacity gates and deterministic repair directives all stay exactly as they
+  are. The only change is the last mile from frozen prompt to model behind
+  `OpenAICompatibleProvider._post`.
+- `transport` is a pluggable profile field: `http` (default, byte-identical
+  behavior) or `local_cli`, plus `cli_command` (full startup command override)
+  and `cli_provider_id`. A `local_cli` profile uses `base_url="cli://<backend>"`,
+  validated as `cli://<slug>` (lowercase slug, no credentials, no query or
+  fragment). Implemented backends: `cli://zcode` drives the ZCode CLI
+  `app-server --stdio` and sends one `workspace/generateText` frame per call
+  (prompt inside the protocol frame, never in argv, because AI Edu prompts can
+  exceed the Windows ~32K argv limit); `cli://codex` drives `codex exec --json`
+  with the prompt on stdin, `-o` for the last message, and
+  `response_format.json_schema` mapped to `--output-schema`. WorkBuddy credits
+  do not need new transport code: they ride the unchanged `http` transport
+  through the local bridge `services/bridge/bridge.py` (OpenAI-compatible
+  non-streaming chat/completions job queue bound to 127.0.0.1; no result is a
+  non-2xx response, so AI Edu records a real failure; usage is passed through
+  only when the backend reports it; bridge timeout must stay below the profile
+  timeout and the 1800 s generation ceiling).
+- CLI failure mapping aligns with the existing retry semantics and invents no
+  new ones: quota/rate-limit exits become `http_status=429` (existing persistent
+  cooldown, no auto retry); authentication/login failures become
+  `http_status=401` (only explicit fallback chains transfer); other crashes and
+  empty output are retryable 5xx-class failures; a killed or timed-out process
+  becomes `LLMError(outcome_unknown=True)` — the outcome is unknown and the call
+  is quarantined, never auto-retried, because upstream quota may already have
+  been consumed. Protocol parameter rejections are non-retryable local config
+  errors.
+- Honest annotation is persisted with every local_cli call in
+  `call_request["transport"]`: `mode` (`local_cli`), the configured timeout,
+  `cli_provider_id` and `harness_wrapped=true` plus
+  `upstream_identity_not_verified=true`. The backend slug is carried by the
+  dispatch `provider` field (`cli://zcode`). CLI-injected harness instructions
+  are not stripped or hidden; their effect is quantified through the efficiency
+  comparison instead. The account model identity is operator-declared — the
+  upstream model behind the CLI registry is not independently verified through
+  this route, and the capacity registry entry
+  (`cli://zcode|GLM-5.3-Flash`, 1,000,000 context / 128,000 output, copied from
+  the documented glm-5.3-flash ceilings) carries the same operator-declared
+  wording as the gateway entries. No `cli://codex` capacity entry exists yet;
+  unknown capacity refuses dispatch until an authenticated model identity can be
+  probed after codex login.
+- Usage is only persisted when the CLI really reports tokens (provider-reported
+  usage on the v1 log row); missing CLI usage is not fabricated — the existing
+  v1 estimation path marks `estimated`, and dispatch rows without usage keep
+  their unknown/absent state. Prices are never written: `price_json` stays null
+  for subscription consumption and price-based budgets keep failing with
+  `AMOUNT_BUDGET_PRICE_UNKNOWN`. Subscription consumption is recorded as
+  price-unknown quota use, never as 0 or "free".
+- Concurrency is runtime configuration only: the existing resolution order
+  (`AIEDU_PROVIDER_CONCURRENCY` override, persisted `max_concurrency`, active
+  profile `provider_concurrency`) and the frozen per-run
+  `execution_policy.provider_concurrency` stay authoritative; no account-measured
+  value is written into code, tests or documentation as a constant.
+- ToS boundary: headless CLI entry points (`zcode -p`/`app-server`, `codex exec`)
+  are the official automation interfaces and are the only local-CLI channels;
+  web automation is out of scope and not implemented.
+- Independence rules are unchanged: workflow roles remain user-assigned via
+  `workflow_roles`; family labels follow the operator-declared upstream model
+  identity; same-family quality reviews keep the
+  `MODEL_FAMILY_NOT_INDEPENDENT` audit fact and are not promoted to independent
+  verification.
+
+Consequences:
+
+- Every native stage can now run on subscription quota without keys, with the
+  same durability, audit and failure semantics as HTTP providers. The account
+  quota consumed by a killed process stays unknown; quarantined historical calls
+  remain immutable.
+- A CLI upgrade that changes output shapes is a new backend behavior and is
+  surfaced by re-running the probe tooling; transport metadata currently records
+  the backend slug but not a CLI/backend version stamp, which remains a small
+  honest gap until added.
+- codex is implemented but unverified: without login it cannot be capacity-
+  registered, and dispatch refuses on unknown capacity rather than guessing.
+- The zcode route requires one `zcode login` authorization; the missing-login
+  failure is a real 401-class record, not a silent fallback.
+
+Verification:
+
+- `tests/test_local_cli_transport.py`: 13 passed (2026-12-20 run, isolated test
+  suffix database, pytest temp redirected into the workspace). Covers slug
+  parsing and `cli://` validation, the codex success/empty/rate-limit/auth/
+  crash/timeout-kill paths, large-prompt stdin fidelity, the zcode
+  `workspace/generateText` roundtrip including `provider_not_found` → 401 and
+  timeout → unknown, usage passthrough, profile snapshot injection and the
+  honest `transport_meta` flags.
+- `services/bridge/test_bridge.py`: 4/4 protocol paths passed (2026-12-20 run,
+  temp redirected into the workspace).
+- Single-call probe evidence:
+  `评测/运行记录/2026-12-20-zero-key-transports/probe-zcode.jsonl` records a real
+  zcode probe ending in `outcome=error`, `http_status=401`
+  (`provider_not_found`, login not yet completed) — kept as an honest failure,
+  not retried. Follow-up probe attempts the same day
+  (`probe-zcode-envfix.jsonl`, 17:53-17:56) ended the same way plus one
+  retryable bundled-release error, so the zcode route is still pre-login as of
+  this ADR's evidence snapshot.
+- Accounting verification tooling:
+  `评测/运行记录/2026-12-20-zero-key-transports/tools/verify_accounting.py`
+  introspects the actual database schema read-only and self-tests 18 checks
+  against a fixture database (`verify_accounting-selftest.json`), including
+  price-absent-never-zero and missing-field honesty; it has not yet run against
+  a real task database.
+- The two-channel live configured-task end-to-end runs and the same-caliber
+  efficiency comparison are still pending; their rows are explicit placeholders
+  in `评测/运行记录/2026-12-20-zero-key-transports/efficiency-comparison.md` and
+  must be backfilled by the main agent from real run receipts only.

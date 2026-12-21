@@ -108,7 +108,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       window.removeEventListener("aiedu-prefs", sync);
     };
   }, []);
-  if (isPrintRoute) {
+  if (isPrintRoute || /^\/tasks\/[^/]+\/train\/?$/.test(path)) {
     return <ToastProvider>{children}</ToastProvider>;
   }
   return (

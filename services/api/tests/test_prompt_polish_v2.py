@@ -60,7 +60,7 @@ def test_prompt_polish_uses_chat_role_skill_and_exact_idempotency(client, monkey
     assert body["assumptions"] == []
     assert body["warnings"] == []
     assert body["skill_id"] == "prompt-polish"
-    assert body["skill_version"] == 4
+    assert body["skill_version"] == 5
     assert len(body["skill_hash"]) == 64
     assert captured["calls"] == 1
     assert captured["model"] == "chat-model"
@@ -91,9 +91,9 @@ def test_prompt_polish_uses_chat_role_skill_and_exact_idempotency(client, monkey
         training = db.query(TrainingRecord).filter(TrainingRecord.feature == "prompt_polish").order_by(TrainingRecord.id.desc()).first()
         assert training
         manifest = json.loads(training.context_json)["prompt_manifest"]
-        assert manifest["method_version"] == "prompt-polish.v4"
+        assert manifest["method_version"] == "prompt-polish.v5"
         assert manifest["entries"][0]["source_id"] == "prompt-polish"
-        assert manifest["entries"][0]["version"] == 4
+        assert manifest["entries"][0]["version"] == 5
         assert manifest["entries"][0]["sha256"] == body["skill_hash"]
 
 

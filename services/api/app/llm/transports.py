@@ -153,6 +153,10 @@ def _codex_extract_usage(events_stdout: str) -> dict[str, Any] | None:
             continue
         info = event.get("info") if isinstance(event.get("info"), dict) else event
         usage = info.get("usage") if isinstance(info.get("usage"), dict) else None
+        if usage and "input_tokens" in usage and "output_tokens" in usage:
+            prompt, completion = int(usage["input_tokens"]), int(usage["output_tokens"])
+            return dict(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt+completion,
+                        cached_input_tokens=int(usage.get("cached_input_tokens", 0)), usage_source="provider")
         if usage and ("total_token_count" in usage or "total_tokens" in usage):
             prompt = int(usage.get("input_token_count") or usage.get("prompt_tokens") or 0)
             completion = int(usage.get("output_token_count") or usage.get("completion_tokens") or 0)
@@ -163,9 +167,36 @@ def _codex_extract_usage(events_stdout: str) -> dict[str, Any] | None:
 
 
 def _codex_post(provider: Any, messages: list[dict], response_format: dict | None) -> tuple[str, int, dict | None, str]:
-    prompt = render_prompt(messages)
+    import base64
+    import tempfile
     sandbox = _workspace_dir(provider)
-    argv = [*_cli_prefix(provider, "codex"), "exec", "--json", "--skip-git-repo-check"]
+    if not getattr(provider, "training_request", False) and all(isinstance(m.get("content"), str) for m in messages):
+        argv = [*_cli_prefix(provider, "codex"), "exec", "--json", "--skip-git-repo-check"]
+        return _codex_request(provider, argv, sandbox, render_prompt(messages), response_format)
+    with tempfile.TemporaryDirectory(prefix="request-", dir=sandbox) as folder:
+        argv = [*_cli_prefix(provider, "codex"), "exec", "--json", "--skip-git-repo-check",
+                "--ephemeral", "--sandbox", "read-only", "-c", "features.shell_tool=false",
+                "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0"]
+        text_messages = []
+        for message in messages:
+            if isinstance(message.get("content"), str):
+                text_messages.append(message)
+                continue
+            for part in message["content"]:
+                if part["type"] == "text":
+                    text_messages.append({"role":message["role"],"content":part["text"]})
+                    continue
+                url = part.get("image_url", {}).get("url", "")
+                prefix = "data:image/jpeg;base64,"
+                if not url.startswith(prefix):
+                    raise LLMError("Codex 图片必须是本地 JPEG。")
+                image = Path(folder) / f"image-{len(argv)}.jpg"
+                image.write_bytes(base64.b64decode(url[len(prefix):], validate=True))
+                argv.extend(["--image", str(image)])
+        return _codex_request(provider, argv, Path(folder), render_prompt(text_messages), response_format)
+
+
+def _codex_request(provider, argv, sandbox, prompt, response_format):
     if getattr(provider, "model", ""):
         argv += ["-c", f'model="{provider.model}"']
     effort = getattr(provider, "reasoning_effort", None)
@@ -218,6 +249,56 @@ def _codex_post(provider: Any, messages: list[dict], response_format: dict | Non
 # zcode app-server 后端（workspace/generateText 原语，协议形状经 2026-12-20 探针验证）
 # --------------------------------------------------------------------------
 
+# zcode CLI 的 provider 配置注入（2026-12-20 桌面端实测结论）：
+# - CLI 自带的装目录查找路径（resources/glm/provider/ 与 ~config/provider/）在桌面端
+#   安装布局下不存在，login / app-server 启动即报"无法定位 CLI ZCode Built-in Provider
+#   Config"；桌面端把真实配置放在 ~/.zcode/v2/runtime/provider/<platform>/<version>/
+#   endpoint-*/zcode-builtin.json（builtin）与 ~/.zcode/v2/provider_config.json（personal）。
+# - CLI 要求 builtin 与 personal 两个路径成对提供；只给其一时改走按 CLI 版本号解析
+#   active release 的路径，独立 CLI 版本没有对应 release，报"Bundled 与 Active … 均不可用"。
+# - 已显式设置的变量一律不覆盖；两路径不齐备时不注入任何变量，保持 CLI 原生报错语义。
+# - 账号 provider（account:*）不在环境变量能力内：它依赖桌面端桥接会话的运行时账号
+#   状态（entitled/current），独立 CLI 必须自身 zcode login 一次后才可用。
+_ZCODE_BUILTIN_CONFIG_ENV = "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"
+_ZCODE_PERSONAL_CONFIG_ENV = "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"
+
+
+def _zcode_builtin_config_candidates(home: Path, local_app: str) -> list[Path]:
+    """builtin 配置候选：装目录打包路径优先，其次桌面端 v2 运行时目录（新 mtime 优先）。"""
+    candidates: list[Path] = []
+    if local_app:
+        candidates.append(
+            Path(local_app) / "Programs" / "ZCode" / "resources" / "glm" / "provider" / "zcode-builtin.json")
+    runtime_root = home / ".zcode" / "v2" / "runtime" / "provider"
+    if runtime_root.is_dir():
+        # 真实布局为 <platform>/<version>/endpoint-<hash>/zcode-builtin.json（三层）；
+        # rglob 兜底层级变化，按 mtime 新者优先。
+        matches = list(runtime_root.rglob("zcode-builtin.json"))
+        try:
+            matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:  # noqa: BLE001  探测期间文件被移动/删除：跳过排序细节
+            pass
+        candidates.extend(matches)
+    return candidates
+
+
+def _zcode_provider_config_env(*, environ: dict[str, str] | None = None,
+                               home: Path | None = None) -> dict[str, str]:
+    """spawn zcode CLI 时注入桌面端 provider 配置路径；不成对或已显式设置时不注入。"""
+    env = os.environ if environ is None else environ
+    home = home if home is not None else Path.home()
+    if env.get(_ZCODE_BUILTIN_CONFIG_ENV, "").strip() and env.get(_ZCODE_PERSONAL_CONFIG_ENV, "").strip():
+        return {}
+    local_app = (env.get("LOCALAPPDATA", "") or "").strip()
+    builtin = next(
+        (c for c in _zcode_builtin_config_candidates(home, local_app) if c.is_file()), None)
+    personal = home / ".zcode" / "v2" / "provider_config.json"
+    if builtin is not None and personal.is_file():
+        return {_ZCODE_BUILTIN_CONFIG_ENV: str(builtin),
+                _ZCODE_PERSONAL_CONFIG_ENV: str(personal)}
+    return {}
+
+
 def _zcode_generate(provider: Any, messages: list[dict], response_format: dict | None) -> tuple[str, int, dict | None, str]:
     prompt = render_prompt(messages)
     provider_id = getattr(provider, "cli_provider_id", "") or ""
@@ -227,10 +308,16 @@ def _zcode_generate(provider: Any, messages: list[dict], response_format: dict |
             "cli://zcode 需要在 profile 中同时配置 providerId（cli_provider_id，如 "
             "account:bigmodel-start-plan）与模型 ID（model，如 GLM-5.3-Flash）"
         )
+    # 思考强度（2026-12-20 Zod 探针实测）：generateText 的 selection 不接受
+    # thoughtLevel/reasoningEffort 键，唯一入口是 modelId 的 $<level> 后缀
+    # （如 GLM-5.3-Flash$high）。profile.reasoning_effort 直接映射为后缀。
+    effort = str(getattr(provider, "reasoning_effort", "") or "").strip()
+    if effort and "$" not in model_id:
+        model_id = f"{model_id}${effort}"
     sandbox = _workspace_dir(provider)
     argv = [*_cli_prefix(provider, "zcode"), "app-server", "--stdio"]
     process = _CliProcess(argv, cwd=sandbox, payload="", timeout=float(provider.timeout or 600),
-                          keep_stdin=True)
+                          keep_stdin=True, extra_env=_zcode_provider_config_env())
     request_id = f"aiedu-{int(time.monotonic()*1000)}"
     frame = {"id": request_id, "method": "workspace/generateText", "params": {
         "workspace": {"workspacePath": str(sandbox), "workspaceKey": "aiedu"},
@@ -327,7 +414,8 @@ def _zcode_roundtrip(process: _CliProcess, frame: dict, *, timeout: float) -> tu
             if code_text == "provider_not_found" or "不存在 Provider" in message_text:
                 raise LLMError(
                     f"CLI 后端缺少登录态/账号供给（provider_not_found）：{message_text}。"
-                    "请先执行一次 zcode login 完成浏览器授权",
+                    "账号 provider 仅存在于桌面端桥接会话；独立 CLI 需自行执行一次 "
+                    "zcode login bigmodel 完成浏览器授权（与桌面端登录态不共享）",
                     http_status=401,
                 )
             if "Invalid params" in message_text or "ZodError" in str(error.get("data") or ""):
@@ -428,7 +516,12 @@ def local_cli_post(provider: Any, messages: list[dict], response_format: dict | 
 
 
 def transport_meta(provider: Any) -> dict[str, Any]:
-    """随 call_request["transport"] 落库的传输元数据（诚实标注，F4 落点）。"""
+    """随 call_request["transport"] 落库的传输元数据（诚实标注，F4 落点）。
+
+    http 传输沿用既有语义（无 CLI 标注）；local_cli 才携带后端与诚实标志。
+    """
+    if (getattr(provider, "transport", "http") or "http") != "local_cli":
+        return {"mode": "http"}
     slug = cli_backend_slug(provider.base_url)
     meta = {
         "mode": "local_cli",

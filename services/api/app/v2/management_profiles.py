@@ -51,6 +51,13 @@ def impact(db, profile_id, config=None):
     _, assignments = role_config()
     workflow = workflow_assignments(config)
     refs = []
+    previous = config.get("before_subscription") or {}
+    saved = {previous.get("active_id"), *(previous.get("workflow_roles") or {}).values(),
+             *(previous.get("model_roles") or {}).values()}
+    for chain in (previous.get("workflow_role_fallbacks") or {}).values():
+        saved.update(chain)
+    if profile_id in saved:
+        refs.append({"kind": "saved_assignment", "id": profile_id, "label": "退出账号模式后恢复的配置"})
     if config.get("active_id") == profile_id:
         refs.append({"kind": "active_profile", "label": "当前使用的模型", "id": profile_id})
     refs.extend({"kind": "model_role", "id": role, "label": "模型角色："+role}

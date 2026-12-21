@@ -14,3 +14,5 @@ pymupdf==2.1
 pymupdf4llm==2.1
 # Official Python MCP SDK for the standalone AI Edu stdio adapter.
 mcp==2.3.0
+Pillow>=12.2,<14
+wasmtime==51.0.0

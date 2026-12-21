@@ -13,6 +13,10 @@ if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     throw 'Private Python environment not found; see services/api/README-v2.md'
 }
 $ApiRoot = Join-Path $PSScriptRoot '..\services\api'
+$TrainingDependencies = Join-Path $ApiRoot '.venv\training-runtime'
+if (Test-Path -LiteralPath $TrainingDependencies -PathType Container) {
+    $env:PYTHONPATH = (@($TrainingDependencies, $env:PYTHONPATH) | Where-Object { $_ }) -join [IO.Path]::PathSeparator
+}
 $env:AIEDU_ALLOW_PAID = if ($AllowPaid) { '1' } else { '0' }
 $env:AIEDU_ENABLE_LEGACY_API = '0'
 $env:AIEDU_START_WORKER = '1'

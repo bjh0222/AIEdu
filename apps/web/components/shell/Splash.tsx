@@ -61,10 +61,10 @@ declare global {
 
 let memoryPlayed = false;
 
-export const splashBootstrap = `(function(){try{if(sessionStorage.getItem("${PLAYED_KEY}")==="1"){document.documentElement.dataset.splash="hidden";window.__AIEDU_SPLASH_PLAYED__=true;}else{window.__AIEDU_SPLASH_PLAYED__=false;}}catch(e){window.__AIEDU_SPLASH_PLAYED__=false;}})();`;
+export const splashBootstrap = `(function(){try{if(location.pathname.endsWith("/train")||sessionStorage.getItem("${PLAYED_KEY}")==="1"){document.documentElement.dataset.splash="hidden";window.__AIEDU_SPLASH_PLAYED__=true;}else{window.__AIEDU_SPLASH_PLAYED__=false;}}catch(e){window.__AIEDU_SPLASH_PLAYED__=false;}})();`;
 
 function readPlayedMark(): boolean {
-  if (memoryPlayed) return true;
+  if (memoryPlayed || location.pathname.endsWith("/train")) return true;
   try { return sessionStorage.getItem(PLAYED_KEY) === "1"; } catch { return false; }
 }
 

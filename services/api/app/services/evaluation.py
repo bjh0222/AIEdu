@@ -81,6 +81,9 @@ def _provider_for_version(version: TutorialVersion) -> OpenAICompatibleProvider:
     """评估端点/模型沿用当前启用 profile，但 API Key 必须是评估专用 Key。"""
     config = read_config()
     eval_cfg = config.get("independent_eval") or {}
+    if config.get("subscription_id"):
+        from ..v2.model_roles import for_role
+        return OpenAICompatibleProvider(for_role("review"))
     key = str(eval_cfg.get("api_key") or "").strip()
     if not key:
         raise EvaluationError("缺少独立评估 API Key")
@@ -153,7 +156,7 @@ def evaluate_version(
     has_key = bool(str(eval_cfg.get("api_key") or "").strip())
     if not effective_enabled:
         return {"status": "skipped", "reason": "independent_eval_disabled", "demo": False}
-    if not has_key:
+    if not has_key and not config.get("subscription_id"):
         return {"status": "skipped", "reason": "evaluation_key_missing", "demo": False}
 
     content = jload(version.content_json, {"outline": [], "sections": []})

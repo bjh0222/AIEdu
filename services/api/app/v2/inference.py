@@ -591,6 +591,19 @@ class AuditedProvider(OpenAICompatibleProvider):
         elif self.json_mode:
             payload["response_format"] = {"type": "json_object"}
         started = time.monotonic()
+        if self.transport == "local_cli":
+            try:
+                content, _, usage, finish = self._post(payload["messages"], self.json_mode, payload.get("response_format"))
+            except LLMError as exc:
+                if exc.outcome_unknown:
+                    raise AttemptFailure("PROVIDER_TRANSPORT_UNKNOWN", "unknown", exc.usage) from None
+                code = f"PROVIDER_HTTP_{exc.http_status}" if exc.http_status else "PROVIDER_INVALID_RESPONSE"
+                raise AttemptFailure(code, "failed", exc.usage) from None
+            if usage is None:
+                from ..llm.service import estimate_usage
+                usage = estimate_usage(system + "\n" + (user if isinstance(user, str) else json.dumps(user)), content)
+            data = {"choices": [{"message": {"content": content}, "finish_reason": finish}]}
+            return self._parse_completion(data, started, usage, None)
         try:
             response = httpx.post(self.base_url + "/chat/completions", headers=self._headers(), json=payload,
                                   timeout=(httpx.Timeout(self.timeout, read=self.read_timeout)
@@ -639,7 +652,13 @@ class AuditedProvider(OpenAICompatibleProvider):
         except ValueError:
             raise AttemptFailure("PROVIDER_INVALID_RESPONSE", "failed", provider_request_id=request_id) from None
         usage = parse_usage(data)
+        if usage is None and self.base_url == "http://127.0.0.1:8787/v1" and self.model == "wb-bridge":
+            from ..llm.service import estimate_usage
+            usage = estimate_usage(system + "\n" + user, str(data.get("choices", "")))
         request_id = data.get("id") or request_id
+        return self._parse_completion(data, started, usage, request_id)
+
+    def _parse_completion(self, data, started, usage, request_id):
         content, finish_reason, validation = None, None, "MISSING_RESPONSE_FIELDS"
         try:
             choice = data["choices"][0]
@@ -725,7 +744,24 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         schema_for_identity = output_schema
     capacity = get_capacity(profile.llm_base_url, profile.llm_model)
     planned = planned_output_tokens(profile, output_tokens, capacity)
+    training_parts = None
+    image_reserve = 0
+    if stage == "training_b" and data.get("photos"):
+        from .storage import BlobStore as PhotoStore
+        if getattr(profile, "llm_transport", "http") == "local_cli" and profile.llm_base_url not in ("cli://workbuddy", "cli://codex"):
+            raise DomainError("TRAINING_VISION_REQUIRED", 422)
+        training_parts = [{"type":"text", "text":messages[1]["content"]}]
+        for photo in data["photos"]:
+            encoded = PhotoStore().get(photo).decode("ascii")
+            training_parts.append({"type":"image_url", "image_url":{"url":"data:image/jpeg;base64,"+encoded}})
+        if not capacity:
+            raise DomainError("CAPACITY_UNKNOWN", 422)
+        # Internal allowance for normalized 2048px images. Actual provider usage is settled separately.
+        image_reserve = 24576 * len(data["photos"])
+        capacity = {**capacity, "safety_margin_tokens": capacity["safety_margin_tokens"] + image_reserve}
     estimate = request_capacity(messages, capacity, planned["reserved_output_tokens"])
+    if image_reserve:
+        estimate["estimated_image_reserve"] = image_reserve
     reserved_output_tokens = estimate["reserved_output_tokens"]
     estimate.update({
         key: value for key, value in planned.items()
@@ -918,13 +954,15 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         getattr(profile, "llm_model_family", "unknown"), manifest=manifest, request=call_request)
     mark_sent(call_id, worker, epoch)
     provider = provider_factory(profile) if provider_factory else AuditedProvider(profile)
+    if not provider_factory and stage in ("training_b", "training_c"):
+        provider.training_request = True
     try:
         if contract is not None:
             output, latency, usage = provider.complete_json(
                 messages[0]["content"], messages[1]["content"], response_format=response_format
             )
         else:
-            output, latency, usage = provider.complete_json(messages[0]["content"], messages[1]["content"])
+            output, latency, usage = provider.complete_json(messages[0]["content"], training_parts or messages[1]["content"])
     except LLMError as exc:
         outcome = getattr(exc, "outcome", "unknown")
         failure_code = getattr(exc, "code", "PROVIDER_FAILURE_UNCLASSIFIED")

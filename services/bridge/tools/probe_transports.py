@@ -25,6 +25,7 @@ sys.path.insert(0, str(API_ROOT))
 
 from app.llm.provider import LLMError, OpenAICompatibleProvider  # noqa: E402
 from app.llm.transports import transport_meta  # noqa: E402
+from app.model_settings import profile_settings  # noqa: E402
 
 
 def _provider_from_args(args) -> OpenAICompatibleProvider:
@@ -43,7 +44,8 @@ def _provider_from_args(args) -> OpenAICompatibleProvider:
         "transport": "local_cli" if args.channel == "zcode" else "http",
         "cli_provider_id": cli_provider_id,
     }
-    return OpenAICompatibleProvider(profile)
+    # 与生产同构：dict profile 必须经 profile_settings() 构建快照（provider 只认快照属性）。
+    return OpenAICompatibleProvider(profile_settings(profile))
 
 
 def main() -> int:

@@ -6,7 +6,7 @@ AI Edu 2.0 一键启动入口（桌面快捷方式调用）。
   - 幂等：核实 AI Edu 身份及任务 API 后复用；重复点击不重启服务。
   - 绝不停止任何既有服务（含整合轮 8010/8011/8012 隔离实例）。
   - 付费开关只作用于由本脚本启动的后端；复用既有实例时其状态未知，脚本会明确提示。
-  - 日志、PID 一律写入工作区外 %LOCALAPPDATA%\AI Edu 2.0\launcher，不进 Git。
+  - 日志、PID 默认写入 %LOCALAPPDATA%\AI Edu 2.0\launcher，可用 AIEDU_LAUNCHER_DIR 指定运行目录。
   - 浏览器只访问 127.0.0.1（前端有 Origin 白名单）。
 #>
 [CmdletBinding()]
@@ -32,6 +32,9 @@ $ModelSettings  = Join-Path $PaidConfigRoot 'model-settings.json'
 $RoleSettings   = Join-Path $PaidConfigRoot 'model-roles.private.json'
 $PythonExe      = Join-Path $PrivateRoot 'venv\Scripts\python.exe'
 $LauncherRoot   = Join-Path $PrivateRoot 'launcher'
+if ($env:AIEDU_LAUNCHER_DIR) {
+    $LauncherRoot = [IO.Path]::GetFullPath($env:AIEDU_LAUNCHER_DIR)
+}
 $LogRoot        = Join-Path $LauncherRoot 'logs'
 $LogFile        = Join-Path $LogRoot 'launcher.log'
 $BackendPid     = Join-Path $LauncherRoot 'backend.pid'

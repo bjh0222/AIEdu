@@ -13,6 +13,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $PrivateRoot  = Join-Path $env:LOCALAPPDATA 'AI Edu 2.0'
 $LauncherRoot = Join-Path $PrivateRoot 'launcher'
+if ($env:AIEDU_LAUNCHER_DIR) {
+    $LauncherRoot = [IO.Path]::GetFullPath($env:AIEDU_LAUNCHER_DIR)
+}
 $LogFile      = Join-Path (Join-Path $LauncherRoot 'logs') 'launcher.log'
 $RepoRoot     = Split-Path -Parent $PSScriptRoot
 

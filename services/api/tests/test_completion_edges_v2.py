@@ -607,3 +607,29 @@ def test_principle_revision_is_cas_invalidates_trace_and_cannot_self_certify_abl
         assert load(db.get(DesignPrinciple,pid).scope)["guidance_ablation_status"] != "validated"
         record = load(db.get(PropositionGuidanceTrace,tid).result)
         assert record["current_binding_status"] == "invalidated" and record["bindings"]
+
+@pytest.mark.parametrize("url,model,transport,provider", [
+    ("cli://codex", "fixture-model", "local_cli", None),
+    ("cli://zcode", "GLM-5.3-Flash", "local_cli", "account:bigmodel-start-plan"),
+    ("http://127.0.0.1:8787/v1", "wb-bridge", "http", None),
+])
+def test_account_profile_roundtrip_without_activation(client, url, model, transport, provider):
+    from app.model_settings import profile_settings, read_config
+    headers = owner(client)
+    endpoint = "/api/v2/model-settings"
+    before = client.get(endpoint).json()
+    value = dict(id="account-test", name="Account", base_url=url, model=model,
+                 transport=transport, cli_provider_id=provider)
+    result = client.put(endpoint, headers=headers | {"Idempotency-Key": "account-save"},
+                        json=dict(action="profile", value=value, expected_config_hash=before["config_hash"]))
+    assert result.status_code == 200, result.text
+    after = client.get(endpoint).json()
+    assert after["config"]["active_id"] == before["config"]["active_id"]
+    assert after["workflow_role_assignments"] == before["workflow_role_assignments"]
+    assert any(p["id"] == value["id"] for p in after["role_profiles"])
+    public = next(p for p in after["config"]["profiles"] if p["id"] == value["id"])
+    assert not public["has_key"] and "api_key" not in public
+    runtime = profile_settings(next(p for p in read_config()["profiles"] if p["id"] == value["id"]))
+    assert not runtime.llm_api_key
+    assert (runtime.llm_base_url, runtime.llm_model, runtime.llm_transport, runtime.llm_cli_provider_id) == (
+        url, model, transport, provider)
