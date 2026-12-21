@@ -10,11 +10,14 @@ from app.model_settings import profile_settings
 from app.v2 import subscriptions
 from app.v2.inference import AuditedProvider, AttemptFailure
 
+WB_MODELS = ("deepseek-v4.1-flash", "hy4std", "hy4flash", "glm-5.3-flash")
+
 
 class Process:
     def __init__(self, account, result):
         self.stdin = io.StringIO()
-        info = dict(models=[{"id": "auto"}, {"id": "glm-5.1"}], account=account)
+        # The CLI account may still return legacy models; the pinned whitelist must ignore them.
+        info = dict(models=[{"id": "auto"}, {"id": "glm-5.1"}] + [{"id": m} for m in WB_MODELS], account=account)
         init = dict(type="control_response", response=dict(request_id="catalog", response=info))
         self.stdout = io.StringIO(json.dumps(init) + "\n" + (json.dumps(result) if result else ""))
 
@@ -32,7 +35,11 @@ class Process:
 
 
 def setup_native(monkeypatch, tmp_path, account, result=None):
-    config = dict(models=[dict(id="glm-5.1", maxInputTokens=200000, maxOutputTokens=48000)])
+    # hy4std/hy4flash come from the account remote catalog and are absent from
+    # the bundled product.json; include only the bundled members here.
+    bundled = [dict(id=m, maxInputTokens=1000000, maxOutputTokens=128000)
+               for m in ("deepseek-v4.1-flash", "glm-5.3-flash")]
+    config = dict(models=bundled + [dict(id="glm-5.1", maxInputTokens=200000, maxOutputTokens=48000)])
     monkeypatch.setattr(wb, "installation", lambda: (tmp_path / "cli.mjs", tmp_path / "product.json", config))
     process = Process(account, result)
 
@@ -47,7 +54,7 @@ def setup_native(monkeypatch, tmp_path, account, result=None):
 
 
 def provider(cls):
-    return cls(profile_settings(dict(base_url="cli://workbuddy", transport="local_cli", model="glm-5.1", timeout=10)))
+    return cls(profile_settings(dict(base_url="cli://workbuddy", transport="local_cli", model="glm-5.3-flash", timeout=10)))
 
 
 def test_catalog_without_login_never_sends_prompt(monkeypatch, tmp_path):
@@ -60,9 +67,15 @@ def test_catalog_without_login_never_sends_prompt(monkeypatch, tmp_path):
 
 def test_catalog_is_private_and_exact(monkeypatch, tmp_path):
     setup_native(monkeypatch, tmp_path, {"userId":"redacted-id"})
-    row, = subscriptions.discover({"channel":"workbuddy"})
-    assert row["id"] == "glm-5.1" and row["registered"]
-    assert "redacted-id" not in json.dumps(row)
+    rows = subscriptions.discover({"channel":"workbuddy"})
+    assert [row["id"] for row in rows] == list(WB_MODELS)
+    assert all(row["registered"] for row in rows)
+    assert "glm-5.1" not in [row["id"] for row in rows]
+    by_id = {row["id"]: row for row in rows}
+    assert by_id["deepseek-v4.1-flash"]["context"] == 1000000
+    assert by_id["glm-5.3-flash"]["context"] == 1000000
+    assert by_id["hy4std"]["context"] == 960000 and by_id["hy4flash"]["context"] == 960000
+    assert "redacted-id" not in json.dumps(rows)
 
 
 @pytest.mark.parametrize("cls", [OpenAICompatibleProvider, AuditedProvider])

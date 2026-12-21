@@ -20,6 +20,11 @@ CHANNELS = {"codex": ("cli://codex", "ChatGPT", "unknown"),
             "zcode": ("cli://zcode", "ZCode", "glm"),
             "workbuddy": ("cli://workbuddy", "WorkBuddy", "unknown")}
 EFFORTS = {"disabled", "enabled", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+# Capacities are registered for these models but the account's model/list may
+# omit them in this CLI build. Keep them selectable so registration is visible;
+# model_info still reports registered/context from the capacity registry, and a
+# model with no registered capacity is never force-added.
+CODEX_PINNED_MODELS = ("gpt-6.2-sol", "gpt-6.3-astra")
 _lock = threading.RLock()
 _sessions = {}
 
@@ -45,6 +50,11 @@ def codex_models(rows):
             continue
         efforts = [e.get("reasoningEffort") for e in row.get("supportedReasoningEfforts", [])]
         result.append(model_info("codex", model, efforts, contexts.get(model)))
+    present = {row_["id"] for row_ in result}
+    for model in CODEX_PINNED_MODELS:
+        if model in present or get_capacity("cli://codex", model) is None:
+            continue
+        result.append(model_info("codex", model, [], contexts.get(model)))
     return result
 
 

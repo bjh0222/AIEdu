@@ -77,6 +77,10 @@ FAKE_ZCODE_SERVER = textwrap.dedent(r'''
         if frame.get("method") == "workspace/generateText":
             params = frame.get("params") or {}
             selection = (params.get("selection") or {})
+            if mode == "echo-selection":
+                print(json.dumps({"id": frame_id, "result": {
+                    "text": json.dumps({"modelId": selection.get("modelId")})}}), flush=True)
+                continue
             if selection.get("providerId") == "missing":
                 print(json.dumps({"id": frame_id, "error": {
                     "code": -32603, "message": "Provider Registry 中不存在 Provider: missing",
@@ -246,6 +250,77 @@ def test_zcode_timeout_is_unknown(tmp_path, _fake_env_cleanup):
     assert exc.value.outcome_unknown
 
 
+# ---------------------------------------------------------------- zcode provider 配置注入
+
+def _make_desktop_layout(home):
+    endpoint = (home / ".zcode" / "v2" / "runtime" / "provider"
+                / "windows-x86_64" / "4.2.1" / "endpoint-abc")
+    endpoint.mkdir(parents=True)
+    (endpoint / "zcode-builtin.json").write_text("{}", encoding="utf-8")
+    (home / ".zcode" / "v2" / "provider_config.json").write_text("{}", encoding="utf-8")
+    return endpoint
+
+
+def test_zcode_config_env_injects_paired_paths(tmp_path):
+    from app.llm import transports as tr
+    home = tmp_path / "home"
+    endpoint = _make_desktop_layout(home)
+    injected = tr._zcode_provider_config_env(environ={}, home=home)
+    assert injected[tr._ZCODE_BUILTIN_CONFIG_ENV] == str(endpoint / "zcode-builtin.json")
+    assert injected[tr._ZCODE_PERSONAL_CONFIG_ENV] == str(home / ".zcode" / "v2" / "provider_config.json")
+
+
+def test_zcode_config_env_respects_explicit_pair(tmp_path):
+    from app.llm import transports as tr
+    env = {tr._ZCODE_BUILTIN_CONFIG_ENV: "C:/custom/builtin.json",
+           tr._ZCODE_PERSONAL_CONFIG_ENV: "C:/custom/personal.json"}
+    assert tr._zcode_provider_config_env(environ=env, home=tmp_path) == {}
+
+
+def test_zcode_config_env_requires_personal_side(tmp_path):
+    """personal 缺失时不注入任何变量（CLI 要求成对提供，缺一反而触发 release 解析报错）。"""
+    from app.llm import transports as tr
+    home = tmp_path / "home"
+    endpoint = (home / ".zcode" / "v2" / "runtime" / "provider"
+                / "windows-x86_64" / "4.2.1" / "endpoint-abc")
+    endpoint.mkdir(parents=True)
+    (endpoint / "zcode-builtin.json").write_text("{}", encoding="utf-8")
+    assert tr._zcode_provider_config_env(environ={}, home=home) == {}
+
+
+def test_zcode_generate_passes_extra_env_to_spawn(tmp_path, _fake_env_cleanup, monkeypatch):
+    from app.llm import transports as tr
+    captured: dict = {}
+    real = tr._CliProcess
+
+    class Spy(real):
+        def __init__(self, *args, **kwargs):
+            captured["extra_env"] = kwargs.get("extra_env")
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(tr, "_CliProcess", Spy)
+    provider = _provider(tmp_path, slug="zcode", mode_env={"FAKE_ZCODE_MODE": "ok"})
+    content, _latency, _usage, _finish = tr._zcode_generate(
+        provider, [{"role": "user", "content": "你好"}], None)
+    assert content == "正常"
+    assert isinstance(captured["extra_env"], dict)
+
+
+def test_zcode_reasoning_effort_maps_to_model_suffix(tmp_path, _fake_env_cleanup):
+    """思考强度唯一入口是 modelId 的 $<level> 后缀（2026-12-20 Zod 探针实测）。"""
+    provider = _provider(tmp_path, slug="zcode", mode_env={"FAKE_ZCODE_MODE": "echo-selection"})
+    provider.reasoning_effort = "high"
+    content, *_ = local_cli_post(provider, [{"role": "user", "content": "你好"}], None)
+    assert json.loads(content)["modelId"] == "GLM-5.3-Flash$high"
+
+
+def test_zcode_reasoning_effort_unset_keeps_plain_model(tmp_path, _fake_env_cleanup):
+    provider = _provider(tmp_path, slug="zcode", mode_env={"FAKE_ZCODE_MODE": "echo-selection"})
+    provider.reasoning_effort = None
+    content, *_ = local_cli_post(provider, [{"role": "user", "content": "你好"}], None)
+    assert json.loads(content)["modelId"] == "GLM-5.3-Flash"
+
+
 # ---------------------------------------------------------------- dispatch/meta
 
 def test_transport_meta_honest_flags(tmp_path):
@@ -260,6 +335,15 @@ def test_transport_meta_honest_flags(tmp_path):
     assert meta["harness_wrapped"] is True
     assert meta["upstream_identity_not_verified"] is True
     assert meta["provider_id"] == "account:bigmodel-start-plan"
+
+
+def test_transport_meta_http_has_no_cli_flags(tmp_path):
+    """http 传输的 transport_meta 只含 mode=http（与 v2 call_request 内联语义一致）。"""
+    provider = OpenAICompatibleProvider(profile_settings({
+        "id": "http-profile", "name": "http", "base_url": "http://127.0.0.1:9/v1",
+        "model": "m", "api_key": "", "timeout": 5, "json_mode": True, "model_family": "x",
+    }))
+    assert transport_meta(provider) == {"mode": "http"}
 
 
 def test_provider_dispatches_local_cli_without_http(tmp_path, _fake_env_cleanup, monkeypatch):

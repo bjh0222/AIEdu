@@ -213,7 +213,7 @@ def polish(payload: PromptPolishRequest, key: str) -> dict:
             return prior
 
         prompt_manifest = {
-            "method_version": "prompt-polish.v4",
+            "method_version": "prompt-polish.v5",
             "model_role": "chat",
             "raw_input_hash": digest({"raw_input": payload.raw_input}),
             "entries": [skill_entry(skill, "C")],

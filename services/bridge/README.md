@@ -63,9 +63,15 @@ ZCode 账号走 AI Edu provider 层的 `local_cli` 传输（`app/llm/transports.
 }
 ```
 
-前置条件：`zcode login [zai|bigmodel]` 完成一次浏览器授权（CLI 无登录态时，
-app-server 的 provider 注册表为空，调用返回 401 语义的明确错误）。CLI 未在 PATH 时，
-用 `cli_command` 指定完整启动命令（如 `node C:\...\ZCode\resources\glm\zcode.cjs`）。
+前置条件：`zcode login bigmodel` 完成一次浏览器授权（CLI 与桌面端登录态不共享；
+账号 provider 只存在于桌面端桥接会话或 CLI 自身登录后的注册表，未登录时调用返回
+401 语义的明确错误）。传输层 spawn CLI 时自动注入桌面端 provider 配置路径
+（`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` + `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 成对；
+发现顺序：装目录 `resources/glm/provider/` → `~/.zcode/v2/runtime/provider/` 下最新
+`zcode-builtin.json` 与 `~/.zcode/v2/provider_config.json`；已显式设置的环境变量不覆盖。
+2026-12-20 实测：不注入时 CLI 在桌面端安装布局下启动即报"无法定位 CLI ZCode Built-in
+Provider Config"，login 亦被同一问题阻断）。CLI 未在 PATH 时，用 `cli_command`
+指定完整启动命令（如 `node C:\...\ZCode\resources\glm\zcode.cjs`）。
 
 诚实边界（所有通道通用）：CLI 会注入自身系统指令（`harness_wrapped=true`）；
 上游模型身份 operator-declared（`upstream_identity_not_verified=true`），均随

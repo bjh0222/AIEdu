@@ -12,6 +12,16 @@ from pathlib import Path
 
 from .provider import LLMError
 
+# Operator-pinned WorkBuddy model set. The desktop CLI account catalog can return
+# a different (or empty) model list; this workspace deliberately exposes and
+# dispatches only these IDs. Their capacities are registered in
+# v2/model_capacities.json under cli://workbuddy. Account initialization is still
+# required below so unconfirmed desktop logins never reach inference.
+# hy4std / hy4flash come from the account's remote model catalog (workbuddy.cn
+# product-config-v3), not the bundled product.json; the service rejects other hy4
+# aliases (hy4-preview / hy4-preview-x) with "service info not found".
+VISIBLE_MODELS = ("deepseek-v4.1-flash", "hy4std", "hy4flash", "glm-5.3-flash")
+
 
 class LoginRequired(LLMError):
     def __init__(self):
@@ -70,17 +80,18 @@ def _initialize(proc, config):
                 ("email", "userId", "username", "userName", "accountId", "name", "id", "uin", "loggedIn")):
             raise LoginRequired()
         catalog = {row["id"]: row for row in config["models"]}
+        offered = {row.get("id", ""): row for row in info.get("models", [])}
         models = []
-        for row in info.get("models", []):
-            model = row.get("id", "")
-            if model not in catalog or model in ("auto", "default") or not re.fullmatch(r"[\w.-]{1,120}", model):
+        for model in VISIBLE_MODELS:
+            opts = catalog.get(model)
+            # Models from the account's remote catalog (e.g. hy4std/hy4flash) are
+            # not in the bundled product.json; allow them as long as the pinned set
+            # lists them (their capacities are registered in v2/model_capacities.json).
+            if opts and (not opts.get("maxInputTokens") or not opts.get("maxOutputTokens")):
                 continue
-            opts = catalog[model]
-            if not opts.get("maxInputTokens") or not opts.get("maxOutputTokens"):
-                continue
-            efforts = row.get("supportedReasoningEfforts") or []
+            efforts = offered.get(model, {}).get("supportedReasoningEfforts") or []
             levels = [e.get("reasoningEffort") if isinstance(e, dict) else e for e in efforts]
-            models.append((model, [e for e in levels if e in ("minimal","low","medium","high","xhigh","max")]))
+            models.append((model, [e for e in levels if e in ("minimal", "low", "medium", "high", "xhigh", "max")]))
         return models
 
 

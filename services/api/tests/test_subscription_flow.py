@@ -20,7 +20,10 @@ def test_codex_auth_and_catalog(monkeypatch, tmp_path):
     ]
     proc = type("Mock", (), {"stdin":io.StringIO(),"stdout":map(json.dumps,frames)})()
     result = sub._codex(proc, {"relogin":False})
-    assert result == [dict(id="fixture", efforts=["high"], context=98765, output=None, registered=False)]
+    fixture = dict(id="fixture", efforts=["high"], context=98765, output=None, registered=False)
+    # Registered-but-omitted models are pinned so they stay selectable.
+    assert result[0] == fixture
+    assert {row["id"] for row in result} == {"fixture", "gpt-6.2-sol", "gpt-6.3-astra"}
     assert "account/login/start" in proc.stdin.getvalue()
 
 
@@ -96,3 +99,20 @@ def test_exact_subscription_capacity():
     assert request_capacity([], cap)["reserved_output_tokens"] == 128000
     assert get_capacity("cli://codex", "gpt-6.3-astra-unknown") is None
     assert get_capacity("https://fixture.invalid", "gpt-6.3-astra") is None
+
+
+def test_codex_pins_registered_models_absent_from_catalog(monkeypatch, tmp_path):
+    # gpt-6.2-sol and gpt-6.3-astra are capacity-registered but this CLI build's
+    # model/list omits them; they must still appear as selectable, with sourced capacity.
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": []}))
+    rows = sub.codex_models([])
+    ids = [row["id"] for row in rows]
+    assert "gpt-6.2-sol" in ids and "gpt-6.3-astra" in ids
+    by_id = {row["id"]: row for row in rows}
+    assert by_id["gpt-6.2-sol"]["registered"] and by_id["gpt-6.2-sol"]["context"] == 500000
+    assert by_id["gpt-6.3-astra"]["registered"] and by_id["gpt-6.3-astra"]["context"] == 272000
+    # No duplication when the CLI does return them.
+    both = sub.codex_models([{"model": "gpt-6.2-sol"}, {"model": "gpt-6.3-astra"}])
+    assert [row["id"] for row in both].count("gpt-6.2-sol") == 1
+    assert [row["id"] for row in both].count("gpt-6.3-astra") == 1
