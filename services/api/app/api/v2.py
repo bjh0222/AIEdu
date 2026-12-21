@@ -198,7 +198,7 @@ async def upload_material(task_id: str, request: Request, key=Depends(action_key
     suffix = PurePath(filename).suffix.lower()
     if suffix in {".doc", ".ppt"}:
         raise DomainError("LEGACY_OFFICE_FORMAT_REQUIRES_SAVE_AS", 422, filename=filename)
-    if "/" in filename or "\\" in filename or suffix not in {".txt", ".md", ".csv", ".markdown", ".pdf", ".docx", ".pptx", ".epub"}:
+    if "/" in filename or "\\" in filename or suffix not in {".txt", ".md", ".csv", ".markdown", ".pdf", ".docx", ".pptx", ".epub", ".jpg", ".jpeg", ".png", ".webp"}:
         raise DomainError("UNSUPPORTED_MATERIAL_TYPE", 422)
     try:
         revision = int(request.headers["X-Expected-Revision"])
@@ -207,9 +207,15 @@ async def upload_material(task_id: str, request: Request, key=Depends(action_key
     # Fail closed before consuming the request body when capacity has not been measured.
     with SessionLocal() as db:
         before = tasks.goal(db, task_id)
+        from ..v2.training import selected
+        training = selected(load(before.task_state_json)["context"])
+        if suffix in {".jpg", ".jpeg", ".png", ".webp"} and not training:
+            raise DomainError("UNSUPPORTED_MATERIAL_TYPE", 422)
         if before.input_revision != revision:
             raise DomainError("CONTEXT_STALE")
     result = await ingest_request(request, resource_policy(), filename=filename)
+    if training:
+        result["material_injection_policy"] = "direct_training_b.v1"
     request_hash = digest({"task_id": task_id, "raw_hash": result["raw_hash"], "filename": filename, "revision": revision})
     with write() as db:
         obj = tasks.goal(db, task_id)
@@ -227,6 +233,18 @@ async def upload_material(task_id: str, request: Request, key=Depends(action_key
         tasks.remember(state, key, request_hash, result, "upload_material")
         obj.task_state_json = dump(state)
     return result
+
+
+@secured.get("/tasks/{task_id}/training/{run_id}")
+def training_problem(task_id: str, run_id: str):
+    from ..v2.training import access
+    return access(task_id, run_id)
+
+
+@secured.post("/tasks/{task_id}/training/{run_id}")
+def training_evaluate(task_id: str, run_id: str, body: dict):
+    from ..v2.training import access
+    return access(task_id, run_id, body)
 
 
 @secured.post("/tasks/{task_id}/runs", status_code=202)

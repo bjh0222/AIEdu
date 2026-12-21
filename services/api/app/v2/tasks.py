@@ -151,6 +151,29 @@ def require_live_task(db, task_id):
         raise DomainError("RESOURCE_TRASHED", 409)
 
 
+def freeze_input(db, payload, fields, revision):
+    from .training import selected
+    data = payload.model_dump()
+    if selected(data):
+        data["execution_policy"]["training"] = True
+        data["spec_bindings"] = []
+        data["requested_artifacts"] = []
+        data["research_request"] = {"enabled": False}
+        return context_of(live_context(db, data), revision)
+    from .research_contracts import RESEARCH_PIPELINE_VERSION
+    from .knowledge import freeze_guidance
+    from .insights import freeze_profile
+    from .import_profiles import freeze_import_profiles
+    from .understanding_assets import freeze_subject_understanding
+    from .knowledge_assets import freeze_evaluation_frameworks
+    resolved = resolve_task(data, fields)
+    resolved["research_policy"] = research_policy(resolved)
+    resolved["research_pipeline_version"] = RESEARCH_PIPELINE_VERSION
+    frozen = freeze_import_profiles(db, freeze_profile(db, freeze_guidance(db, bind_specs(db, resolved))))
+    frozen = freeze_evaluation_frameworks(db, frozen)
+    return context_of(live_context(db, freeze_subject_understanding(frozen)), revision)
+
+
 def create_task(payload, key, explicit_fields=None):
     body = digest(payload.model_dump())
     with write() as db:
@@ -159,19 +182,9 @@ def create_task(payload, key, explicit_fields=None):
             if existing.request_hash != body:
                 raise DomainError("IDEMPOTENCY_CONFLICT")
             return load(existing.task_state_json)["creation_receipt"]
-        resolved = resolve_task(payload.model_dump(), explicit_fields if explicit_fields is not None else payload.model_fields_set)
-        resolved["research_policy"] = research_policy(resolved)
-        from .research_contracts import RESEARCH_PIPELINE_VERSION
-        resolved["research_pipeline_version"] = RESEARCH_PIPELINE_VERSION
-        from .knowledge import freeze_guidance
-        from .insights import freeze_profile
-        from .import_profiles import freeze_import_profiles
-        from .understanding_assets import freeze_subject_understanding
-        from .knowledge_assets import freeze_evaluation_frameworks
-        frozen = freeze_import_profiles(db, freeze_profile(db, freeze_guidance(db, bind_specs(db, resolved))))
-        frozen = freeze_evaluation_frameworks(db, frozen)
-        context = context_of(live_context(db, freeze_subject_understanding(frozen)), 1)
-        plan = compile_plan(context)
+        fields = explicit_fields if explicit_fields is not None else payload.model_fields_set
+        context = freeze_input(db, payload, fields, 1)
+        plan = {"conflicts": []} if context["execution_policy"].get("training") is True else compile_plan(context)
         ensure_no_intent_conflicts(plan["conflicts"], stage="task_create")
         task_id = str(uuid4())
         response = {"task_id": task_id, "input_revision": 1, "context_hash": context["context_hash"],
@@ -203,7 +216,8 @@ def mutate_input(task_id, payload, key, confirmation=False):
         if confirmation:
             if payload.context_hash != state["context"]["context_hash"]:
                 raise DomainError("CONTEXT_STALE")
-            plan = compile_plan(state["context"])
+            from .training import selected
+            plan = {"conflicts": []} if selected(state["context"]) else compile_plan(state["context"])
             ensure_no_intent_conflicts(plan["conflicts"], stage="task_confirmation")
             missing = []
             for mid in state["context"]["material_ids"]:
@@ -218,18 +232,7 @@ def mutate_input(task_id, payload, key, confirmation=False):
         else:
             state["history"].append(state["context"])
             obj.input_revision += 1
-            from .knowledge import freeze_guidance
-            from .insights import freeze_profile
-            from .import_profiles import freeze_import_profiles
-            from .understanding_assets import freeze_subject_understanding
-            from .knowledge_assets import freeze_evaluation_frameworks
-            resolved = resolve_task(payload.input.model_dump(), payload.input.model_fields_set)
-            resolved["research_policy"] = research_policy(resolved)
-            from .research_contracts import RESEARCH_PIPELINE_VERSION
-            resolved["research_pipeline_version"] = RESEARCH_PIPELINE_VERSION
-            frozen = freeze_import_profiles(db, freeze_profile(db, freeze_guidance(db, bind_specs(db, resolved))))
-            frozen = freeze_evaluation_frameworks(db, frozen)
-            state["context"] = context_of(live_context(db, freeze_subject_understanding(frozen)), obj.input_revision)
+            state["context"] = freeze_input(db, payload.input, payload.input.model_fields_set, obj.input_revision)
             obj.title = payload.input.title
             state["task_state"] = "draft"
         response = {"task_id": task_id, "input_revision": obj.input_revision, "task_state": state["task_state"],
@@ -260,6 +263,10 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
             raise DomainError("ACTIVE_RUN")
         run_id, root_id, artifact_id = str(uuid4()), str(uuid4()), str(uuid4())
         context = state["context"]
+        from .training import selected
+        training = selected(context)
+        if training and (not context["material_ids"] or payload.mode != "configured"):
+            raise DomainError("TRAINING_MATERIAL_REQUIRED", 422)
         chunks = []
         if context["material_ids"]:
             # New runs bind the complete extracted UTF-8 text to A. No source
@@ -269,6 +276,8 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                 if (material is None or material.goal_id != task_id
                         or material.extract_status != "ok" or not material.extracted_hash):
                     raise DomainError("MATERIAL_INCOMPLETE")
+                if not training and material.extractor_version == "training-photo.v1":
+                    raise DomainError("UNSUPPORTED_MATERIAL_TYPE", 422)
         requested_policy = context.get("execution_policy", {})
         # S10: quality_layers is validated and frozen at start; absent keeps the
         # legacy all-on behavior for existing tasks.
@@ -281,7 +290,7 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         requested_rounds = requested_policy.get("network_tool_rounds", 3)
         if type(requested_rounds) is not int or not 0 <= requested_rounds <= 12:
             raise DomainError("NETWORK_TOOL_POLICY_INVALID", 422)
-        network_enabled = payload.mode == "configured" and research_enabled
+        network_enabled = payload.mode == "configured" and research_enabled and not training
         planning_sources = network_enabled and planning_sources
         rounds = requested_rounds if network_enabled else 0
         network_policy = {
@@ -318,25 +327,30 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         )
         # Do not first bind a new task to a legacy layout and only later ask A
         # to design it. Existing runs already contain their immutable plans.
-        units = [] if planning_pending else build_units(context, chunks, demo=payload.mode == "demo")
+        units = [] if training or planning_pending else build_units(context, chunks, demo=payload.mode == "demo")
         plan = {"schema_version": "aiedu.plan.v1", "units": units, "network_policy": network_policy}
         plan["plan_hash"] = digest(plan)
         frozen = {"context": context, "plan": plan, "quality_profile": quality_profile,
-                  "check_plan": compile_plan(context, network_policy, quality_layers=quality_layers,
+                  "check_plan": {} if training else compile_plan(context, network_policy, quality_layers=quality_layers,
                                              quality_profile=quality_profile), "mode": payload.mode,
                   "artifact_id": artifact_id, "version_id": None, "stages": {}, "stop_reason": None,
                   "intent_pending": planning_pending, "automatic": automatic,
                   "canary_direct_bc": canary_direct_bc,
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
-        frozen["quality_protocol"] = review_protocol_manifest(quality_profile)
+        frozen["quality_protocol"] = ({"version":"training.v1"} if training else review_protocol_manifest(quality_profile))
         from ..model_settings import concurrency_capacity
         capacity = concurrency_capacity()
         concurrency = capacity["provider_concurrency"]
         # Defaults belong to new configured runs, not to historical frozen runs.
         # Explicit opt-out/demo retain their contracts. A new root is unlimited;
         # resuming an old root still requires its explicit budget amendment.
-        if (requested_policy.get("quality_loop", True) or automatic_repair) and payload.mode == "configured":
+        if training:
+            limit = requested_policy.get("training_call_budget")
+            if limit is not None and (type(limit) is not int or limit < 2):
+                raise DomainError("TRAINING_BUDGET", 422)
+            frozen["budget"]["calls"] = limit
+        elif (requested_policy.get("quality_loop", True) or automatic_repair) and payload.mode == "configured":
             from .optimization import validate_policy
             from .quality import POLICY
             policy = validate_policy(requested_policy.get("optimization_policy") or
@@ -364,7 +378,16 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         frozen["execution_policy"]["quality_loop"] = bool(frozen.get("optimization_policy"))
         if envelope is not None:
             frozen["benchmark_request"] = envelope
-        db.add(Tutorial(id=artifact_id, goal_id=task_id, title=obj.title))
+        if training:
+            frozen.update(training=True, intent_pending=False, canary_direct_bc=False,
+                          stages={"training_b": "running"})
+            frozen["quality_profile"] = {"id":"training.v1"}
+            frozen["execution_policy"].update(criterion_assessment=False, task_adaptive_format=False,
+                                              quality_profile=frozen["quality_profile"])
+            frozen["execution_policy"].update(material_injection_policy="direct_training_b.v1",
+                                               quality_loop=False, kb_promotion=False)
+        else:
+            db.add(Tutorial(id=artifact_id, goal_id=task_id, title=obj.title))
         db.add(GenerationJob(id=root_id, root_job_id=root_id, run_id=run_id, goal_id=task_id, job_type="task_v2",
                             status="queued", state_json=dump(frozen), action_key=key, request_hash=body,
                             state_revision=0, cancel_epoch=0))
@@ -564,6 +587,8 @@ def resume(run_id, payload, key):
         if prior:
             return prior
         cas(old, payload.expected_revision)
+        if state.get("training") and (payload.recheck_completed or payload.replan or payload.refresh_check_plan or payload.enable_research or payload.restart_quality):
+            raise DomainError("TRAINING_REQUIRES_NEW_TASK", 422)
         if state.get("synthesis_source") and (payload.recheck_completed or payload.replan or payload.refresh_check_plan):
             raise DomainError("SYNTHESIS_REQUIRES_SOURCE_BOUND_OPERATION", 422)
         if payload.enable_research and not payload.replan:
@@ -582,7 +607,7 @@ def resume(run_id, payload, key):
         from .review_contract import review_protocol_manifest
         from .quality_suite import frozen_quality_profile
         frozen_protocol = state.get("quality_protocol")
-        current_protocol = review_protocol_manifest(frozen_quality_profile(state))
+        current_protocol = frozen_protocol if state.get("training") else review_protocol_manifest(frozen_quality_profile(state))
         protocol_upgrade = None
         if frozen_protocol is not None and frozen_protocol != current_protocol:
             if not payload.quality_protocol_upgrade:
@@ -957,7 +982,12 @@ def snapshot(task_id, run_id=None):
         calls = db.query(CallDispatch).filter(CallDispatch.root_job_id.in_(select(chain.c.id)))\
                   .order_by(CallDispatch.started_at, CallDispatch.call_id).all()
         version = db.get(TutorialVersion, state["version_id"]) if state.get("version_id") else None
-        quality = load(version.quality_report) if version else reduce_quality(state["check_plan"], [], [])
+        if state.get("training"):
+            quality = {"tqi_verdict":"not_applicable", "quality_status":"not_run",
+                       "calibration_status":"not_calibrated", "professional_certification":False,
+                       **state.get("training_quality", {})}
+        else:
+            quality = load(version.quality_report) if version else reduce_quality(state["check_plan"], [], [])
         from .import_profiles import binding_status
         import_status = binding_status(db, state["context"])
         if import_status["status"] == "stale":
@@ -1214,7 +1244,10 @@ def list_tasks(cursor=None, limit=50, search=""):
             compact = " ".join(raw_input_text.split()) if isinstance(raw_input_text, str) else ""
             summary = (compact[:160] + ("…" if len(compact) > 160 else "")) if compact else None
             title = managed_title.strip() if isinstance(managed_title, str) and managed_title.strip() else owner.title
-            page.append({"task_id": owner.id, "title": title, "summary": summary, "run_id": obj.run_id if obj else None,
+            page.append({**({"trainable": True} if st.get("training_package") and obj.status == "completed"
+                            and st.get("training_quality", {}).get("verdict") == "pass"
+                            and st.get("training_hash") == digest(st["training_package"]) else {}),
+                         "task_id": owner.id, "title": title, "summary": summary, "run_id": obj.run_id if obj else None,
                          "demo": st.get("mode") == "demo" if obj else None,
                          "state": obj.status if obj else load(owner.task_state_json)["task_state"],
                          "needs_action": bool(needs_action), "state_revision": obj.state_revision if obj else owner.input_revision,

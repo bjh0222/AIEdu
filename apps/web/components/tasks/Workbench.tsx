@@ -233,7 +233,12 @@ export default function Workbench({ taskId }: { taskId: string }) {
     );
   }
 
-  // 仅有草稿输入（尚未启动 run）。
+  if (run?.state === "completed" && run.stop_reason === "training_ready") {
+    return <section className="panel panel-pad">
+      <h1 className="title">{task?.title}</h1>
+      <Link className="btn btn-primary" href={`/tasks/${taskId}/train?run=${run.run_id}`}>可训练 · 进入训练</Link>
+    </section>;
+  }
   if (!run) {
     const t = (snapshot as { task: { raw_input?: string; title?: string } }).task;
     return (

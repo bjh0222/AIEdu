@@ -497,13 +497,18 @@ def execute_run(run_id: str, provider_factory=None):
             operation_state = load(obj.state_json)
             from .feature_modes import validate_feature_modes
             validate_feature_modes()
-            frozen_protocol = ensure_quality_protocol(operation_state)
+            frozen_protocol = (operation_state["quality_protocol"] if operation_state.get("training")
+                               else ensure_quality_protocol(operation_state))
             if operation_state.get("quality_protocol") != frozen_protocol:
                 # Existing paused roots predate the freeze. The explicit resume
                 # child adopts the complete current manifest before any call.
                 operation_state["quality_protocol"] = frozen_protocol
                 obj.state_json = dump(operation_state)
                 obj.state_revision += 1
+        if operation_state.get("training"):
+            from .training import execute
+            execute(run_id, worker, epoch, operation_state, provider_factory)
+            return
         if operation_state.get("synthesis_source"):
             from .synthesis import execute_synthesis
             execute_synthesis(run_id, worker, epoch, operation_state, provider_factory)

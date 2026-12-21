@@ -744,7 +744,24 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         schema_for_identity = output_schema
     capacity = get_capacity(profile.llm_base_url, profile.llm_model)
     planned = planned_output_tokens(profile, output_tokens, capacity)
+    training_parts = None
+    image_reserve = 0
+    if stage == "training_b" and data.get("photos"):
+        from .storage import BlobStore as PhotoStore
+        if getattr(profile, "llm_transport", "http") == "local_cli":
+            raise DomainError("TRAINING_VISION_REQUIRED", 422)
+        training_parts = [{"type":"text", "text":messages[1]["content"]}]
+        for photo in data["photos"]:
+            encoded = PhotoStore().get(photo).decode("ascii")
+            training_parts.append({"type":"image_url", "image_url":{"url":"data:image/jpeg;base64,"+encoded}})
+        if not capacity:
+            raise DomainError("CAPACITY_UNKNOWN", 422)
+        # Internal allowance for normalized 2048px images. Actual provider usage is settled separately.
+        image_reserve = 24576 * len(data["photos"])
+        capacity = {**capacity, "safety_margin_tokens": capacity["safety_margin_tokens"] + image_reserve}
     estimate = request_capacity(messages, capacity, planned["reserved_output_tokens"])
+    if image_reserve:
+        estimate["estimated_image_reserve"] = image_reserve
     reserved_output_tokens = estimate["reserved_output_tokens"]
     estimate.update({
         key: value for key, value in planned.items()
@@ -943,7 +960,7 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                 messages[0]["content"], messages[1]["content"], response_format=response_format
             )
         else:
-            output, latency, usage = provider.complete_json(messages[0]["content"], messages[1]["content"])
+            output, latency, usage = provider.complete_json(messages[0]["content"], training_parts or messages[1]["content"])
     except LLMError as exc:
         outcome = getattr(exc, "outcome", "unknown")
         failure_code = getattr(exc, "code", "PROVIDER_FAILURE_UNCLASSIFIED")

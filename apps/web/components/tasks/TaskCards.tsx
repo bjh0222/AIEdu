@@ -13,6 +13,7 @@ function status(t: TaskListItem): { text: string; tone: Tone } {
   if (t.state === "queued" || t.state === "running") return { text: "进行中", tone: "primary" };
   if (t.state === "paused") return { text: "已暂停", tone: "warn" };
   if (t.state === "failed" || t.state === "interrupted") return { text: "已中断", tone: "danger" };
+  if (t.trainable) return { text: "可训练", tone: "ok" };
   if (t.state === "completed") return { text: t.version_id ? "可阅读" : "已结束", tone: "ok" };
   return { text: "未启动", tone: "primary" };
 }
@@ -26,9 +27,9 @@ function summary(t: TaskListItem): string {
 
 function TaskCard({ task, onChanged }: { task: TaskListItem; onChanged: () => void }) {
   const finished = task.state === "completed";
-  const href = finished && task.version_id ? `/tasks/${task.task_id}/read` : `/tasks/${task.task_id}`;
+  const href = task.trainable ? `/tasks/${task.task_id}/train?run=${task.run_id}` : finished && task.version_id ? `/tasks/${task.task_id}/read` : `/tasks/${task.task_id}`;
   const hint = status(task);
-  const actionLabel = task.needs_action ? "处理" : finished && task.version_id ? "阅读" : "打开";
+  const actionLabel = task.trainable ? "训练" : task.needs_action ? "处理" : finished && task.version_id ? "阅读" : "打开";
   const text = summary(task);
 
   return (

@@ -54,6 +54,12 @@ function bodyOfContent(content: ComposeContent): Record<string, unknown> {
   const body: Record<string, unknown> = { raw_input: content.rawInput, mode: "configured" };
   if (content.title.trim()) body.title = content.title.trim();
   if (content.domain) body.domain_key = content.domain;
+  if (content.scene === "training" || content.rawInput.includes("编程仿真训练")) {
+    body.spec_bindings = [{ artifact_role: "training", scene: "training" }];
+    body.execution_policy = { training: true, kb_promotion: false, quality_profile: "correctness_only.v1",
+      training_call_budget: content.callBudget };
+    return body;
+  }
   if (content.scope) body.generation_scope = content.scope;
   if (content.scene) body.spec_bindings = [{ artifact_role: content.scene === "exam_paper" ? "paper" : content.scene === "exercise" ? "exercise" : "tutorial", scene: content.scene }];
   body.execution_policy = {
@@ -203,10 +209,15 @@ export default function NewTask() {
 
   const paidOk = caps?.paid_calls_enabled ?? false;
   const materialsReady = caps?.materials.resource_policy_status === "ready";
+  const training = scene === "training" || text.includes("编程仿真训练");
+  const advanced = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (training && advanced.current) advanced.current.open = true;
+  }, [training]);
   const scenes = useMemo(() => caps?.scenes.filter((s) => s !== "exam") ?? [], [caps]);
 
   function currentContent(): ComposeContent {
-    return { rawInput: text, title, domain, scene, scope, research, callBudget };
+    return { rawInput: training && !text.trim() ? "编程仿真训练" : text, title, domain, scene, scope, research, callBudget };
   }
 
   function updateDraft(composeId: string, update: (value: ComposeDraft) => ComposeDraft): ComposeDraft | null {
@@ -304,9 +315,9 @@ export default function NewTask() {
     !!draft.taskId || !!draft.failedStep || draft.pendingKeys.length > 0 || draft.status === "conflicts"
   );
   const draftMissingFiles = draft?.materials.filter((item) => !item.sourceId).length ?? 0;
-  const canStart = !!caps && paidOk && text.trim().length > 0 && !busy && !polishing && !startReceipts.isBlocked() && !polishReceipts.isBlocked()
+  const canStart = !!caps && paidOk && (training ? files.length > 0 : text.trim().length > 0) && !busy && !polishing && !startReceipts.isBlocked() && !polishReceipts.isBlocked()
     && (files.length === 0 || materialsReady)
-    && (callBudget === null || Number.isInteger(callBudget) && callBudget > 0);
+    && (callBudget === null || Number.isInteger(callBudget) && callBudget >= (training ? 2 : 1));
 
   async function materialSnapshots(selected: File[]): Promise<MaterialSnapshot[]> {
     const output: MaterialSnapshot[] = [];
@@ -835,7 +846,7 @@ export default function NewTask() {
             </div>
           )}
           <div style={{ marginTop: 10 }}>
-            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={!text.trim() || polishing || polishReceipts.isBlocked("prompt_polish") || busy} aria-busy={polishing}>
+            <button type="button" className="btn" onClick={() => void polishRequirement()} disabled={training || !text.trim() || polishing || polishReceipts.isBlocked("prompt_polish") || busy} aria-busy={polishing}>
               {polishing ? "正在润色…" : "润色需求"}
             </button>
           </div>
@@ -844,7 +855,7 @@ export default function NewTask() {
           </div>
         </div>
 
-        <details className="disclosure panel panel-pad">
+        <details ref={advanced} className="disclosure panel panel-pad">
           <summary>自动匹配与高级选项</summary>
           <div style={{ display: "grid", gap: 16, marginTop: 12 }}>
             <p className="hint">不选就由后端根据原话自动匹配；这里的选择会被当作你的明确要求。</p>
@@ -861,12 +872,13 @@ export default function NewTask() {
             </div>
             <div className="field">
               <label htmlFor="scene">模式</label>
-              <select id="scene" value={scene} onChange={(e) => setScene(e.target.value)}>
+              <select id="scene" value={training ? "training" : scene} onChange={(e) => setScene(e.target.value)}>
                 <option value="">自动匹配</option>
+                <option value="training">编程仿真训练</option>
                 {scenes.map((s) => <option key={s} value={s}>{SCENE_TEXT[s] ?? s}</option>)}
               </select>
             </div>
-            <div className="field">
+            <div className="field" style={training ? { display: "none" } : undefined}>
               <label htmlFor="scope">学习范围</label>
               <select id="scope" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)}>
                 <option value="">根据需求自动判断</option>
@@ -876,9 +888,9 @@ export default function NewTask() {
               <p className="hint">你的明确选择优先。模板约束排版，内容仍由需求与材料决定。</p>
             </div>
             <div className="field">
-              <label htmlFor="files">参考资料（可选）</label>
-              <input ref={fileInputRef} id="files" type="file" multiple disabled={!materialsReady || busy} accept=".txt,.md,.markdown,.csv,.pdf,.docx,.pptx,.epub" onChange={(e) => { const incoming = Array.from(e.target.files ?? []); setFiles((current) => [...current, ...incoming]); if (fileInputRef.current) fileInputRef.current.value = ""; }} />
-              {!materialsReady && <p className="hint">资料上传暂不可用：{caps?.materials.resource_policy_reason ?? "资源策略尚未确认"}。仍可创建无资料任务。</p>}
+              <label htmlFor="files">{training ? "题目照片或文件（必选）" : "参考资料（可选）"}</label>
+              <input ref={fileInputRef} id="files" type="file" multiple disabled={!materialsReady || busy} accept={".txt,.md,.markdown,.csv,.pdf,.docx,.pptx,.epub" + (training ? ",.jpg,.jpeg,.png,.webp" : "")} onChange={(e) => { const incoming = Array.from(e.target.files ?? []); setFiles((current) => [...current, ...incoming]); if (fileInputRef.current) fileInputRef.current.value = ""; }} />
+              {!materialsReady && <p className="hint">资料上传暂不可用：{caps?.materials.resource_policy_reason ?? "资源策略尚未确认"}。{!training && "仍可创建无资料任务。"}</p>}
               <p className="hint">
                 支持 txt、md、csv、带文字层的 pdf、docx、pptx、epub；扫描件和旧版 doc/ppt 不支持。
                 {files.length > 0 && <> 已选 {files.length} 个文件</>}
@@ -906,12 +918,12 @@ export default function NewTask() {
             </div>
             <div className="field">
               <label htmlFor="call-budget">模型调用上限</label>
-              <input id="call-budget" type="number" min={1} step={1} placeholder="不限" value={callBudget === null ? "" : callBudget} onChange={(e) => setCallBudget(Number.isNaN(e.target.valueAsNumber) ? null : e.target.valueAsNumber)} />
-              <p className="hint">理解、研究、生成、检查和优化共用此上限；留空表示不限。若设置上限，预算耗尽会停止并保留最佳草稿；无进展、取消和未知回执仍受保护。</p>
+              <input id="call-budget" type="number" min={training ? 2 : 1} step={1} placeholder="不限" value={callBudget === null ? "" : callBudget} onChange={(e) => setCallBudget(Number.isNaN(e.target.valueAsNumber) ? null : e.target.valueAsNumber)} />
+              <p className="hint">{training ? "生成和检查至少需要两次调用。" : "理解、研究、生成、检查和优化共用此上限；留空表示不限。若设置上限，预算耗尽会停止并保留最佳草稿；无进展、取消和未知回执仍受保护。"}</p>
             </div>
             <div className="field">
-              <label><input type="checkbox" checked={research} onChange={(e) => setResearch(e.target.checked)} /> 允许联网研究</label>
-              <p className="hint">{research ? "优先使用当前任务材料和本地知识库；仅当本地证据不足时，才用公开主题检索外部来源。不会上传材料正文。" : "只使用当前任务材料和本地知识库，不发起外部研究请求；不会上传材料正文。"}</p>
+              {training ? <p className="hint">每次上传一道整数题，含完整约束和样例。资料将发送给生成模型，照片需支持图像的 HTTP 模型。训练使用 Python 整数子集。</p> : <><label><input type="checkbox" checked={research} onChange={(e) => setResearch(e.target.checked)} /> 允许联网研究</label>
+              <p className="hint">{research ? "优先使用当前任务材料和本地知识库；仅当本地证据不足时，才用公开主题检索外部来源。不会上传材料正文。" : "只使用当前任务材料和本地知识库，不发起外部研究请求；不会上传材料正文。"}</p></>}
             </div>
           </div>
         </details>

@@ -1,0 +1,206 @@
+"""Programming simulation v1. Only verified packages reach the training routes."""
+import keyword
+import re
+from itertools import product
+from pathlib import Path
+
+from ..db import SessionLocal
+from ..models import GoalMaterial
+from .contracts import DomainError, digest, sha
+from .runtime import dump, fence, job, load, write
+from .storage import BlobStore
+from .training_vm import parse, require, run
+
+VERSION = "integer-vm.v1"
+
+
+def selected(context):
+    return ("编程仿真训练" in context.get("raw_input", "")
+            or context.get("execution_policy", {}).get("training") is True
+            or any(spec.get("scene") in ("training", "编程仿真训练") for spec in context.get("spec_bindings", [])))
+
+
+def tokens(text):
+    require(isinstance(text, str) and len(text) <= 8192)
+    words = text.split()
+    require(words and all(re.fullmatch(r"-?[0-9]{1,19}", x) for x in words))
+    return list(map(int, words))
+
+
+def inputs(fields, values):
+    args = {}
+    i = 0
+    for f in fields:
+        size = args[f["length"]] if f.get("length") else 1
+        part = values[i:i+size]
+        require(len(part) == size and all(f["min"] <= n <= f["max"] for n in part))
+        args[f["name"]] = tuple(part) if f.get("length") else part[0]
+        i += size
+    require(i == len(values))
+    return args
+
+
+def points(fields):
+    require(isinstance(fields, list) and 1 <= len(fields) <= 8)
+    known, domains = {}, []
+    for f in fields:
+        name, lo, hi = f["name"], f["min"], f["max"]
+        require(set(f) <= {"name", "min", "max", "length"})
+        require(re.fullmatch("[a-z][a-z0-9_]{0,23}", name) and not keyword.iskeyword(name)
+                and name not in known and name not in ("print", "range", "abs", "sum", "min", "max", "len"))
+        require(type(lo) is type(hi) is int and -10**9 <= lo <= hi <= 10**9)
+        if "length" in f:
+            ref = known[f["length"]]
+            require("length" not in ref and 1 <= ref["min"] <= ref["max"] <= 1000)
+        known[name] = f
+        domains.append(sorted(n for n in {lo, lo+1, hi-1, hi, (lo+hi)//2, -1, 0, 1} if lo <= n <= hi))
+    low, high = [d[0] for d in domains], [d[-1] for d in domains]
+    rows = [low, high]
+    for i, d in enumerate(domains):
+        for v in d:
+            rows.append(low[:i]+[v]+low[i+1:])
+    if len(fields) == 2:
+        rows.extend(product(*domains))
+    for row in rows:
+        yield [v for f, x in zip(fields, row)
+               for v in [x] * (row[list(known).index(f["length"])] if "length" in f else 1)]
+    for pattern in ("up", "down", "alternate"):
+        row = []
+        for f, d in zip(fields, domains):
+            if "length" not in f:
+                row.append(d[-1])
+                continue
+            size = known[f["length"]]["max"]
+            vals = [d[i % len(d)] for i in range(size)]
+            row.extend(sorted(vals, reverse=pattern == "down") if pattern != "alternate"
+                       else [d[0] if i%2 else d[-1] for i in range(size)])
+        yield row
+
+
+def build(b, review=None):
+    for key in ("title", "statement"):
+        require(isinstance(b[key], str) and b[key].strip())
+    require(b["output"] == "integer_tokens" and b["complete"] is True)
+    fields = b["fields"]
+    cases = {}
+    require(isinstance(b["samples"], list) and 1 <= len(b["samples"]) <= 12)
+    for s in b["samples"]:
+        case, expected = tuple(tokens(s["input"])), tokens(s["output"])
+        require(case not in cases)
+        cases[case] = expected
+    count = len(cases)
+    for case in points(fields):
+        cases.setdefault(tuple(case), None)
+    require(len(cases) > count)
+    program = parse(b["reference"])
+    if review is not None:
+        require(review["correct"] is True)
+        independent = parse(review["solution"])
+    checks, peak = [], 0
+    for case, expected in cases.items():
+        args = inputs(fields, case)
+        result = run(program, args, 50000)
+        require(result["status"] == "ok" and (expected is None or result["output"] == expected))
+        if review is not None:
+            other = run(independent, args, 50000)
+            require(other["status"] == "ok" and other["output"] == result["output"])
+        peak = max(peak, result["steps"])
+        checks.append(dict(values=list(case), output=result["output"], steps=result["steps"]))
+    return dict(version=VERSION, checker="integer_tokens", budget=peak*2, checks=checks, public=count)
+
+
+def execute(run_id, worker, epoch, state, factory):
+    from .inference import invoke
+    from .tasks import live_context
+    skill = Path(__file__).with_name("training_skill.md").read_text(encoding="utf8")
+    sources, photos = [], []
+    with SessionLocal() as db:
+        ctx = live_context(db, state["context"])
+        for mid in ctx["material_ids"]:
+            m = db.get(GoalMaterial, mid)
+            require(m.goal_id == job(db, run_id).goal_id and m.extract_status == "ok")
+            text = BlobStore().get(m.extracted_hash).decode()
+            require(sha(text) == m.extracted_hash)
+            if m.extractor_version == "training-photo.v1":
+                photos.append(m.extracted_hash)
+            else:
+                sources.append(text)
+    require(sources or photos)
+
+    def call(stage, role, data, instruction):
+        return invoke(run_id, worker, epoch, state, stage=stage, unit_id=stage, role=role,
+                      data=data, system=skill+"\n"+instruction, provider_factory=factory,
+                      entries=[dict(name="training_skill", sha256=sha(skill), version=VERSION)],
+                      _json_repair=False)
+
+    b, audit = call("training_b", "generation", dict(request=ctx["raw_input"], sources=sources, photos=photos),
+                    "执行 B，识别全部题面并输出 B 对象。")
+    try:
+        candidate = build(b)
+    except (ValueError, LookupError, TypeError, SyntaxError, RecursionError):
+        raise DomainError("TRAINING_PACKAGE_INVALID", 422) from None
+    with write() as db:
+        obj = job(db, run_id)
+        fence(obj, worker, epoch)
+        state.update(stages={"training_b": "done", "training_c": "running"},
+                     training_candidate_hash=digest(candidate), training_b_audit=audit)
+        obj.state_json = dump(state)
+        obj.state_revision += 1
+    review, receipt = call("training_c", "review",
+                           {k: b[k] for k in ("statement","fields","samples","output","title")},
+                           "执行 C。独立核查规格是否完整忠实于题面并独立求解，只输出 C 对象。")
+    try:
+        require(build(b, review) == candidate)
+    except (ValueError, LookupError, TypeError, SyntaxError, RecursionError):
+        raise DomainError("TRAINING_CHECK_FAILED", 422) from None
+    with write() as db:
+        obj = job(db, run_id)
+        fence(obj, worker, epoch)
+        live_context(db, ctx)
+        from .model_roles import qualified_family
+        gen, rev = (qualified_family(a.get("model_family")) for a in (audit, receipt))
+        independent = bool(gen and rev and gen != rev)
+        state["training_quality"] = dict(scope_description="题面规格、样例与双解测试点复算", verdict="pass", quality_status="checked",
+            calibration_status="not_calibrated", professional_certification=False,
+            model_family_independent=independent, family_relationship=(
+                "different" if independent else "same" if gen and rev else "unknown"))
+        package = dict(problem=b, review=review, **candidate)
+        state["training_quality"]["package_hash"] = digest(package)
+        state.update(training_package=package, training_hash=digest(package), training_c_audit=receipt,
+                     stop_reason="training_ready", stages={"training_b":"done","training_c":"done"})
+        obj.status, obj.state_json = "completed", dump(state)
+        obj.state_revision += 1
+
+
+def access(task_id, run_id, body=None):
+    from .tasks import require_live_task
+    with SessionLocal() as db:
+        require_live_task(db, task_id)
+        obj = job(db, run_id)
+        state = load(obj.state_json)
+        p = state.get("training_package")
+        if (state.get("training_quality", {}).get("verdict") != "pass"
+                or obj.goal_id != task_id or obj.status != "completed" or not p or p.get("version") != VERSION
+                or state.get("training_hash") != digest(p) or state.get("stop_reason") != "training_ready"):
+            raise DomainError("TRAINING_NOT_READY", 409)
+    b = p["problem"]
+    if body is None:
+        return {k:b[k] for k in ("title","statement","fields","samples")} | dict(budget=p["budget"])
+    try:
+        program = parse(body["code"])
+        require(body["action"] in ("run","submit"))
+    except (ValueError, SyntaxError, TypeError, LookupError, RecursionError):
+        raise DomainError("TRAINING_SYNTAX", 422) from None
+    results = []
+    for i, case in enumerate(p["checks"]):
+        if i >= p["public"] and body["action"] == "run":
+            break
+        row = run(program, inputs(b["fields"], case["values"]), p["budget"])
+        if row["status"] == "ok" and row["output"] != case["output"]:
+            row["status"] = "wrong"
+        if i >= p["public"]:
+            row.pop("output")
+        else:
+            row["output"] = [str(v) for v in row["output"]]
+        results.append(row)
+    return results

@@ -207,7 +207,24 @@ def _ingest(stream, policy, cancel=lambda: False, blob_store=None, filename="mat
         temporary.seek(0)
         raw = temporary.read()
     suffix = Path(filename).suffix.lower()
-    if suffix in {".txt", ".md", ".csv", ".markdown"}:
+    if suffix in {".jpg", ".jpeg", ".png", ".webp"}:
+        import io
+        from PIL import Image, ImageOps
+        try:
+            with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as image:
+                if image.width * image.height > min(24000000, policy["extractor_memory_bytes"] // 16):
+                    raise ValueError
+                oriented = ImageOps.exif_transpose(image)
+                oriented.thumbnail((2048, 2048))
+                out = io.BytesIO()
+                oriented.convert("RGB").save(out, "JPEG", quality=92)
+                import base64
+                text = base64.b64encode(out.getvalue()).decode("ascii")
+        except (OSError, ValueError, Image.DecompressionBombError):
+            raise DomainError("TRAINING_IMAGE_INVALID", 422) from None
+        parsed = {"segments": [{"locator":"photo", "text":text}], "extractor_version":"training-photo.v1",
+                  "memory_limiter":"24MP"}
+    elif suffix in {".txt", ".md", ".csv", ".markdown"}:
         try:
             text = raw.decode("utf-8-sig", errors="strict")
         except UnicodeDecodeError as exc:
