@@ -92,6 +92,11 @@ for (const tamper of [null, "artifact_id", "quality_hash"] as const) {
       await dialog.getByRole("button", { name: "导出为 Markdown" }).click();
       await expect(dialog.getByRole("alert")).toContainText("固定版本的导出绑定无效");
       expect(posted).toHaveLength(0);
+      await dialog.getByRole("button", { name: "取消" }).click();
+      await expect(dialog).toBeHidden();
+      await openExport(page, "v2");
+      await expect(dialog.getByRole("button", { name: "导出为 Markdown" })).toBeEnabled();
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
     } else {
       const download = await downloadMarkdown(page, dialog);
       expect(download.suggestedFilename()).toBe("正文.md");

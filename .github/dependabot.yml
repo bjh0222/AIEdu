@@ -5,6 +5,15 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # eslint-config-next and typescript-eslint currently require TypeScript <6.1.
+      - dependency-name: "typescript"
+        versions: [">=6.1.0"]
+      # Keep ESLint and Node types on the existing Node 20 baseline.
+      - dependency-name: "eslint"
+        versions: [">=10.0.0"]
+      - dependency-name: "@types/node"
+        versions: [">=21.0.0"]
     groups:
       frontend-dependencies:
         patterns:
