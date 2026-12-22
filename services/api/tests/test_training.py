@@ -1,5 +1,6 @@
 import io
 import json
+from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -97,6 +98,71 @@ def test_training(client,monkeypatch,photo,accepted):
         assert rows[-1]["status"]==status
         assert (len(rows)==1)==(action=="run")
 
+    pending = post(client, route+"/evaluations", {"action": "submit", "code": "print(x)"}, headers)
+    assert pending.status_code == 202
+    evaluation = "/api/v2"+route+"/evaluations/"+pending.json()["evaluation_id"]
+    deadline = monotonic()+5
+    while monotonic() < deadline:
+        outcome = client.get(evaluation).json()
+        if outcome["status"] == "completed":
+            break
+        sleep(0.02)
+    assert outcome["status"] == "completed"
+    assert all(row["status"] == "ok" for row in outcome["rows"])
+    assert "output" not in outcome["rows"][-1]
+    if photo:
+        return
+
+    downloaded = client.get("/api/v2"+route+"/export")
+    assert downloaded.is_success and ".aiedu-training" in downloaded.headers["content-disposition"]
+
+    def reimport(raw, key):
+        return client.post("/api/v2/external-imports", files={"files": ("identity.aiedu-training", raw)},
+                           headers=headers|{"Idempotency-Key": key})
+
+    action_key = str(uuid4())
+    copied = reimport(downloaded.content, action_key)
+    assert copied.is_success, copied.text
+    copy = copied.json()
+    assert reimport(downloaded.content, action_key).json() == copy
+    assert copy["source_format"] == "aiedu-training.v1" and copy["trainable"]
+    copy_path = "/api/v2/tasks/"+copy["task_id"]
+    assert client.get(copy_path+"/snapshot").json()["stop_reason"] == "training_ready"
+    assert client.get(copy_path+"/training/"+copy["run_id"]).json() == problem
+    assert len(calls) == 2
+
+    from app.v2.contracts import digest
+    record = downloaded.json()
+    record["package"]["review"]["solution"] = "print(x + 0)"
+    assert reimport(json.dumps(record), str(uuid4())).status_code == 422
+    record["package_hash"] = digest(record["package"])
+    foreign = reimport(json.dumps(record), str(uuid4())).json()
+    assert foreign["run_id"] is None and not foreign["trainable"]
+    foreign_path = "/tasks/"+foreign["task_id"]
+    draft = client.get("/api/v2"+foreign_path+"/snapshot").json()
+    assert draft["task"]["execution_policy"]["training_import"] == "aiedu-training.v1"
+    start = post(client, foreign_path+"/runs", {
+        "expected_revision": draft["input_revision"],
+        "confirmed_context_hash": draft["task"]["context_hash"], "mode": "configured",
+    }, headers)
+    assert start.is_success, start.text
+    assert client.get("/api/v2"+foreign_path+"/snapshot").json()["stop_reason"] == "training_ready"
+    assert len(calls) == 3 and "reference" not in calls[2][1]["content"]
+
+    record["package"]["checks"][1]["output"] = [99]
+    record["package_hash"] = digest(record["package"])
+    changed = reimport(json.dumps(record), str(uuid4())).json()
+    changed_path = "/tasks/"+changed["task_id"]
+    draft = client.get("/api/v2"+changed_path+"/snapshot").json()
+    started = post(client, changed_path+"/runs", {
+        "expected_revision": draft["input_revision"],
+        "confirmed_context_hash": draft["task"]["context_hash"], "mode": "configured",
+    }, headers)
+    assert started.is_success
+    failed = client.get("/api/v2"+changed_path+"/snapshot").json()
+    assert failed["stop_reason"] == "TRAINING_IMPORT_REPLAY_FAILED"
+    assert len(calls) == 3
+
 
 def test_arrays():
     spec = dict(B, fields=[dict(name="n", min=1, max=7),dict(name="a", min=-5,max=9,length="n")],
@@ -105,3 +171,54 @@ def test_arrays():
     assert all(len(c["values"]) == c["values"][0]+1 for c in p["checks"])
     with pytest.raises(ValueError):
         build(dict(spec,samples=[dict(input="2 3",output="3")]))
+
+
+@pytest.mark.parametrize("text,language", [
+    ("使用 C，逐题生成", "C17"), ("用Ｃ＋＋训练", "C++17"), ("使用 Python 3.12", "Python 3"),
+    ("使用 Java 21，不用 C++", "Java 21"), ("不指定语言", None),
+])
+def test_requested_language(text, language):
+    from app.v2.training_runner import requested_language
+    assert requested_language(text) == language
+
+
+def test_c17_real_judge_and_requested_count():
+    from app.v2.training import requested_counts, verify_counts
+    from app.v2.training_cpp import assess
+    from app.v2.training_runner import prepare
+    reference = '#include <stdio.h>\nint main(void){int x;if(scanf("%d",&x)==1)printf("%d",x);}'
+    validator = ('#include <stdio.h>\nint main(void){int x;char c;'
+                 'printf("%d",scanf("%d %c",&x,&c)==1 && x>=-100 && x<=100);}')
+    result = assess(dict(title="identity", statement="Read and print x", starter="int main(void){}",
+                         validator=validator, reference=reference, checker="tokens",
+                         inputs=["1","2","-5"], sample_outputs=["1"], test_count=5),
+                    "C17", legacy=False)
+    verify_counts([result], requested_counts("每题5个测试点，3个隐藏测试点"))
+    assert prepare("C17", reference)("10", result["budget"])["output"] == "10"
+
+
+@pytest.mark.parametrize("language,variable,command", [
+    ("Python 3", "AIEDU_TRAINING_PYTHON_IMAGE", "python3 -I -B main.py"),
+    ("Java 21", "AIEDU_TRAINING_JAVA_IMAGE", "javac -proc:none --release 21"),
+])
+def test_container_contract(monkeypatch, language, variable, command):
+    from app.v2 import training_runner
+    from app.v2.contracts import DomainError
+    source = "fixture source"
+    monkeypatch.delenv(variable, raising=False)
+    with pytest.raises(DomainError, match="TRAINING_RUNTIME_UNAVAILABLE"):
+        training_runner.prepare(language, source)
+    monkeypatch.setenv(variable, "sha256:" + "a" * 64)
+    monkeypatch.setenv("DOCKER_HOST", "fixture remote")
+
+    def spawn(args, **options):
+        assert {"--network=none", "--cap-drop=ALL", "--read-only", "--pull=never"} <= set(args)
+        assert "--user=65534:65534" in args and "--pids-limit=32" in args
+        assert not any(item.startswith(("--volume", "--mount")) for item in args)
+        assert command in " ".join(args) and source not in args
+        assert "DOCKER_HOST" not in options["env"]
+        return SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(b"17\n"),
+                               stderr=io.BytesIO(), wait=lambda **_: 0)
+
+    monkeypatch.setattr(training_runner.subprocess, "Popen", spawn)
+    assert training_runner.prepare(language, source)("17")["output"] == "17"

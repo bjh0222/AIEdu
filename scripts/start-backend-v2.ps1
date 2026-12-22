@@ -13,9 +13,22 @@ if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     throw 'Private Python environment not found; see services/api/README-v2.md'
 }
 $ApiRoot = Join-Path $PSScriptRoot '..\services\api'
+$WorkspaceJudge = Join-Path $PSScriptRoot '..\..\.toolchains\training-judge'
+$WorkspaceDependencies = Join-Path $WorkspaceJudge 'python-deps'
 $TrainingDependencies = Join-Path $ApiRoot '.venv\training-runtime'
 if (Test-Path -LiteralPath $TrainingDependencies -PathType Container) {
     $env:PYTHONPATH = (@($TrainingDependencies, $env:PYTHONPATH) | Where-Object { $_ }) -join [IO.Path]::PathSeparator
+}
+if (Test-Path -LiteralPath $WorkspaceDependencies -PathType Container) {
+    $resolved = (Resolve-Path -LiteralPath $WorkspaceDependencies).ProviderPath
+    $env:PYTHONPATH = (@($resolved, $env:PYTHONPATH) | Where-Object { $_ }) -join [IO.Path]::PathSeparator
+}
+if (Test-Path -LiteralPath (Join-Path $WorkspaceJudge 'runtime.json') -PathType Leaf) {
+    try {
+        & (Join-Path $PSScriptRoot 'start-training-judge.ps1') -ApplianceRoot $WorkspaceJudge
+    } catch {
+        Write-Warning "Training appliance unavailable: $($_.Exception.Message)"
+    }
 }
 $env:AIEDU_ALLOW_PAID = if ($AllowPaid) { '1' } else { '0' }
 $env:AIEDU_ENABLE_LEGACY_API = '0'

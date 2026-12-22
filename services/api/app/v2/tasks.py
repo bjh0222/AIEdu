@@ -379,7 +379,9 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         if envelope is not None:
             frozen["benchmark_request"] = envelope
         if training:
+            from .training_runner import requested_language
             frozen.update(training=True, intent_pending=False, canary_direct_bc=False,
+                          training_language=requested_language(context["raw_input"]),
                           stages={"training_b": "running"})
             frozen["quality_profile"] = {"id":"training.v1"}
             frozen["execution_policy"].update(criterion_assessment=False, task_adaptive_format=False,

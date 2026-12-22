@@ -18,8 +18,9 @@ type Problem = {
   fields?: { name:string; min:number; max:number; length?:string }[];
   samples: {input:string; output:string}[];
 };
-type Book = {language:string; problems:Problem[]};
-type Row = {status:"ok"|"limit"|"wrong"|"error";steps:number;us:number;output?:string|string[];input?:string;expected?:string};
+type Book = {language:string; problems:Problem[]; limit_unit?: "fuel"|"ms"};
+type Row = {status:"ok"|"limit"|"wrong"|"error";steps:number;us:number;output?:string|string[];input?:string;expected?:string;diagnostic?:string};
+type Evaluation = { status:"running" } | { status:"completed"; rows:Row[] };
 type RecordItem = {date:string; result:string; ok:boolean; code:string};
 const verdict = {ok:"通过",wrong:"答案错误",limit:"超出时间限制",error:"运行错误"};
 const clock = (n:number) => [Math.floor(n/3600), Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,"0")).join(":");
@@ -87,7 +88,7 @@ export default function Studio({path}:{path:string}) {
     return ()=>window.removeEventListener("keydown",escape);
   },[]);
   if(!book)return <div className={s.loading}><Link href="/">← 返回任务</Link><p>{error||"正在载入题目…"}</p></div>;
-  const {problems,language}=book;
+  const {problems,language,limit_unit}=book;
   function pick(i:number) {
     if(busy||!problems[i])return;
     setIndex(i);setDrawer(false);setMobile(false);setWide(false);setQuery("");setTiming(false);setSeconds(0);
@@ -124,7 +125,7 @@ export default function Studio({path}:{path:string}) {
     </header>
     <nav className={s.mobile}><Link aria-label="返回任务" href="/"><ArrowLeft/></Link><button aria-pressed={!mobile} onClick={()=>setMobile(false)}><BookOpen/>题目</button><button aria-pressed={mobile} onClick={()=>setMobile(true)}><CodeXml/>代码</button></nav>
     <div ref={grid} className={s.grid}>
-      <Question key={index} {...{buttons,path,index,language,busy,setBusy,mark,setMobile}} problem={problems[index]} dark={dark}
+      <Question key={index} {...{buttons,path,index,language,busy,setBusy,mark,setMobile}} limitUnit={limit_unit} problem={problems[index]} dark={dark}
         done={passed.includes(index)} resize={e=>drag(e,grid.current!,false,setWidth)}/>
     </div>
     {drawer&&<div className={s.scrim} onClick={()=>setDrawer(false)}>
@@ -151,12 +152,15 @@ function drag(e:PointerEvent, el:HTMLElement, vertical:boolean, set:(n:number)=>
   window.addEventListener("pointermove",move);window.addEventListener("pointerup",end);window.addEventListener("pointercancel",end);
 }
 
-function Question({problem:p,buttons,path,index,language,dark,busy,setBusy,done,mark,resize,setMobile}:{
+function Question({problem:p,buttons,path,index,language,limitUnit,dark,busy,setBusy,done,mark,resize,setMobile}:{
   buttons:HTMLDivElement|null; problem:Problem; path:string; index:number; language:string; dark:boolean; busy:boolean; setBusy:(b:boolean)=>void;
+  limitUnit?: "fuel"|"ms";
   done:boolean; mark:()=>void; resize:(e:PointerEvent)=>void; setMobile:(v:boolean)=>void;
 }) {
   const key=path+"/"+index;
-  const isCpp=language.startsWith("C++");
+  const stdio=!p.fields;
+  const wallTime=limitUnit==="ms";
+  const filename=language.startsWith("Java")?"Main.java":language.startsWith("C++")?"main.cpp":language==="C17"?"main.c":"main.py";
   const [initial,setInitial]=useState(()=>read(key,p.starter??""));
   const [code,setCode]=useState(initial);
   const [saved,setSaved]=useState(true);
@@ -176,21 +180,36 @@ function Question({problem:p,buttons,path,index,language,dark,busy,setBusy,done,
   const [reset,setReset]=useState(false);
   const [revision,setRevision]=useState(0);
   const right=useRef<HTMLDivElement>(null);
+  const request=useRef<AbortController|null>(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
   const own=example===p.samples.length;
   const count=rows.filter(r=>r.status==="ok").length;
   const selected=rows[active];
   const disabled=busy||!code.trim()||!p.budget;
   function change(value:string) {
-    setSaved(save(key,value));setCode(value);setRows([]);setError("");setResult(false);
+    setSaved(save(key,value));setCode(value);
+    if(!request.current){setRows([]);setError("");setResult(false);}
   }
   function replace(value:string) {
     setInitial(value);setRevision(n=>n+1);change(value);setReset(false);
   }
   const evaluate=useCallback(async (mode:"run"|"submit")=>{
-    if(disabled||(own&&mode==="run"&&!custom.trim()))return;
+    if(request.current||disabled||(own&&mode==="run"&&!custom.trim()))return;
+    const controller=new AbortController();
+    request.current=controller;
+    const signal=controller.signal;
     setResult(true);setBusy(true);setError("");setAction(mode);setRows([]);setActive(0);setCollapsed(false);setMobile(true);
     try {
-      const data=await post<Row[]>(path,{code,action:mode,index,...(own&&mode==="run"?{custom}:{})});
+      const queue=path+"/evaluations";
+      const {evaluation_id}=await post<{evaluation_id:string}>(queue,
+        {code,action:mode,index,...(own&&mode==="run"?{custom}:{})},{signal});
+      let state:Evaluation={status:"running"};
+      while(state.status==="running"){
+        await new Promise(resolve=>setTimeout(resolve,400));
+        signal.throwIfAborted();
+        state=await get<Evaluation>(queue+"/"+evaluation_id,{signal});
+      }
+      const data=state.rows;
       const first=data.findIndex(r=>r.status!=="ok");
       setRows(data);setActive(first<0?0:first);
       if(mode==="submit"){
@@ -200,9 +219,10 @@ function Question({problem:p,buttons,path,index,language,dark,busy,setBusy,done,
         if(first<0)mark();
       }
     } catch(e) {
+      if(signal.aborted)return;
       const detail=e instanceof ApiError?e.details.diagnostic:null;
       setError(explain(e)+(typeof detail==="string"?"\n"+detail:""));
-    } finally {setBusy(false);}
+    } finally {request.current=null;if(!signal.aborted)setBusy(false);}
   },[disabled,setBusy,setMobile,path,code,index,own,custom,records,mark,key]);
   useEffect(()=>{
     const run=(e:KeyboardEvent)=>{
@@ -224,8 +244,8 @@ function Question({problem:p,buttons,path,index,language,dark,busy,setBusy,done,
       </div>
       {tab===0?<article>
         <div className={s.line}><h1>{index+1}. {p.title.replace(/^(?:题\s*)?\d+[.、\s]+/,"")}</h1>{done&&<CircleCheck className={s.ok}/>}</div>
-        <div className={s.meta}><span>{language}</span><span>{isCpp?"标准输入输出":"变量输入"}</span>
-          {!!p.budget&&<details><summary>执行限制</summary><p>每点上限 {p.budget.toLocaleString()} {isCpp?"Wasm 指令燃料单位":"仿真步"}，按参考程序最慢点的两倍计算。实际耗时仅作参考。{p.checker==="float"?"浮点绝对或相对误差不超过 10⁻⁶。":"按空白分隔，逐项比对。"}</p></details>}
+        <div className={s.meta}><span>{language}</span><span>{stdio?"标准输入输出":"变量输入"}</span>
+          {!!p.budget&&<details><summary>执行限制</summary><p>每点上限 {p.budget.toLocaleString()} {wallTime?"毫秒（含容器启动）":stdio?"Wasm 指令燃料单位":"仿真步"}。{p.checker==="float"?"浮点绝对或相对误差不超过 10⁻⁶。":"按空白分隔，逐项比对。"}</p></details>}
         </div>
         <Markdown remarkPlugins={[gfm,math]} rehypePlugins={[[katex,{strict:false,trust:false}]]}
           components={{img:()=>null,a:({children})=><span>{children}</span>}}>{displayMath(p.statement)}</Markdown>
@@ -247,10 +267,10 @@ function Question({problem:p,buttons,path,index,language,dark,busy,setBusy,done,
           <button aria-label="复制代码" onClick={async()=>{await navigator.clipboard.writeText(code);setCopied(true);setTimeout(()=>setCopied(false),1300);}}>{copied?<Check/>:<Copy/>}</button>
           <button disabled={busy} title="重置代码" onClick={()=>setReset(!reset)}><RotateCcw/></button>
         </div>
-        <div className={s.tools}><strong>{language}</strong><span>{isCpp?"main.cpp":"main.py"}</span><span className={s.spacer}/>{saved?"已存本机":"未保存"}</div>
+        <div className={s.tools}><strong>{language}</strong><span>{filename}</span><span className={s.spacer}/>{saved?"已存本机":"未保存"}</div>
         {reset&&<div className={s.confirm}>恢复初始代码？<button onClick={()=>setReset(false)}>取消</button><button onClick={()=>replace(p.starter??"")}>恢复</button></div>}
-        <div className={s.code} inert={busy}>
-          <Code key={revision} {...{initial,isCpp,dark,change}}/>
+        <div className={s.code}>
+          <Code key={revision} {...{initial,language,dark,change}}/>
         </div>
       </section>
       <div className={s.hsplit} onPointerDown={e=>{setCollapsed(false);drag(e,right.current!,true,setHeight);}}/>
@@ -264,15 +284,16 @@ function Question({problem:p,buttons,path,index,language,dark,busy,setBusy,done,
         {!collapsed&&<div className={s.body} aria-live="polite">
           {!result?<><div className={s.cases}>
             {p.samples.map((_,i)=><button key={i} aria-pressed={example===i} onClick={()=>setExample(i)}>用例 {i+1}</button>)}
-            {isCpp&&<button aria-label="自定义用例" aria-pressed={own} onClick={()=>setExample(p.samples.length)}><Plus/>自定义</button>}
+            {stdio&&<button aria-label="自定义用例" aria-pressed={own} onClick={()=>setExample(p.samples.length)}><Plus/>自定义</button>}
           </div>
           {own?<textarea aria-label="自定义输入" placeholder="输入一组符合题目格式的数据" value={custom} onChange={e=>setCustom(e.target.value)}/>:<>
             输入<pre>{p.samples[example]?.input}</pre>预期输出<pre>{p.samples[example]?.output}</pre></>}</>:
-          busy?<p>{isCpp?"正在编译并评测…":"正在评测…"}</p>:error?<pre className={s.fail} role="alert">{error}</pre>:!selected?<p>运行代码后，在这里查看结果。</p>:
+          busy?<p>正在评测…</p>:error?<pre className={s.fail} role="alert">{error}</pre>:!selected?<p>运行代码后，在这里查看结果。</p>:
           <><h3 className={count===rows.length?s.ok:s.fail}>{action==="submit"?"提交":"样例"}　<span>{count} / {rows.length} 通过</span></h3>
             <div className={s.cases}>{rows.map((r,i)=><button key={i} aria-pressed={active===i} onClick={()=>setActive(i)}>
               <span className={r.status==="ok"?s.ok:s.fail}>●</span> {i+1}</button>)}</div>
-            <p>{verdict[selected.status]}　{selected.us.toLocaleString()} μs　{selected.steps.toLocaleString()} / {p.budget.toLocaleString()} {isCpp?"fuel":"步"}</p>
+            <p>{verdict[selected.status]}　{selected.us.toLocaleString()} μs {wallTime?"":`　${selected.steps.toLocaleString()} / ${p.budget.toLocaleString()} ${stdio?"fuel":"步"}`}</p>
+            {selected.diagnostic&&<pre>{selected.diagnostic}</pre>}
             {selected.output!==undefined&&<>输出<pre>{Array.isArray(selected.output)?selected.output.join(" "):selected.output||"空"}</pre>
               预期输出<pre>{selected.expected??p.samples[active]?.output}</pre></>}</>}
         </div>}

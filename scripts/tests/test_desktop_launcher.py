@@ -113,9 +113,16 @@ def test_paid_launch_refuses_missing_private_roles(tmp_path):
     assert not list(Path(env["LOCALAPPDATA"]).rglob("*.pid"))
 
 
-def test_repeated_launch_reuses_healthy_services_without_claiming_pids(tmp_path):
+@pytest.mark.parametrize("native_cli", [False, True])
+def test_repeated_launch_reuses_healthy_services_without_claiming_pids(tmp_path, native_cli):
     with server() as backend, server() as web:
         script, env = workspace(tmp_path, backend)
+        if native_cli:
+            settings = Path(env["LOCALAPPDATA"]) / "AI Edu 2.0" / "model-settings.json"
+            config = json.loads(settings.read_text())
+            config["profiles"][0].update(
+                transport="local_cli", base_url="cli://workbuddy", api_key="", model="deepseek-v4.1-flash")
+            settings.write_text(json.dumps(config))
         for _ in range(2):
             result = launch(script, env, "-NoBrowser", "-WebPort", web, "-TimeoutSec", 3)
             assert result.returncode == 0, result.stderr
