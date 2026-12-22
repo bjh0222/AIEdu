@@ -244,7 +244,10 @@ if (-not $NoPaid) {
         $binding = $modelConfig.model_roles.$required
         if (-not $binding) { $binding = $roleConfig.roles.$required }
         $profile = @($roleConfig.profiles + $modelConfig.profiles | Where-Object { $_.id -eq $binding } | Select-Object -Last 1)
-        if (-not $binding -or $profile.Count -ne 1 -or -not $profile[0].api_key -or -not $profile[0].base_url -or -not $profile[0].model) {
+        $nativeCli = $profile[0].transport -eq 'local_cli' -and $profile[0].base_url -in @('cli://workbuddy','cli://codex','cli://zcode')
+        $configuredHttp = $profile[0].transport -in @($null,'','http') -and
+            $profile[0].base_url -match '^https?://' -and $profile[0].api_key
+        if (-not $binding -or $profile.Count -ne 1 -or -not $profile[0].model -or -not ($nativeCli -or $configuredHttp)) {
             throw "付费模型角色配置不完整：$required"
         }
     }
