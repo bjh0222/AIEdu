@@ -42,6 +42,8 @@ function TaskCard({ task, onChanged }: { task: TaskListItem; onChanged: () => vo
         <span className={styles.status} data-tone={hint.tone}>{hint.text}</span>
         <div className={styles.actions}>
           <Link className="btn btn-sm" href={href}>{actionLabel}</Link>
+          {task.trainable===true&&task.run_id&&<a className="btn btn-sm" download
+            href={`/api/v2/tasks/${task.task_id}/training/${task.run_id}/export`}>下载训练包</a>}
           <ResourceActions kind="tasks" id={task.task_id} label={task.title} onChanged={onChanged} />
         </div>
       </div>

@@ -25,6 +25,13 @@ type ImportResult = {
   assets?: ImportAsset[];
   unit_count: number;
 };
+type TrainingImport = {
+  source_format: "aiedu-training.v1"; task_id: string; title: string; run_id: string|null;
+  unit_count: number; language: string|null; trainable: boolean;
+};
+const MAIN_FILE = /\.(md|markdown|docx|pptx|pdf|aiedu-training)$/i;
+const isTraining = (value: ImportResult|TrainingImport): value is TrainingImport =>
+  value.source_format === "aiedu-training.v1";
 
 const MODE_LABEL: Record<string, string> = {
   atx_headings: "Markdown 标题层级",
@@ -40,6 +47,7 @@ const SOURCE_LABEL: Record<string, string> = {
   docx: "Word DOCX",
   pptx: "PowerPoint PPTX",
   pdf: "文字型 PDF",
+  "aiedu-training": "编程仿真训练包",
 };
 
 function sourceFormat(file: File | null): string {
@@ -56,37 +64,40 @@ export default function ImportExternal() {
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<ImportResult | null>(null);
+  const [result, setResult] = useState<ImportResult | TrainingImport | null>(null);
   const [aiAssist, setAiAssist] = useState(true);
   const receipts = useActionReceipts({
     kinds: ["external_import"],
     taskId: null,
     receiptKeyCandidates: (key) => [key, `${key}:import_request`],
-    onCompleted: ({ response }) => setResult(response as ImportResult),
+    onCompleted: ({ response }) => setResult(response as ImportResult|TrainingImport),
   });
 
-  const mainFiles = useMemo(() => files.filter((f) => /\.(md|markdown|docx|pptx|pdf)$/i.test(f.name)), [files]);
+  const mainFiles = useMemo(() => files.filter((f) => MAIN_FILE.test(f.name)), [files]);
   const mainFile = mainFiles[0] ?? null;
   const legacyFile = useMemo(() => files.find((f) => /\.(doc|ppt)$/i.test(f.name)) ?? null, [files]);
   const attachments = useMemo(() => files.filter((f) => /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name)), [files]);
   const format = sourceFormat(mainFile);
   const isConverted = /^(docx|pptx|pdf)$/.test(format);
-  const canImport = Boolean(mainFile) && mainFiles.length === 1 && !legacyFile && !busy && !receipts.isBlocked("external_import");
+  const isPack = format === "aiedu-training";
+  const canImport = Boolean(mainFile) && mainFiles.length === 1 && !legacyFile
+    && (!isPack || files.length === 1) && !busy && !receipts.isBlocked("external_import");
 
   function pick(next: FileList | null) {
     const selected = Array.from(next ?? []);
     setFiles(selected);
     setResult(null);
     const legacy = selected.find((f) => /\.(doc|ppt)$/i.test(f.name));
-    const mains = selected.filter((f) => /\.(md|markdown|docx|pptx|pdf)$/i.test(f.name));
+    const mains = selected.filter((f) => MAIN_FILE.test(f.name));
     if (legacy) setError(`暂不支持旧版 ${legacy.name}。请先在 Office 中另存为 .docx 或 .pptx。`);
     else if (mains.length > 1) setError("一次只能选择一个主文档；可附带图片附件。");
+    else if (mains[0] && sourceFormat(mains[0]) === "aiedu-training" && selected.length > 1) setError("请单独选择训练包。");
     else setError("");
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!mainFile || mainFiles.length !== 1 || legacyFile || busy || receipts.isBlocked("external_import")) return;
+    if (!mainFile || !canImport) return;
     setBusy(true); setError(""); setResult(null);
     let key = "";
     try {
@@ -95,13 +106,13 @@ export default function ImportExternal() {
         name: file.name,
         sha256: await sha256Hex(new Uint8Array(await file.arrayBuffer())),
       })));
-      const assist = !isConverted && aiAssist;
+      const assist = !isPack && !isConverted && aiAssist;
       key = `external-import:${(await sha256Hex(JSON.stringify({ assist, files: fingerprints }))).slice(0, 32)}`;
       const form = new FormData();
       form.append("ai_assist", assist ? "true" : "false");
       for (const file of selected) form.append("files", file, file.name);
       receipts.begin("external_import", key, null);
-      const body = await act<ImportResult>("POST", "/external-imports", null,
+      const body = await act<ImportResult|TrainingImport>("POST", "/external-imports", null,
         { kind: "external_import", key }, { rawBody: form, bodyForHash: { assist, files: fingerprints } });
       receipts.markCompleted("external_import", key, body, null);
       setResult(body);
@@ -112,8 +123,9 @@ export default function ImportExternal() {
     } finally { setBusy(false); }
   }
 
-  const unresolved = (result?.assets ?? []).filter(a => a.status !== "stored" && a.status !== "stored_unreferenced");
-  const unreferenced = (result?.assets ?? []).filter(a => a.status === "stored_unreferenced");
+  const assets = result && !isTraining(result) ? result.assets ?? [] : [];
+  const unresolved = assets.filter(a => a.status !== "stored" && a.status !== "stored_unreferenced");
+  const unreferenced = assets.filter(a => a.status === "stored_unreferenced");
   const resultFormat = result?.source_format ?? "";
   return (
     <>
@@ -125,14 +137,14 @@ export default function ImportExternal() {
         <div className="field">
           <label htmlFor="external-document">主文档</label>
           <input id="external-document" type="file" multiple disabled={busy}
-            accept=".md,.markdown,.docx,.pptx,.pdf,.doc,.ppt,.png,.jpg,.jpeg,.webp,.gif,.svg"
+            accept=".md,.markdown,.docx,.pptx,.pdf,.aiedu-training,.doc,.ppt,.png,.jpg,.jpeg,.webp,.gif,.svg"
             onChange={(e) => pick(e.target.files)} />
-          <p className="hint">选择 1 个 .md/.markdown/.docx/.pptx/.pdf 主文档，可同时选择同目录图片附件。旧版 .doc/.ppt 请先另存为 .docx/.pptx。</p>
+          <p className="hint">选择 1 个主文档或 .aiedu-training 训练包。主文档可附同目录图片。</p>
           {mainFile && <p className="hint">主文件：{mainFile.name}（{SOURCE_LABEL[format] ?? format}）· {attachments.length} 个图片附件</p>}
           {mainFile && <p className="hint" role="note">任务名：{taskNameFromFile(mainFile)}（取自主文件名，不含扩展名）</p>}
         </div>
 
-        <div className="field">
+        {!isPack && <div className="field">
           <label>识别与降级</label>
           <ul className="muted" style={{ margin: 0, paddingLeft: 20 }}>
             <li>Markdown 优先按标题 AST 识别；DOCX/PPTX/PDF 由确定性转换器生成 Markdown。</li>
@@ -147,7 +159,7 @@ export default function ImportExternal() {
               <p className="hint">模型只确认原文中已存在的标题行号；标题文本仍取自原文，不会新增或改写内容。</p>
             </>
           )}
-        </div>
+        </div>}
 
         {error && (
           <div className="banner banner-danger" role="alert">
@@ -159,12 +171,22 @@ export default function ImportExternal() {
         </div>
 
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-          <button className="btn btn-primary" type="submit" disabled={!canImport} aria-busy={busy}>导入并阅读</button>
+          <button className="btn btn-primary" type="submit" disabled={!canImport} aria-busy={busy}>{isPack?"导入训练包":"导入并阅读"}</button>
           <Link className="btn" href="/new">去新建生成任务</Link>
         </div>
       </form>
 
-      {result && (
+      {result && isTraining(result) && (
+        <section className="panel panel-pad" style={{ marginTop: 16 }}>
+          <h2 className="sub">{result.title}</h2>
+          <p>编程仿真训练 · {result.unit_count} 题 · {result.language ?? "Python 整数子集"}</p>
+          <Link className="btn btn-primary" href={result.trainable
+            ? `/tasks/${result.task_id}/train?run=${result.run_id}` : `/tasks/${result.task_id}`}>
+            {result.trainable?"进入训练":"打开任务并复核"}
+          </Link>
+        </section>
+      )}
+      {result && !isTraining(result) && (
         <section className="panel panel-pad" style={{ marginTop: 16 }} aria-labelledby="import-result">
           <h2 className="sub" id="import-result">导入结果</h2>
           <dl className="kv" style={{ gridTemplateColumns: "auto 1fr" }}>

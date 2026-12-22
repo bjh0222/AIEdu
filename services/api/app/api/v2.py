@@ -136,6 +136,8 @@ def confirm(task_id: str, payload: Confirmation, key=Depends(action_key)):
 async def external_import(files: list[UploadFile] = File(...), ai_assist: bool = Form(False), key=Depends(action_key)):
     """Owner document import with deterministic structure and no model calls."""
     from pathlib import PurePath
+    from starlette.concurrency import run_in_threadpool
+    from ..v2.training_exchange import EXTENSION, import_package
     main_files: list[UploadFile] = []
     for item in files:
         raw_name = item.filename or ""
@@ -144,7 +146,7 @@ async def external_import(files: list[UploadFile] = File(...), ai_assist: bool =
         suffix = PurePath(raw_name).suffix.lower()
         if suffix in {".doc", ".ppt"}:
             raise DomainError("LEGACY_OFFICE_FORMAT_REQUIRES_SAVE_AS", 422, filename=raw_name)
-        if suffix in {".md", ".markdown", ".docx", ".pptx", ".pdf"}:
+        if suffix in {".md", ".markdown", ".docx", ".pptx", ".pdf", EXTENSION}:
             main_files.append(item)
             continue
         if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
@@ -161,6 +163,10 @@ async def external_import(files: list[UploadFile] = File(...), ai_assist: bool =
         data.append(ImportedFile(filename=item.filename or "material", data=raw))
         await item.close()
     suffix = PurePath(data[0].filename).suffix.lower()
+    if suffix == EXTENSION:
+        if len(data) != 1:
+            raise DomainError("TRAINING_IMPORT_INVALID", 422)
+        return await run_in_threadpool(import_package, data[0].filename, data[0].data, key)
     if suffix in {".md", ".markdown"}:
         return import_markdown(data[0], data[1:], key, ai_assist=ai_assist)
     return import_document(data[0], data[1:], key, ai_assist=ai_assist)
@@ -241,10 +247,35 @@ def training_problem(task_id: str, run_id: str):
     return access(task_id, run_id)
 
 
+@secured.get("/tasks/{task_id}/training/{run_id}/export")
+def training_export(task_id: str, run_id: str):
+    from ..v2.training_exchange import EXTENSION, export_package
+    title, content = export_package(task_id, run_id)
+    if len(content.encode()) > settings.material_max_bytes:
+        raise DomainError("EXTERNAL_IMPORT_TOO_LARGE", 413, limit_bytes=settings.material_max_bytes)
+    title = re.sub(r'[/\\\x00-\x1f]', "_", title)
+    return Response(content, media_type="application/json", headers={
+        "Content-Disposition": _attachment_disposition(title + EXTENSION),
+        "Cache-Control": "no-store",
+    })
+
+
 @secured.post("/tasks/{task_id}/training/{run_id}")
 def training_evaluate(task_id: str, run_id: str, body: dict):
     from ..v2.training import access
     return access(task_id, run_id, body)
+
+
+@secured.post("/tasks/{task_id}/training/{run_id}/evaluations", status_code=202)
+def training_enqueue(task_id: str, run_id: str, body: dict):
+    from ..v2.training_evaluations import start
+    return start(task_id, run_id, body)
+
+
+@secured.get("/tasks/{task_id}/training/{run_id}/evaluations/{evaluation}")
+def training_result(task_id: str, run_id: str, evaluation: str):
+    from ..v2.training_evaluations import result
+    return result(task_id, run_id, evaluation)
 
 
 @secured.post("/tasks/{task_id}/runs", status_code=202)

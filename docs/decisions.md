@@ -1102,3 +1102,9 @@ Verification:
   efficiency comparison are still pending; their rows are explicit placeholders
   in `评测/运行记录/2026-12-20-zero-key-transports/efficiency-comparison.md` and
   must be backfilled by the main agent from real run receipts only.
+
+## ADR-2026-12-22-01 隔离评测与训练包复核
+
+复用 Wasmtime 支持 C17/C++17，标准 Python 3 与 Java 21 使用本机预置的 Linux 容器。两条路径都执行单点标准输入输出判定，使用固定的输出比较规则。历史整数解释器保留既有语义。判题通过有界的进程内队列返回结果，便于编辑器在冷启动或编译期间继续工作。
+
+包校验值用于确认内容是否对应本机已有复核。外来包由本机隔离环境重放输入和期望输出，然后在用户显式启动时调用 C 盲解。模型和判题程序的运行权限、用量空间及证据来源各自记录。接口、配套镜像要求与版本见 [训练文档](training.md)。

@@ -19,12 +19,12 @@ _slots = threading.BoundedSemaphore(2)
 
 
 @functools.lru_cache(maxsize=20)
-def compile_cpp(source):
+def compile_cpp(source, language="C++17"):
     if not isinstance(source, str) or not 1 <= len(source.encode()) <= 32768:
         raise DomainError("TRAINING_SYNTAX", 422)
     with _slots:
         try:
-            proc = subprocess.run(["node", "--max-old-space-size=512", str(COMPILER)],
+            proc = subprocess.run(["node", "--max-old-space-size=512", str(COMPILER), language],
                 input=source.encode(), capture_output=True, cwd=COMPILER.parent, timeout=45,
                 env={k:v for k,v in os.environ.items() if k.upper() in
                      {"PATH","SYSTEMROOT","TEMP","TMP","TMPDIR","WINDIR"}})

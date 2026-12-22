@@ -1,6 +1,7 @@
 """Programming simulation v1. Only verified packages reach the training routes."""
 import keyword
 import re
+import unicodedata
 from itertools import product
 from pathlib import Path
 
@@ -12,6 +13,30 @@ from .storage import BlobStore
 from .training_vm import parse, require, run
 
 VERSION = "integer-vm.v1"
+SUPPORTED_PACKAGES = (VERSION, "cpp17.v1", "stdio.v1")
+
+
+def requested_counts(text):
+    """Bind unambiguous numeric requests, allowing B to handle per-item wording."""
+    text = unicodedata.normalize("NFKC", text)
+    result = {}
+    for name, prefix in (("total", ""), ("hidden", "隐藏\\s*")):
+        pattern = rf"(?<![\d.])([0-9]{{1,3}})\s*(?:个|道|组)?\s*{prefix}测试点"
+        matches = [match[1] for match in re.finditer(pattern, text)
+                   if not re.search(r"(?:至少|最多|至多|不少于|不超过|约|超过|小于|大于|[~到至–-])\s*$",
+                                    text[:match.start()])
+                   and not re.match(r"\s*(?:以上|以下|以内|左右)", text[match.end():])]
+        if len(set(matches)) == 1 and not re.search(r"第\s*\d+\s*题", text):
+            result[name] = int(matches[0])
+    return result
+
+
+def verify_counts(case_sets, counts):
+    for case_set in case_sets:
+        total = len(case_set["checks"])
+        if not (total == counts.get("total", total)
+                and total - case_set["public"] == counts.get("hidden", total - case_set["public"])):
+            raise DomainError("TRAINING_TEST_COUNT", 422)
 
 
 def selected(context):
@@ -89,8 +114,13 @@ def build(b, review=None):
         require(case not in cases)
         cases[case] = expected
     count = len(cases)
+    target = b.get("test_count")
+    require(target is None or type(target) is int and count < target <= 96)
     for case in points(fields):
         cases.setdefault(tuple(case), None)
+        if len(cases) == target:
+            break
+    require(target is None or len(cases) == target)
     require(len(cases) > count)
     program = parse(b["reference"])
     if review is not None:
@@ -112,8 +142,11 @@ def build(b, review=None):
 def execute(run_id, worker, epoch, state, factory):
     from .inference import invoke
     from .tasks import live_context
+    from .training_runner import VERSION as STDIO_VERSION, verify_runtime
+    from .training_exchange import FORMAT as IMPORT_FORMAT, unpack
     skill = Path(__file__).with_name("training_skill.md").read_text(encoding="utf8")
     sources, photos = [], []
+    imported = None
     with SessionLocal() as db:
         ctx = live_context(db, state["context"])
         for mid in ctx["material_ids"]:
@@ -123,28 +156,53 @@ def execute(run_id, worker, epoch, state, factory):
             require(sha(text) == m.extracted_hash)
             if m.extractor_version == "training-photo.v1":
                 photos.append(m.extracted_hash)
+            elif m.extractor_version == IMPORT_FORMAT:
+                require(len(ctx["material_ids"]) == 1)
+                imported = unpack(text)["package"]
             else:
                 sources.append(text)
-    require(sources or photos)
-    cpp = bool(re.search(r"(?i)c\s*\+\s*\+|cpp|Ｃ＋＋", ctx["raw_input"]))
-    if cpp:
+    require(sources or photos or imported)
+    language = imported.get("language") if imported else state.get("training_language")
+    legacy_cpp = "training_language" not in state and bool(
+        re.search(r"(?i)c\s*\+\s*\+|cpp|Ｃ＋＋", ctx["raw_input"]))
+    if imported:
+        legacy_cpp = imported["version"] == "cpp17.v1"
+    if language:
+        verify_runtime(language)
+    if language or legacy_cpp:
         skill = Path(__file__).with_name("training_cpp.md").read_text(encoding="utf8")
+        skill += f"\n本次固定语言为 {language or 'C++17'}。"
+    skill_name = "training_cpp" if language or legacy_cpp else "training_skill"
+    skill_version = STDIO_VERSION if language else "cpp17.v1" if legacy_cpp else VERSION
 
     def call(stage, role, data, instruction):
         return invoke(run_id, worker, epoch, state, stage=stage, unit_id=stage, role=role,
                       data=data, system=skill+"\n"+instruction, provider_factory=factory,
-                      entries=[dict(name="training_cpp" if cpp else "training_skill", sha256=sha(skill), version="cpp17.v1" if cpp else VERSION)],
+                      entries=[dict(name=skill_name, sha256=sha(skill), version=skill_version)],
                       _json_repair=False)
 
-    b, audit = call("training_b", "generation", dict(request=ctx["raw_input"], sources=sources, photos=photos),
-                    "执行 B，识别全部题面并输出 B 对象。")
-    if cpp:
+    counts = {} if imported else requested_counts(ctx["raw_input"])
+    if imported:
+        b, audit = imported["problem"], {"origin": IMPORT_FORMAT, "imported_package_hash": digest(imported)}
+    else:
+        b, audit = call("training_b", "generation", dict(request=ctx["raw_input"], language=language,
+                        requested_test_counts=counts, sources=sources, photos=photos),
+                        "执行 B，识别全部题面并输出 B 对象。")
+    if language or legacy_cpp:
         from .training_cpp import deliver
-        return deliver(run_id, worker, epoch, state, call, b, audit)
+        return deliver(run_id, worker, epoch, state, call, b, audit,
+                       language=language or "C++17", legacy=legacy_cpp, counts=counts, imported=imported)
+    complete_integer(run_id, worker, epoch, state, call, b, audit, counts, imported)
+
+
+def complete_integer(run_id, worker, epoch, state, call, b, audit, counts, imported):
     try:
         candidate = build(b)
     except (ValueError, LookupError, TypeError, SyntaxError, RecursionError):
         raise DomainError("TRAINING_PACKAGE_INVALID", 422) from None
+    verify_counts([candidate], counts)
+    if imported and any(imported.get(key) != value for key, value in candidate.items()):
+        raise DomainError("TRAINING_IMPORT_REPLAY_FAILED", 422)
     with write() as db:
         obj = job(db, run_id)
         fence(obj, worker, epoch)
@@ -182,7 +240,7 @@ def publish_training(run_id,worker,epoch,state,audit,receipt,package):
         obj.state_revision += 1
 
 
-def access(task_id, run_id, body=None):
+def ready_package(task_id, run_id):
     from .tasks import require_live_task
     with SessionLocal() as db:
         require_live_task(db, task_id)
@@ -190,10 +248,15 @@ def access(task_id, run_id, body=None):
         state = load(obj.state_json)
         p = state.get("training_package")
         if (state.get("training_quality", {}).get("verdict") != "pass"
-                or obj.goal_id != task_id or obj.status != "completed" or not p or p.get("version") not in (VERSION, "cpp17.v1")
+                or obj.goal_id != task_id or obj.status != "completed" or not p or p.get("version") not in SUPPORTED_PACKAGES
                 or state.get("training_hash") != digest(p) or state.get("stop_reason") != "training_ready"):
             raise DomainError("TRAINING_NOT_READY", 409)
-    if p["version"] == "cpp17.v1":
+        return p
+
+
+def access(task_id, run_id, body=None):
+    p = ready_package(task_id, run_id)
+    if p["version"] != VERSION:
         from .training_cpp import access as evaluate
         return evaluate(p, body)
     b = p["problem"]

@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { api, isRun, type VersionBinding } from "@/lib/v2/api";
 import type { RunSnapshot, CallSnapshot } from "@/lib/v2/contracts.generated";
-import { ApiError, UnknownOutcomeError, clearPending, explain, getReceipt, newKey, pendingActions } from "@/lib/v2/client";
+import { ApiError, UnknownOutcomeError, clearPending, explain, getReceipt, isUnknownActionOutcome, newKey, pendingActions } from "@/lib/v2/client";
 import { useSnapshot } from "@/lib/v2/use-snapshot";
+import { useActionReceipts } from "@/lib/v2/use-action-receipt";
 import { STAGE_LABEL, STAGE_ORDER, activeRunStage, callCostsText, callFailureText, deliveryBadge, limitText, reasonText, runBadge, seconds, stageText } from "@/lib/v2/status";
 import { BadgeView } from "@/components/ui/Badge";
 import EvidenceNotice from "@/components/ui/EvidenceNotice";
@@ -13,6 +14,7 @@ import { useToast } from "@/components/ui/Toast";
 import ExportDialog from "./ExportDialog";
 import KnowledgeMap from "./KnowledgeMap";
 import RunEvidence from "./RunEvidence";
+import ActionReceiptNotice from "@/components/ui/ActionReceiptNotice";
 
 type PauseUi = "idle" | "requesting" | "unconfirmed";
 type UnknownCall = CallSnapshot & { started_at?: number | null; unknown_age_warning?: boolean };
@@ -34,6 +36,13 @@ export default function Workbench({ taskId }: { taskId: string }) {
   const [pendingRetryCalls, setPendingRetryCalls] = useState<{ call_id: string; request_hash: string }[]>([]);
   const [ack, setAck] = useState(false);
   const [unresolvedCalls, setUnresolvedCalls] = useState<UnknownCall[] | null>(null);
+  const trainingReceipts = useActionReceipts({
+    kinds: ["start_run"], taskId,
+    onCompleted: ({response}) => {
+      const runId = (response as {run_id?: string})?.run_id;
+      if (runId) followRun(runId);
+    },
+  });
 
   useEffect(() => {
     // Restore browser-only session state after hydration; cancel on task change.
@@ -62,6 +71,22 @@ export default function Workbench({ taskId }: { taskId: string }) {
 
   const units = useMemo(() => run?.units ?? [], [run]);
   const unit = units.find((u) => u.unit_id === selected) ?? units[0];
+
+  async function reviewImported(revision: number, contextHash: string) {
+    if (trainingReceipts.isBlocked("start_run")) return;
+    const key = newKey();
+    trainingReceipts.begin("start_run", key, taskId);
+    try {
+      const result = await api.startRun(taskId, {
+        expected_revision: revision, confirmed_context_hash: contextHash, mode: "configured",
+      }, key);
+      trainingReceipts.markCompleted("start_run", key, result, taskId);
+      followRun(result.run_id);
+    } catch (e) {
+      if (isUnknownActionOutcome(e)) trainingReceipts.markUnknown("start_run", key, explain(e), taskId);
+      else trainingReceipts.markFailed("start_run", key, explain(e), taskId);
+    }
+  }
 
   async function pause() {
     if (!run || pauseKey) return;
@@ -237,10 +262,24 @@ export default function Workbench({ taskId }: { taskId: string }) {
     return <section className="panel panel-pad">
       <h1 className="title">{task?.title}</h1>
       <Link className="btn btn-primary" href={`/tasks/${taskId}/train?run=${run.run_id}`}>可训练 · 进入训练</Link>
+      {" "}<a className="btn" download href={`/api/v2/tasks/${taskId}/training/${run.run_id}/export`}>下载训练包</a>
     </section>;
   }
   if (!run) {
-    const t = (snapshot as { task: { raw_input?: string; title?: string } }).task;
+    const t = (snapshot as { task: { raw_input?: string; title?: string; context_hash?: string;
+      execution_policy?: {training_import?: string} } }).task;
+    if (t.execution_policy?.training_import === "aiedu-training.v1" && t.context_hash) {
+      const contextHash = t.context_hash;
+      return <section className="panel panel-pad">
+        <h1 className="title">{t.title}</h1>
+        <p>编程仿真训练。首次使用前需重新复算测试点并调用复核模型。</p>
+        <button className="btn btn-primary" disabled={trainingReceipts.isBlocked("start_run")}
+          onClick={()=>void reviewImported(snapshot.input_revision, contextHash)}>复核并开放训练</button>
+        {trainingReceipts.entries.map(({kind,key,state}) =>
+          <ActionReceiptNotice key={key} kind={kind} state={state}
+            onCheck={()=>void trainingReceipts.check(kind,key)} onDismiss={()=>trainingReceipts.dismiss(kind,key)}/>)}
+      </section>;
+    }
     return (
       <>
         <div className="crumbs"><Link href="/">任务</Link><span aria-hidden="true">/</span><span aria-current="page">{t.title ?? "任务"}</span></div>
