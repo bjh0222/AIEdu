@@ -14,7 +14,9 @@ integer-vm.v1 通过 AST 白名单解释，禁止主机执行。程序至多 409
 
 C 和 C++ 复用 YoWASP Clang 与 Wasmtime。部署时在 `services/api` 安装 requirements.txt，在 `services/api/training-compiler` 执行 `npm ci --ignore-scripts`。编译在虚拟文件系统中执行。每点使用全新 Wasmtime store，内存限额 64 MiB、输出 16 KiB，无宿主目录预开放。指令预算为参考解最慢点的两倍。
 
-标准 Python 和 Java 使用本机 Docker 的 Linux 容器。部署分别设置 `AIEDU_TRAINING_PYTHON_IMAGE` 和 `AIEDU_TRAINING_JAVA_IMAGE` 为预置镜像的完整本地 ID（`sha256:…`）。镜像分别提供 Python 3 或 JDK 21，以及 `/bin/sh`、`head` 和 `/usr/bin/timeout`。Java 源文件名固定为 Main.java，类名 Main。每点单独运行，容器断网、根文件系统只读、无宿主目录挂载，以非特权用户执行并限制 CPU、内存、进程与输出。默认 8 秒宿主等待预算包含容器启动及 Java 编译。后端只访问本地 Docker 套接字，禁止自动拉取镜像。运行环境不可用时在 B 前报错。
+标准 Python 和 Java 使用本机 Docker 的 Linux 容器。部署分别设置 `AIEDU_TRAINING_PYTHON_IMAGE` 和 `AIEDU_TRAINING_JAVA_IMAGE` 为预置镜像的完整本地 ID（`sha256:…`）。镜像分别提供 Python 3 或 JDK 21，以及 `/bin/sh`、`head` 和 `/usr/bin/timeout`。Java 源文件名固定为 Main.java，类名 Main。每点单独运行，容器断网、根文件系统只读、无宿主目录挂载，以非特权用户执行并限制 CPU、内存、进程与输出。默认 8 秒宿主等待预算包含容器启动及 Java 编译。后端只访问本机 Docker，禁止自动拉取镜像。运行环境不可用时在 B 前报错。
+
+Windows 无本机 Linux Docker 引擎时，桌面后端可以从工作区的 `.toolchains/training-judge` 使用专用 Linux 虚拟机。运行配置只记录虚拟机加速器与两个本地镜像 ID。启动器先检查 QEMU 与 SDL3 文件，再无窗口启动虚拟机。Docker 控制连接只监听 Windows 回环端口 23761，使用双向 TLS。评测启动禁用虚拟机外连，题目程序同时使用 Docker 的断网和资源限制。Pillow 和 Wasmtime 可从同一运行目录的 `python-deps` 加载。
 
 服务端先校验样例、输入验证器与参考程序，再让 C 只看题面、判定器与公开样例并独立编程。逐点复算验证输出，Wasm 同时校验指令消耗。浮点比较拒绝非有限数，绝对或相对误差为 1e-6。耗时用于本地观察。双解一致仅覆盖实际测试点。
 

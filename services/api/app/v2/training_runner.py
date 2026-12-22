@@ -8,6 +8,7 @@ import threading
 import time
 import unicodedata
 from functools import partial
+from pathlib import Path
 from uuid import uuid4
 
 from .contracts import DomainError
@@ -28,12 +29,26 @@ _CONTAINER = {
 }
 _slots = threading.BoundedSemaphore(2)
 _docker_host = "npipe:////./pipe/docker_engine" if sys.platform == "win32" else "unix:///var/run/docker.sock"
-_docker = ["docker", "--host", _docker_host]
 _host_env = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME"}
 
 
 def _docker_env():
     return {key: value for key, value in os.environ.items() if key.upper() in _host_env}
+
+
+def _docker_command():
+    root = os.environ.get("AIEDU_TRAINING_APPLIANCE")
+    if not root:
+        return ["docker", "--host", _docker_host]
+    root = Path(root).resolve()
+    tls = root / "client-tls"
+    executable = root / "docker-cli" / "bin" / "docker.exe"
+    return [
+        str(executable), "--config", str(root / "client-config"),
+        "--host", "tcp://127.0.0.1:23761", "--tlsverify",
+        "--tlscacert", str(tls / "ca.pem"), "--tlscert", str(tls / "cert.pem"),
+        "--tlskey", str(tls / "key.pem"),
+    ]
 
 
 def requested_language(text):
@@ -63,9 +78,10 @@ def verify_runtime(language):
     variable = _CONTAINER[language][0]
     image = os.environ.get(variable, "")
     try:
-        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or not shutil.which("docker"):
+        docker = _docker_command()
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or not shutil.which(docker[0]):
             raise OSError
-        subprocess.run([*_docker, "image", "inspect", image], check=True, timeout=3,
+        subprocess.run([*docker, "image", "inspect", image], check=True, timeout=3,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_docker_env())
     except (OSError, subprocess.SubprocessError):
         raise DomainError("TRAINING_RUNTIME_UNAVAILABLE", 503, language=language) from None
@@ -89,8 +105,9 @@ def prepare(language, source):
 
 def _container_case(image, script, source, language, data, _budget=CONTAINER_LIMIT_MS):
     name = "aiedu-judge-" + uuid4().hex
+    docker = _docker_command()
     command = [
-        *_docker, "run", "--name", name, "--rm", "--interactive", "--pull=never",
+        *docker, "run", "--name", name, "--rm", "--interactive", "--pull=never",
         "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--pids-limit=32", "--ipc=private",
         "--user=65534:65534", "--cpus=1", "--memory=384m", "--memory-swap=384m",
@@ -135,7 +152,7 @@ def _container_case(image, script, source, language, data, _budget=CONTAINER_LIM
             child.kill()
             child.wait()
             try:
-                subprocess.run([*_docker, "rm", "-f", name], timeout=3,
+                subprocess.run([*docker, "rm", "-f", name], timeout=3,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_docker_env())
             except (OSError, subprocess.TimeoutExpired):
                 pass  # The in-container timeout and --rm still apply.
