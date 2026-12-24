@@ -126,8 +126,8 @@ def deliver(run_id,worker,epoch,state,call,b,audit, *, language="C++17", legacy=
     with write() as db:
         obj = job(db,run_id)
         fence(obj,worker,epoch)
-        state.update(stages={"training_b":"done","training_c":"running"},
-                     training_candidate_hash=digest(problems),training_b_audit=audit)
+        state["stages"].update(training_b="done", training_c="running")
+        state.update(training_candidate_hash=digest(problems), training_b_audit=audit)
         obj.state_json = dump(state)
         obj.state_revision += 1
     review,receipt = call("training_c","review",{"language":language,"problems":[{k:v for k,v in visible(p).items()

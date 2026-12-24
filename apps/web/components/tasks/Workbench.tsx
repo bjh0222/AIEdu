@@ -297,6 +297,9 @@ export default function Workbench({ taskId }: { taskId: string }) {
   }
 
   const stage = activeStage(run);
+  const stageOrder = Object.keys(run.stages).some((name) => name.startsWith("training_"))
+    ? STAGE_ORDER.filter((name) => name.startsWith("training_") && name in run.stages)
+    : STAGE_ORDER.filter((name) => name in run.stages || name === stage || name === "generating" || name === "checking");
   const rb = runBadge(run.state, stage);
 
   const db = deliveryBadge(run, false, run.state === "paused" && run.units.length > 0 && !isComplete(run));
@@ -441,7 +444,7 @@ export default function Workbench({ taskId }: { taskId: string }) {
       <KnowledgeMap taskId={taskId} runId={run.run_id} revision={run.state_revision} run={run} stale={stale} sidebar={<>
         <details className="growth-timeline"><summary>阶段记录</summary>
           <ol className="timeline">
-            {STAGE_ORDER.filter((s) => s in run.stages || s === activeStage(run)).concat(STAGE_ORDER.filter((s) => !(s in run.stages) && s !== activeStage(run) && ["generating", "checking"].includes(s))).sort((a, b) => STAGE_ORDER.indexOf(a) - STAGE_ORDER.indexOf(b)).map((s) => {
+            {stageOrder.map((s) => {
               const v = run.stages[s];
               const current = s === stage && run.state === "running";
               const shape = v === "done" ? "solid-square" : v === "deterministic_only" ? "half-square" : v === "not_run" || v === "not_applicable" ? "dashed-circle" : current ? "solid-circle" : "hollow-circle";
@@ -562,6 +565,7 @@ function workflowRoleText(role: string): string {
 }
 
 function usageStageGroup(stage: string): string {
+  if (stage === "training_a" || stage === "training_b" || stage === "training_c") return STAGE_LABEL[stage];
   if (stage === "researching" || stage.startsWith("research_")) return "研究与证据";
   if (stage === "understanding" || stage === "import_understanding") return "理解需求";
   if (stage === "planning" || stage === "arrangement_alignment") return "规划结构";

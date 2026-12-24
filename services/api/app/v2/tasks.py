@@ -263,10 +263,16 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
             raise DomainError("ACTIVE_RUN")
         run_id, root_id, artifact_id = str(uuid4()), str(uuid4()), str(uuid4())
         context = state["context"]
-        from .training import selected
+        from .training import REQUIREMENTS_SOURCE, selected, training_requirement
         training = selected(context)
-        if training and (not context["material_ids"] or payload.mode != "configured"):
-            raise DomainError("TRAINING_MATERIAL_REQUIRED", 422)
+        training_generation = training and not context["material_ids"]
+        if training and payload.mode != "configured":
+            raise DomainError("TRAINING_CONFIGURED_REQUIRED", 422)
+        if training_generation:
+            if context.get("execution_policy", {}).get("training_import"):
+                raise DomainError("TRAINING_MATERIAL_REQUIRED", 422)
+            if not training_requirement(context["raw_input"]):
+                raise DomainError("TRAINING_REQUIREMENT_REQUIRED", 422)
         chunks = []
         if context["material_ids"]:
             # New runs bind the complete extracted UTF-8 text to A. No source
@@ -347,8 +353,9 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         # resuming an old root still requires its explicit budget amendment.
         if training:
             limit = requested_policy.get("training_call_budget")
-            if limit is not None and (type(limit) is not int or limit < 2):
-                raise DomainError("TRAINING_BUDGET", 422)
+            minimum_calls = 3 if training_generation else 2
+            if limit is not None and (type(limit) is not int or limit < minimum_calls):
+                raise DomainError("TRAINING_BUDGET", 422, minimum_calls=minimum_calls)
             frozen["budget"]["calls"] = limit
         elif (requested_policy.get("quality_loop", True) or automatic_repair) and payload.mode == "configured":
             from .optimization import validate_policy
@@ -388,6 +395,9 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                                               quality_profile=frozen["quality_profile"])
             frozen["execution_policy"].update(material_injection_policy="direct_training_b.v1",
                                                quality_loop=False, kb_promotion=False)
+            if training_generation:
+                frozen.update(training_source=REQUIREMENTS_SOURCE, stages={"training_a": "running"})
+                frozen["execution_policy"]["material_injection_policy"] = "no_training_materials.v1"
         else:
             db.add(Tutorial(id=artifact_id, goal_id=task_id, title=obj.title))
         db.add(GenerationJob(id=root_id, root_job_id=root_id, run_id=run_id, goal_id=task_id, job_type="task_v2",

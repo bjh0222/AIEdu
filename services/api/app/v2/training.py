@@ -14,6 +14,7 @@ from .training_vm import parse, require, run
 
 VERSION = "integer-vm.v1"
 SUPPORTED_PACKAGES = (VERSION, "cpp17.v1", "stdio.v1")
+REQUIREMENTS_SOURCE = "requirements.v1"
 
 
 def requested_counts(text):
@@ -43,6 +44,44 @@ def selected(context):
     return ("编程仿真训练" in context.get("raw_input", "")
             or context.get("execution_policy", {}).get("training") is True
             or any(spec.get("scene") in ("training", "编程仿真训练") for spec in context.get("spec_bindings", [])))
+
+
+def training_requirement(text):
+    return text.replace("编程仿真训练", "").strip().strip("：:，,。.!！?？-—").strip()
+
+
+def plan_training(run_id, worker, epoch, state, invoke, context, language, counts, factory):
+    plan = state["plan"]
+    if "training_blueprint" in plan:
+        if digest({k: v for k, v in plan.items() if k != "plan_hash"}) != plan["plan_hash"]:
+            raise DomainError("TRAINING_PLAN_INVALID", 422)
+        return plan["training_blueprint"]
+    skill = Path(__file__).with_name("training_planning.md").read_text(encoding="utf8")
+    blueprint, audit = invoke(run_id, worker, epoch, state, stage="training_a", unit_id="training_a",
+        role="planning", data={"request": context["raw_input"],
+            "hard_constraints": context.get("hard_constraints", []),
+            "difficulty_note": context.get("difficulty_note", ""),
+            "language": language or "Python 整数子集", "requested_test_counts": counts},
+        system=skill, provider_factory=factory,
+        entries=[{"source_id": "training-planning", "version": "1", "sha256": sha(skill), "consumer": "A"}],
+        _json_repair=False)
+    problems = blueprint.get("problems") if isinstance(blueprint, dict) else None
+    fields = ("topic", "difficulty", "requirements")
+    if (not isinstance(problems, list) or not 1 <= len(problems) <= (15 if language else 1)
+            or set(blueprint) != {"problems"}
+            or any(not isinstance(p, dict) or set(p) != set(fields)
+                   or any(not isinstance(p[k], str) or not p[k].strip() for k in fields) for p in problems)):
+        raise DomainError("TRAINING_PLAN_INVALID", 422)
+    with write() as db:
+        obj = job(db, run_id)
+        fence(obj, worker, epoch)
+        plan["training_blueprint"] = blueprint
+        plan["plan_hash"] = digest({k: v for k, v in plan.items() if k != "plan_hash"})
+        state["training_a_audit"] = audit
+        state["stages"].update(training_a="done", training_b="running")
+        obj.state_json = dump(state)
+        obj.state_revision += 1
+    return blueprint
 
 
 def tokens(text):
@@ -147,6 +186,7 @@ def execute(run_id, worker, epoch, state, factory):
     skill = Path(__file__).with_name("training_skill.md").read_text(encoding="utf8")
     sources, photos = [], []
     imported = None
+    from_requirements = state.get("training_source") == REQUIREMENTS_SOURCE
     with SessionLocal() as db:
         ctx = live_context(db, state["context"])
         for mid in ctx["material_ids"]:
@@ -161,7 +201,11 @@ def execute(run_id, worker, epoch, state, factory):
                 imported = unpack(text)["package"]
             else:
                 sources.append(text)
-    require(sources or photos or imported)
+    if from_requirements:
+        if ctx["material_ids"] or not training_requirement(ctx["raw_input"]):
+            raise DomainError("TRAINING_REQUIREMENT_REQUIRED", 422)
+    else:
+        require(sources or photos or imported)
     language = imported.get("language") if imported else state.get("training_language")
     legacy_cpp = "training_language" not in state and bool(
         re.search(r"(?i)c\s*\+\s*\+|cpp|Ｃ＋＋", ctx["raw_input"]))
@@ -176,6 +220,9 @@ def execute(run_id, worker, epoch, state, factory):
     skill_version = STDIO_VERSION if language else "cpp17.v1" if legacy_cpp else VERSION
 
     def call(stage, role, data, instruction):
+        if stage == "training_c" and from_requirements:
+            data = {**data, "blueprint": state["plan"]["training_blueprint"]}
+            instruction += "\n按计划顺序核对每道公开题面是否满足命题要求，再独立求解。"
         return invoke(run_id, worker, epoch, state, stage=stage, unit_id=stage, role=role,
                       data=data, system=skill+"\n"+instruction, provider_factory=factory,
                       entries=[dict(name=skill_name, sha256=sha(skill), version=skill_version)],
@@ -184,6 +231,16 @@ def execute(run_id, worker, epoch, state, factory):
     counts = {} if imported else requested_counts(ctx["raw_input"])
     if imported:
         b, audit = imported["problem"], {"origin": IMPORT_FORMAT, "imported_package_hash": digest(imported)}
+    elif from_requirements:
+        blueprint = plan_training(run_id, worker, epoch, state, invoke, ctx, language, counts, factory)
+        b, audit = call("training_b", "generation", dict(blueprint=blueprint, language=language,
+                        requested_test_counts=counts),
+                        "执行 B。按已冻结的蓝图逐题原创命题，使用指定语言和本技能规定的 B 题包结构。"
+                        "本次由你设计公开样例及预期输出，把约束和样例写入公开题面。"
+                        "公开题面、备注和代码骨架禁止包含解法。无法满足蓝图时返回 error。")
+        if language and (not isinstance(b, dict) or not isinstance(b.get("problems"), list)
+                         or len(b["problems"]) != len(blueprint["problems"])):
+            raise DomainError("TRAINING_PLAN_MISMATCH", 422)
     else:
         b, audit = call("training_b", "generation", dict(request=ctx["raw_input"], language=language,
                         requested_test_counts=counts, sources=sources, photos=photos),
@@ -206,8 +263,8 @@ def complete_integer(run_id, worker, epoch, state, call, b, audit, counts, impor
     with write() as db:
         obj = job(db, run_id)
         fence(obj, worker, epoch)
-        state.update(stages={"training_b": "done", "training_c": "running"},
-                     training_candidate_hash=digest(candidate), training_b_audit=audit)
+        state["stages"].update(training_b="done", training_c="running")
+        state.update(training_candidate_hash=digest(candidate), training_b_audit=audit)
         obj.state_json = dump(state)
         obj.state_revision += 1
     review, receipt = call("training_c", "review",
@@ -234,8 +291,9 @@ def publish_training(run_id,worker,epoch,state,audit,receipt,package):
             model_family_independent=independent, family_relationship=(
                 "different" if independent else "same" if gen and rev else "unknown"))
         state["training_quality"]["package_hash"] = digest(package)
+        state["stages"].update(training_b="done", training_c="done")
         state.update(training_package=package, training_hash=digest(package), training_c_audit=receipt,
-                     stop_reason="training_ready", stages={"training_b":"done","training_c":"done"})
+                     stop_reason="training_ready")
         obj.status, obj.state_json = "completed", dump(state)
         obj.state_revision += 1
 

@@ -954,7 +954,7 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         getattr(profile, "llm_model_family", "unknown"), manifest=manifest, request=call_request)
     mark_sent(call_id, worker, epoch)
     provider = provider_factory(profile) if provider_factory else AuditedProvider(profile)
-    if not provider_factory and stage in ("training_b", "training_c"):
+    if not provider_factory and stage in ("training_a", "training_b", "training_c"):
         provider.training_request = True
     try:
         if contract is not None:

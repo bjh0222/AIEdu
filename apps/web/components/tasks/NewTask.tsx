@@ -56,7 +56,7 @@ function bodyOfContent(content: ComposeContent): Record<string, unknown> {
   if (content.domain) body.domain_key = content.domain;
   if (content.scene === "training" || content.rawInput.includes("编程仿真训练")) {
     body.spec_bindings = [{ artifact_role: "training", scene: "training" }];
-    body.execution_policy = { training: true, kb_promotion: false, quality_profile: "correctness_only.v1",
+    body.execution_policy = { training: true, kb_promotion: false,
       training_call_budget: content.callBudget };
     return body;
   }
@@ -315,9 +315,12 @@ export default function NewTask() {
     !!draft.taskId || !!draft.failedStep || draft.pendingKeys.length > 0 || draft.status === "conflicts"
   );
   const draftMissingFiles = draft?.materials.filter((item) => !item.sourceId).length ?? 0;
-  const canStart = !!caps && paidOk && (training ? files.length > 0 : text.trim().length > 0) && !busy && !polishing && !startReceipts.isBlocked() && !polishReceipts.isBlocked()
+  const trainingConversion = training && files.length > 0;
+  const minimumCalls = trainingConversion ? 2 : training ? 3 : 1;
+  const requirement = training ? text.replaceAll("编程仿真训练", "").replace(/[：:，,。.!！?？\-—\s]/g, "") : text.trim();
+  const canStart = !!caps && paidOk && (trainingConversion || requirement.length > 0) && !busy && !polishing && !startReceipts.isBlocked() && !polishReceipts.isBlocked()
     && (files.length === 0 || materialsReady)
-    && (callBudget === null || Number.isInteger(callBudget) && callBudget >= (training ? 2 : 1));
+    && (callBudget === null || Number.isInteger(callBudget) && callBudget >= minimumCalls);
 
   async function materialSnapshots(selected: File[]): Promise<MaterialSnapshot[]> {
     const output: MaterialSnapshot[] = [];
@@ -837,7 +840,7 @@ export default function NewTask() {
       <form className="compose" onSubmit={(e) => { e.preventDefault(); if (canStart) void submitCompose(); }} style={{ display: "grid", gap: 20 }}>
         <div className="field">
           <label htmlFor="raw">需求</label>
-          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPendingDecisions([]); }} placeholder={training ? "例如：用 Java 训练资料中的所有题目，每题 10 个测试点" : "可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。"} />
+          <textarea id="raw" value={text} onChange={(e) => { setText(e.target.value); setPendingDecisions([]); }} placeholder={trainingConversion ? "例如：用 Java 转换文件中的所有题目，每题 10 个测试点" : training ? "例如：用 C++ 生成 3 道由浅入深的数组训练题，每题 10 个测试点" : "可按需说明学习目标、学习时间、目标难度、输出模式、题型和题量，不必逐项填写。"} />
           {pendingDecisions.length > 0 && (
             <div className="requirement-pending" role="note" aria-label="待裁决项">
               <ul>
@@ -888,9 +891,10 @@ export default function NewTask() {
               <p className="hint">你的明确选择优先。模板约束排版，内容仍由需求与材料决定。</p>
             </div>
             <div className="field">
-              <label htmlFor="files">{training ? "题目照片或文件（必选）" : "参考资料（可选）"}</label>
+              <label htmlFor="files">{training ? "上传已有题目（可选）" : "参考资料（可选）"}</label>
               <input ref={fileInputRef} id="files" type="file" multiple disabled={!materialsReady || busy} accept={".txt,.md,.markdown,.csv,.pdf,.docx,.pptx,.epub" + (training ? ",.jpg,.jpeg,.png,.webp" : "")} onChange={(e) => { const incoming = Array.from(e.target.files ?? []); setFiles((current) => [...current, ...incoming]); if (fileInputRef.current) fileInputRef.current.value = ""; }} />
-              {!materialsReady && <p className="hint">资料上传暂不可用：{caps?.materials.resource_policy_reason ?? "资源策略尚未确认"}。{!training && "仍可创建无资料任务。"}</p>}
+              {training && <p className="hint">{trainingConversion ? "当前任务将转换已上传的题目。" : "填写需求可生成新题，上传题目照片或文件可转换已有题目。"}</p>}
+              {!materialsReady && <p className="hint">资料上传暂不可用：{caps?.materials.resource_policy_reason ?? "资源策略尚未确认"}。仍可创建无资料任务。</p>}
               <p className="hint">
                 支持 txt、md、csv、带文字层的 pdf、docx、pptx、epub；扫描件和旧版 doc/ppt 不支持。
                 {files.length > 0 && <> 已选 {files.length} 个文件</>}
@@ -918,8 +922,8 @@ export default function NewTask() {
             </div>
             <div className="field">
               <label htmlFor="call-budget">模型调用上限</label>
-              <input id="call-budget" type="number" min={training ? 2 : 1} step={1} placeholder="不限" value={callBudget === null ? "" : callBudget} onChange={(e) => setCallBudget(Number.isNaN(e.target.valueAsNumber) ? null : e.target.valueAsNumber)} />
-              <p className="hint">{training ? "生成和检查至少需要两次调用。" : "理解、研究、生成、检查和优化共用此上限；留空表示不限。若设置上限，预算耗尽会停止并保留最佳草稿；无进展、取消和未知回执仍受保护。"}</p>
+              <input id="call-budget" type="number" min={minimumCalls} step={1} placeholder="不限" value={callBudget === null ? "" : callBudget} onChange={(e) => setCallBudget(Number.isNaN(e.target.valueAsNumber) ? null : e.target.valueAsNumber)} />
+              <p className="hint">{training ? (trainingConversion ? "转换和检查至少需要 2 次调用。" : "规划、生成和检查至少需要 3 次调用。") : "理解、研究、生成、检查和优化共用此上限；留空表示不限。若设置上限，预算耗尽会停止并保留最佳草稿；无进展、取消和未知回执仍受保护。"}</p>
             </div>
             <div className="field">
               {!training && <><label><input type="checkbox" checked={research} onChange={(e) => setResearch(e.target.checked)} /> 允许联网研究</label>
@@ -976,7 +980,7 @@ export default function NewTask() {
         </div>
 
         <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-          <button className="btn btn-primary" type="submit" disabled={!canStart} aria-busy={busy}>开始生成</button>
+          <button className="btn btn-primary" type="submit" disabled={!canStart} aria-busy={busy}>{trainingConversion ? "开始转换" : "开始生成"}</button>
         </div>
       </form>
     </>

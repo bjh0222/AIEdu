@@ -164,6 +164,106 @@ def test_training(client,monkeypatch,photo,accepted):
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("language,failure", [
+    (None, None), (None, "planning"), (None, "review"), ("C17", None), ("C17", "count"),
+])
+def test_training_from_requirements(client, monkeypatch, language, failure):
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.v2.contracts import digest
+    from app.v2.runtime import job, load
+
+    monkeypatch.setattr(settings, "v2_allow_paid", True)
+    roles, payloads = [], []
+    blueprint = {"problems": [{"topic": "整数", "difficulty": "入门",
+                              "requirements": "读入一个整数并输出，共 4 个测试点。"}]}
+    generated, reviewed = dict(B, test_count=4), dict(correct=failure != "review", solution="print(x)")
+    if language:
+        blueprint["problems"].append({"topic": "整数取反", "difficulty": "入门",
+                                     "requirements": "输出相反数，共 4 个测试点。"})
+        identity = '#include <stdio.h>\nint main(void){int x;if(scanf("%d",&x)==1)printf("%d",x);}'
+        negate = identity.replace('printf("%d",x)', 'printf("%d",-x)')
+        validator = ('#include <stdio.h>\nint main(void){int x;char c;'
+                     'printf("%d",scanf("%d %c",&x,&c)==1 && x>=-100 && x<=100);}')
+        problem = dict(title="整数", statement="读入整数并输出", starter="int main(void){}",
+                       validator=validator, reference=identity, checker="tokens",
+                       inputs=["1", "2", "-5"], sample_outputs=["1"], test_count=4)
+        generated = {"language": language, "problems": [problem]}
+        if failure != "count":
+            generated["problems"].append(dict(problem, title="整数取反", statement="读入整数并输出相反数",
+                                               reference=negate, sample_outputs=["-1"]))
+        reviewed = {"reviews": [{"correct": True, "solution": solution.replace('if(scanf', 'if (scanf')}
+                                for solution in (identity, negate)]}
+
+    def profile(role):
+        roles.append(role)
+        return [SimpleNamespace(llm_base_url="http://47.118.177.109:8080/v1", llm_api_key="fixture-only",
+            llm_model="gpt-6.1-sol-medium", llm_model_family="openai", llm_timeout=10, llm_temperature=None,
+            llm_json_mode=True, llm_thinking=None, llm_reasoning_effort="high", llm_max_tokens=0)]
+
+    def fake(url, **kwargs):
+        user_message = kwargs["json"]["messages"][1]["content"]
+        payloads.append(user_message)
+        result = [{"problems": []} if failure == "planning" else blueprint, generated, reviewed][len(payloads) - 1]
+        return httpx.Response(200, json={"id": str(uuid4()),
+            "choices": [{"message": {"content": json.dumps(result)}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}})
+
+    monkeypatch.setattr("app.v2.model_roles.for_role_candidates", profile)
+    monkeypatch.setattr("app.v2.inference.httpx.post", fake)
+    monkeypatch.setattr("app.model_settings.runtime_settings", lambda: SimpleNamespace(llm_configured=True))
+    headers = owner(client)
+
+    def start(budget):
+        request = ("用 C17 生成两道整数入门训练题，每题 4 个测试点。" if language
+                   else "生成一道整数入门训练题，共 4 个测试点。")
+        if budget == 3 and not language and failure is None:
+            response = post(client, "/task-starts", {"title": "原创训练", "mode": "configured",
+                "raw_input": "编程仿真训练：" + request, "execution_policy": {"training_call_budget": budget}}, headers)
+            assert response.is_success, response.text
+            return "/tasks/" + response.json()["task_id"], response
+        created = post(client, "/tasks", {"title": "原创训练", "raw_input": "编程仿真训练：" + request,
+            "execution_policy": {"training_call_budget": budget}}, headers).json()
+        path = "/tasks/" + created["task_id"]
+        expected = {"expected_revision": 1, "context_hash": created["context_hash"]}
+        assert post(client, path + "/confirm", expected, headers).is_success
+        return path, post(client, path + "/runs", {"expected_revision": 1,
+            "confirmed_context_hash": created["context_hash"], "mode": "configured"}, headers)
+
+    assert start(2)[1].status_code == 422
+    assert roles == []
+    path, started = start(3)
+    assert started.is_success, started.text
+    run_id = started.json()["run_id"]
+    snap = client.get("/api/v2" + path + "/snapshot").json()
+    route = "/api/v2" + path + "/training/" + run_id
+    expected_roles = {"planning": ["planning"], "count": ["planning", "generation"]}
+    assert roles == expected_roles.get(failure, ["planning", "generation", "review"])
+    if failure != "planning":
+        assert "request" in payloads[0]
+        assert "blueprint" in payloads[1] and "sources" not in payloads[1]
+        if failure != "count":
+            assert "blueprint" in payloads[2] and "reference" not in payloads[2]
+        with SessionLocal() as db:
+            plan = load(job(db, run_id).state_json)["plan"]
+            assert plan["training_blueprint"] == blueprint
+            assert plan["plan_hash"] == digest({k: v for k, v in plan.items() if k != "plan_hash"})
+    if failure:
+        assert snap["state"] == "failed"
+        assert snap["stop_reason"] == {"planning": "TRAINING_PLAN_INVALID", "count": "TRAINING_PLAN_MISMATCH",
+                                       "review": "TRAINING_CHECK_FAILED"}[failure]
+        assert client.get(route).status_code == 409
+        assert client.get(route + "/export").status_code == 409
+    else:
+        assert snap["stop_reason"] == "training_ready"
+        assert snap["stages"] == {"training_a": "done", "training_b": "done", "training_c": "done"}
+        assert [call["stage"] for call in snap["calls"]] == ["training_a", "training_b", "training_c"]
+        assert client.get(route).is_success
+        exported = client.get(route + "/export").json()["package"]
+        assert exported["version"] == ("stdio.v1" if language else "integer-vm.v1")
+        assert [len(p["checks"]) for p in exported.get("problems", [exported])] == ([4, 4] if language else [4])
+
+
 def test_arrays():
     spec = dict(B, fields=[dict(name="n", min=1, max=7),dict(name="a", min=-5,max=9,length="n")],
                 samples=[dict(input="1 3",output="3")],reference="print(sum(a))")
