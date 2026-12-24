@@ -5,9 +5,11 @@ import pytest
 from test_task_run_v2 import owner, post, task_run
 
 
-def test_bounded_capacity_unknown_and_duplicate_calls(client):
+def test_bounded_capacity_unknown_and_duplicate_calls(client, monkeypatch):
     from app.v2.runtime import claim_root, authorize_call, mark_sent, settle
     from app.v2.contracts import DomainError
+    # The synthetic five-slot scenario must admit five calls before testing saturation.
+    monkeypatch.setenv("AIEDU_PROVIDER_CONCURRENCY", "5")
     headers, created, _ = task_run(client, False)
     from app.config import settings
     from app.v2.contracts import StartRun

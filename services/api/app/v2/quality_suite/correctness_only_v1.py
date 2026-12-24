@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 import os
 
+from ..candidate_rejections import record_rejection
 from ..contracts import DomainError, digest, sha
 from ..contract_runtime import ContractValidationError, validate_json_schema
 from ..stage_state import ArtifactRef, StageResult
@@ -413,12 +414,16 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                         _strict_output_rows(output, group_ids, unit_item_ids)
                     except DomainError as identity_exc:
                         stage = stage.reject_schema("OUTPUT_SCHEMA_MISMATCH")
+                        record_rejection(run_id, worker, epoch, audit,
+                                         consumer="c.item_correctness.v1", error={"code": identity_exc.code})
                         raise DomainError(
                             identity_exc.code,
                             identity_exc.status,
                             **{**identity_exc.details, "stage_result": stage.as_dict()},
                         ) from None
                     stage = stage.reject_schema("OUTPUT_SCHEMA_MISMATCH")
+                    record_rejection(run_id, worker, epoch, audit,
+                                     consumer="c.item_correctness.v1", error={"code": "OUTPUT_SCHEMA_MISMATCH"})
                     raise DomainError(
                         "OUTPUT_SCHEMA_MISMATCH",
                         422,
@@ -431,6 +436,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     indexed = _strict_output_rows(output, group_ids, unit_item_ids)
                 except DomainError as exc:
                     stage = stage.reject_identity(exc.code)
+                    record_rejection(run_id, worker, epoch, audit,
+                                     consumer="c.item_correctness.v1", error={"code": exc.code})
                     raise DomainError(
                         exc.code,
                         exc.status,
@@ -442,6 +449,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     if _valuated_row(indexed[item["item_id"]], item) is None
                 ]
                 if invalid_ids:
+                    record_rejection(run_id, worker, epoch, audit, consumer="c.item_correctness.v1",
+                                     error={"code": "ITEM_CORRECTNESS_RESULT_INVALID"})
                     raise DomainError(
                         "ITEM_CORRECTNESS_RESULT_INVALID",
                         422,
@@ -483,6 +492,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 except DomainError as initial_error:
                     if initial_error.status != 422:
                         raise
+                    record_rejection(run_id, worker, epoch, audit,
+                                     consumer="c.item_correctness.v1", error={"code": initial_error.code})
                     corrected, correction_audit = invoke(
                         run_id,
                         worker,
@@ -522,6 +533,9 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     try:
                         indexed, restored_ids = validated_rows(corrected, previous=output)
                     except DomainError as corrected_error:
+                        record_rejection(run_id, worker, epoch, correction_audit,
+                                         consumer="c.item_correctness.v1",
+                                         error={"code": corrected_error.code}, initial_audit=audit)
                         raise DomainError(
                             "ITEM_CORRECTNESS_CORRECTION_INVALID", 422,
                             initial_error={
@@ -535,10 +549,16 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                         ) from None
                     from ..feature_modes import feature_enabled
                     if feature_enabled("correction_guard"):
-                        validate_protected_rows(
-                            output, corrected, protected_ids,
-                            item_key="item_id", array_key="items",
-                        )
+                        try:
+                            validate_protected_rows(
+                                output, corrected, protected_ids,
+                                item_key="item_id", array_key="items",
+                            )
+                        except DomainError as exc:
+                            record_rejection(run_id, worker, epoch, correction_audit,
+                                             consumer="c.item_correctness.v1",
+                                             error={"code": exc.code}, initial_audit=audit)
+                            raise
                     output = corrected
                     audit = correction_audit | {
                         "correctness_contract_correction": {

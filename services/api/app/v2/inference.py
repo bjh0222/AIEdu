@@ -715,7 +715,8 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                  key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
                  _json_repair=True):
     from .model_roles import for_role
-    if not settings.v2_allow_paid:
+    offline_candidate = state.get("offline_candidate_call_id")
+    if not settings.v2_allow_paid and not offline_candidate:
         raise DomainError("PAID_RUN_NOT_AUTHORIZED", 403)
     profile = profile or for_role(role)
     try:
@@ -788,7 +789,8 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
     # this root's ancestry. Failed/late/unknown results are never reused/retried.
     from ..db import SessionLocal
     from ..models import GenerationJob
-    from .runtime import job,load
+    from .runtime import fence, job, load
+    from .candidate_rejections import require_not_rejected
     from .storage import CallDispatch,BlobStore
     from sqlalchemy import select
     with SessionLocal() as db:
@@ -801,6 +803,8 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
             CallDispatch.model == profile.llm_model, CallDispatch.model_family == getattr(profile, "llm_model_family", "unknown"),
             CallDispatch.input_hash == state["context"]["context_hash"],
             CallDispatch.status == "settled", CallDispatch.outcome == "success") if allow_ancestor_cache else None
+        if offline_candidate and candidates is not None:
+            candidates = candidates.filter(CallDispatch.call_id == offline_candidate)
         cached = candidates.filter(
             CallDispatch.request_hash == req,CallDispatch.input_hash == state["context"]["context_hash"],
             CallDispatch.status == "settled",CallDispatch.outcome == "success").first() if candidates is not None else None
@@ -859,10 +863,17 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                     cached, normalization = candidate, "output_ceiling_raise_v1"
                     break
         if cached and cached.result_blob_hash:
-            return load(BlobStore().get(cached.result_blob_hash).decode()), {"call_id":cached.call_id,"cache":"identical_ancestral_request",
+            fence(root, worker, epoch)
+            require_not_rejected(load(root.state_json), cached.call_id)
+            output = load(BlobStore().get(cached.result_blob_hash).decode())
+            if offline_candidate and (not isinstance(output, dict) or "tool_requests" in output):
+                raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, call_id=offline_candidate)
+            return output, {"call_id":cached.call_id,"cache":"identical_ancestral_request",
                 "latency_ms":0,"usage":load(cached.usage_json) if cached.usage_json else None,
                 "model_family":cached.model_family,"request_hash":cached.request_hash,
                 "requested_request_hash":req,"identity_normalization":normalization}
+        if offline_candidate:
+            raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, call_id=offline_candidate)
         # Explicit resume may recover a LOCAL parse failure without another
         # provider dispatch. Original failed outcome/usage/request stay intact.
         if root.parent_job_id:
@@ -888,6 +899,8 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                     recovered = recover_extra_nested_closer(raw.get("provider_content"))
                     method = "extra_nested_closer_recovery.v1"
                 if recovered is not None:
+                    fence(root, worker, epoch)
+                    require_not_rejected(load(root.state_json), prior.call_id)
                     return recovered, {"call_id": prior.call_id, "cache": "explicit_resume_local_parse_recovery",
                         "processing_method": method, "original_dispatch_outcome": "failed",
                         "request_hash": req, "raw_result_blob_hash": prior.result_blob_hash,

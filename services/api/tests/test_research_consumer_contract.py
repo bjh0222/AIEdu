@@ -181,7 +181,7 @@ def test_missing_dimension_contract_reaches_actual_invoke_and_http_payload(clien
     profile = SimpleNamespace(llm_base_url="https://research-contract.invalid/v1", llm_model="fixture",
         llm_model_family="fixture", llm_api_key="fixture-not-a-secret", llm_timeout=1,
         llm_temperature=0.3, llm_thinking="enabled", llm_reasoning_effort="high", llm_json_mode=True)
-    monkeypatch.setattr("app.v2.model_roles.for_role", lambda *args, **kwargs: profile)
+    monkeypatch.setattr("app.v2.model_roles.for_role_candidates", lambda *args, **kwargs: [profile])
     created = create_task(TaskInput(title="schema wire fixture", raw_input="synthetic fixture only"), str(uuid4()))
     mutate_input(created["task_id"], Confirmation(expected_revision=1, context_hash=created["context_hash"]), str(uuid4()), True)
     started = start_run(created["task_id"], StartRun(expected_revision=1,

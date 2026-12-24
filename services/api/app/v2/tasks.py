@@ -345,6 +345,8 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
         frozen["quality_protocol"] = ({"version":"training.v1"} if training else review_protocol_manifest(quality_profile))
+        if payload.mode == "configured" and not training:
+            frozen["candidate_checkpoint_version"] = "aiedu.accepted-unit-checkpoint.v1"
         from ..model_settings import concurrency_capacity
         capacity = concurrency_capacity()
         concurrency = capacity["provider_concurrency"]
@@ -685,20 +687,36 @@ def resume(run_id, payload, key):
         recovery_calls = [] if payload.replan else db.query(CallDispatch).filter_by(root_job_id=old.id, status="settled", outcome="success").order_by(CallDispatch.finished_at)
         for call in recovery_calls:
             manifest = load(call.manifest_json)
-            if call.unit_id in completed or manifest.get("stage") not in {"generating", "generating_source_continuation"}:
+            if (call.unit_id in completed or call.unit_id in state.get("accepted_unit_checkpoints", {})
+                    or manifest.get("stage") not in {"generating", "generating_source_continuation"}):
                 continue
             if call.input_hash != state["context"]["context_hash"] or manifest.get("plan_hash") != state["plan"]["plan_hash"]:
                 raise DomainError("RECOVERY_CONTEXT_MISMATCH")
             if not call.result_blob_hash:
                 raise DomainError("SETTLED_RESULT_REQUIRES_RECOVERY")
+            if call.call_id in state.get("business_rejections", {}):
+                # Preserve the blocking reason for the worker without loading the rejected response.
+                recovered.setdefault(call.unit_id, {"call_id": call.call_id})
+                continue
             from .storage import BlobStore
             candidate = load(BlobStore().get(call.result_blob_hash).decode())
             if candidate.get("tool_requests"):
                 continue  # a paid tool decision is reusable, never a finished chapter.
             if not candidate.get("body") and not candidate.get("items"):
                 continue
+            if state.get("candidate_checkpoint_version"):
+                # Settled bytes can be reviewed offline, but a missing consumer
+                # checkpoint gives no authority to create a version on resume.
+                recovery_mode = ("offline_revalidation" if manifest.get("stage") == "generating"
+                                 else "validation_required")
+                recovered.setdefault(call.unit_id, {"call_id": call.call_id, "mode": recovery_mode})
+                continue
             recovered[call.unit_id] = {"call_id": call.call_id, "result_blob_hash": call.result_blob_hash,
                 "injected_chunk_ids": [entry["chunk_id"] for entry in manifest.get("entries", []) if entry.get("status") == "injected"]}
+        if not payload.replan:
+            recovered.update({unit_id: checkpoint
+                              for unit_id, checkpoint in state.get("accepted_unit_checkpoints", {}).items()
+                              if unit_id not in completed})
         new_id, root_id = str(uuid4()), str(uuid4())
         new_state = deepcopy({k: v for k, v in state.items() if k != "receipts"})
         if restart_quality:
@@ -780,6 +798,7 @@ def resume(run_id, payload, key):
             new_state["check_plan"] = compile_plan(new_state["context"], new_state["plan"]["network_policy"],
                 quality_layers=frozen_quality_layers(new_state),
                 quality_profile=new_state.get("quality_profile"))
+            new_state.pop("accepted_unit_checkpoints", None)
             new_state.update(intent_pending=True, stages={}, replan_from_version_id=state.get("version_id"))
             for field in ("intent_call", "review_only_source_version", "optimization_request", "best_so_far_version",
                           "optimization_rounds", "optimization_stop_reason", "repair_rounds", "repair_stop_reason",
@@ -1096,7 +1115,10 @@ def snapshot(task_id, run_id=None):
                 "delivery_state": delivery["state"],
                 "delivery_detail": delivery["detail"],
                 "delivery_decision": delivery_decision,
-                "run_metrics": summarize_calls(call_rows),
+                "run_metrics": {
+                    **summarize_calls(call_rows),
+                    "business_rejections": deepcopy(state.get("business_rejections", {})),
+                },
                 "research_policy": state.get("check_plan", {}).get("research_policy", {}),
                 "research_pipeline_version": state.get("context", {}).get("research_pipeline_version"),
                 "research_bundle": {
