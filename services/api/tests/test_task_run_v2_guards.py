@@ -53,6 +53,7 @@ def test_unresolved_intent_conflict_fails_without_creating_awaiting_task(client,
         "title": value["title"],
         "domain_key": "math_logic",
         "branch": "",
+        "execution_policy": {},
         "context_hash": "conflict-context",
     })
     monkeypatch.setattr(tasks, "compile_plan", lambda context: {
@@ -166,7 +167,8 @@ def test_unknown_resume_requires_separate_quarantine_then_new_call(client):
     assert result["run_id"] != run["run_id"]
 
 
-def test_paused_receiptless_sent_can_be_quarantined_then_resumed(client):
+@pytest.mark.parametrize("legacy_sent", [False, True])
+def test_paused_receiptless_sent_can_be_quarantined_then_resumed(client, legacy_sent):
     """Pausing fences an in-flight call; the explicit UI path must not deadlock."""
     from app.v2.contracts import DomainError, Pause, QuarantineUnknown, Resume, sha
     from app.v2.runtime import authorize_call, claim_root, mark_sent
@@ -186,9 +188,17 @@ def test_paused_receiptless_sent_can_be_quarantined_then_resumed(client):
         Pause(expected_revision=current["state_revision"], reason="user_pause"),
         "pause-paused-sent",
     )
+    if legacy_sent:
+        # Existing databases may predate normalization at pause.
+        from app.v2.runtime import write
+        from app.v2.storage import CallDispatch
+        with write() as db:
+            old = db.get(CallDispatch, call)
+            old.status, old.outcome, old.receipt_json = "sent", "", "{}"
     paused_snap = snapshot(created["task_id"], run["run_id"])
     assert paused_snap["state"] == "paused"
-    assert [c["status"] for c in paused_snap["calls"] if c["call_id"] == call] == ["sent"]
+    assert [c["status"] for c in paused_snap["calls"] if c["call_id"] == call] == [
+        "sent" if legacy_sent else "unknown"]
 
     dto = Resume(
         expected_revision=paused["state_revision"],
