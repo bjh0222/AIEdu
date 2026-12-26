@@ -268,7 +268,11 @@ def test_arrangement_revalidation_keeps_both_safe_errors(client, offline_provide
     assert len(result["run_metrics"]["business_rejections"]) == 2
 
 
-def test_c_missing_row_stays_rejected_and_preserves_base(client, offline_provider, monkeypatch):
+@pytest.mark.parametrize("structured", [False, True])
+def test_c_missing_row_stays_rejected_and_preserves_base(client, offline_provider, monkeypatch, structured):
+    if structured:
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
     from app.db import SessionLocal
     from app.v2.contracts import DomainError
     from app.v2.quality_suite import correctness_only_v1
@@ -285,7 +289,7 @@ def test_c_missing_row_stays_rejected_and_preserves_base(client, offline_provide
     before = snapshot(task_id, run_id)
 
     class Provider:
-        def complete_json(self, system, user):
+        def complete_json(self, system, user, *, response_format=None):
             return {"items": []}, 1, {"total_tokens": 3}
 
     with pytest.raises(DomainError, match="ITEM_CORRECTNESS_CORRECTION_INVALID"):

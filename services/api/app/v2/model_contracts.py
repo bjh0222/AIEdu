@@ -45,6 +45,16 @@ class CorrectnessContractInput(BaseModel):
     items: list[dict]
 
 
+class CorrectnessCorrectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    original_task: CorrectnessContractInput
+    previous_output_untrusted: dict
+    validation_error: dict
+    output_schema: dict
+    method_version: Literal["correctness-only-contract-correction.v1"]
+    maximum_calls: Literal[1]
+
+
 class CorrectnessRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
     item_id: str = Field(min_length=1)
@@ -349,6 +359,8 @@ def _build_correctness(context: ContractBuildContext) -> BuiltSchema:
     generic array schema, or the provider contract and the identity consumer
     would validate different wire formats.
     """
+    input_type = (CorrectnessCorrectionInput if "original_task" in context.data
+                  else CorrectnessContractInput)
     legacy = context.legacy_schema or {}
     properties = legacy.get("properties") if isinstance(legacy, dict) else None
     request_bound = (
@@ -358,16 +370,16 @@ def _build_correctness(context: ContractBuildContext) -> BuiltSchema:
     )
     if request_bound:
         return BuiltSchema(
-            input_schema=CorrectnessContractInput.model_json_schema(),
+            input_schema=input_type.model_json_schema(),
             output_schema=normalize_json_schema(context.legacy_schema),
-            input_model=CorrectnessContractInput,
+            input_model=input_type,
             output_model=None,
             variant="request_bound",
         )
     return BuiltSchema(
-        input_schema=CorrectnessContractInput.model_json_schema(),
+        input_schema=input_type.model_json_schema(),
         output_schema=CorrectnessOutput.model_json_schema(),
-        input_model=CorrectnessContractInput,
+        input_model=input_type,
         output_model=CorrectnessOutput,
         variant="item_correctness",
     )

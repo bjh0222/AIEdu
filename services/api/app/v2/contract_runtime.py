@@ -340,8 +340,8 @@ def resolve_contract_for_stage(
 ) -> CompiledContract | None:
     if not contract_enabled():
         return None
-    return compile_contract(
-        stage_contract_id(stage),
-        data=data,
-        legacy_schema=legacy_schema,
-    )
+    if stage == "item_correctness_contract_correcting" and not (isinstance(data, dict) and "original_task" in data):
+        raise ContractRuntimeError("PROMPT_INPUT_CONTRACT_INVALID", "missing original task")
+    if stage == "item_correctness" and isinstance(data, dict) and "original_task" in data:
+        raise ContractRuntimeError("PROMPT_INPUT_CONTRACT_INVALID", "unexpected correction envelope")
+    return compile_contract(stage_contract_id(stage), data=data, legacy_schema=legacy_schema)

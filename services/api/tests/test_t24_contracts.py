@@ -73,3 +73,87 @@ def test_capacity_is_bound_to_wire_bytes(client, offline_provider, monkeypatch, 
         invoke("four")
     with write() as db:
         assert db.query(CallDispatch).count() == len(sent) == 2
+
+
+def _stages():
+    import ast
+    from pathlib import Path
+    from app.v2.model_contracts import STAGE_CONTRACTS
+    stages = set(STAGE_CONTRACTS)
+    for filename in (Path(__file__).parents[1] / "app/v2").rglob("*.py"):
+        for expr in ast.walk(ast.parse(filename.read_text(encoding="utf-8-sig"))):
+            if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "invoke":
+                for key in expr.keywords:
+                    if key.arg == "stage" and isinstance(key.value, ast.Constant):
+                        stages.add(key.value.value)
+    stages.update(["understanding", "training_b", "training_c", "synthesis_generating",
+                   "synthesis_repairing", "synthesis_reviewing", "synthesis_rubric_reviewing",
+                   "synthesis_rubric_contract_correcting", "research_screening", "research_scope_review_unit_0_batch_0",
+                   "generating_content_block_source_continuation"])
+    return sorted(stages)
+
+
+@pytest.mark.parametrize("mode", ["text", "json_object", "strict_json_schema"])
+def test_stage_wire_matrix(client, offline_provider, monkeypatch, mode):
+    """Exercise inference + durable dispatch. Business entry tests exercise the actual stage builders."""
+    from app.v2 import inference
+    from app.v2.contract_runtime import resolve_contract_for_stage, ContractValidationError
+    from app.v2.contracts import DomainError, canonical
+    from app.v2.runtime import write, load
+    from app.v2.storage import CallDispatch
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "0" if mode == "text" else "1")
+    monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "" if mode == "text" else mode)
+    _, run, lease, state = _create_fixture_run(monkeypatch)
+    profile = offline_provider
+    profile.llm_api_key = "fixture"
+    profile.llm_timeout = 1
+    profile.llm_json_mode = mode != "text"
+    profile.llm_supports_json_object = mode != "text"
+    profile.llm_supports_json_schema = profile.llm_supports_strict_schema = True
+    sent = []
+
+    def post(url, **kwargs):
+        sent.append(kwargs["json"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"rows":[]}'},
+                                                      "finish_reason": "stop"}], "usage": {"total_tokens": 2}})
+
+    monkeypatch.setattr(inference.httpx, "post", post)
+    stages = _stages()
+    for stage in stages:
+        schema = {"rows": [{"id": "string"}]}
+        data = {"items": [{"item_id": "a", "fields": {"stem_markdown": "fixture"}}],
+                "requests": [{"request_id": "r", "item_id": "a", "check_id": "x",
+                              "criterion": {"clauses": {"c": "test"}}}], "fields": {"unit:body": "body"}}
+        if stage == "item_correctness_contract_correcting":
+            data = {"original_task": data, "previous_output_untrusted": {}, "output_schema": schema,
+                    "maximum_calls": 1, "method_version": "correctness-only-contract-correction.v1",
+                    "validation_error": {"code": "ITEM_CORRECTNESS_CONTRACT_INVALID"}}
+        contract = resolve_contract_for_stage(stage, data=data, legacy_schema=schema)
+        valid = True
+        if contract:
+            try:
+                contract.validate_output({"rows": []})
+            except ContractValidationError:
+                valid = False
+        try:
+            output, audit = inference.invoke(run["run_id"], "fixture", lease["epoch"], state,
+                stage=stage, unit_id=stage, data=data, system="Inspect supplied fixtures",
+                output_schema=schema, profile=profile)
+        except DomainError as exc:
+            assert not valid and exc.details.get("failure_code") == "OUTPUT_SCHEMA_MISMATCH", (stage, exc.code)
+        else:
+            assert valid and output == {"rows": []}
+        payload = sent[-1]
+        rendered = canonical(contract.output_schema if contract else schema).decode()
+        assert payload["messages"][0]["content"].count(rendered) == int(mode != "strict_json_schema")
+        if mode == "strict_json_schema":
+            assert payload["response_format"]["json_schema"]["schema"] == contract.output_schema
+        elif mode == "text":
+            assert "response_format" not in payload
+        else:
+            assert payload["response_format"] == {"type": "json_object"}
+    with write() as db:
+        calls = db.query(CallDispatch).all()
+        assert len(calls) == len(stages) == len(sent)
+        assert {load(call.manifest_json)["stage"] for call in calls} == set(stages)
+        assert all(call.status == "settled" and call.result_blob_hash for call in calls)
