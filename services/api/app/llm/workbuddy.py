@@ -17,10 +17,10 @@ from .provider import LLMError
 # dispatches only these IDs. Their capacities are registered in
 # v2/model_capacities.json under cli://workbuddy. Account initialization is still
 # required below so unconfirmed desktop logins never reach inference.
-# hy4std / hy4flash come from the account's remote model catalog (workbuddy.cn
-# product-config-v3), not the bundled product.json; the service rejects other hy4
-# aliases (hy4-preview / hy4-preview-x) with "service info not found".
-VISIBLE_MODELS = ("deepseek-v4.1-flash", "hy4std", "hy4flash", "glm-5.3-flash")
+# hy4std / hy4.1-flash come from the account's remote model catalog
+# (workbuddy.cn product-config-v3), not the bundled product.json; the service
+# rejects other hy4 aliases (hy4-preview / hy4-preview-x) with "service info not found".
+VISIBLE_MODELS = ("deepseek-v4.1-flash", "hy4std", "hy4.1-flash", "glm-5.3-flash")
 
 
 class LoginRequired(LLMError):
@@ -84,7 +84,7 @@ def _initialize(proc, config):
         models = []
         for model in VISIBLE_MODELS:
             opts = catalog.get(model)
-            # Models from the account's remote catalog (e.g. hy4std/hy4flash) are
+            # Models from the account's remote catalog (e.g. hy4std/hy4.1-flash) are
             # not in the bundled product.json; allow them as long as the pinned set
             # lists them (their capacities are registered in v2/model_capacities.json).
             if opts and (not opts.get("maxInputTokens") or not opts.get("maxOutputTokens")):

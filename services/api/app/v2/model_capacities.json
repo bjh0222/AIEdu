@@ -91,12 +91,12 @@
       "estimate_method": "utf8-byte-upper-bound-plus-envelope",
       "safety_margin_tokens": 4096
     },
-    "cli://workbuddy|hy4flash": {
-      "model_version": "hy4flash / Hy4 flash (WorkBuddy account remote model catalog)",
+    "cli://workbuddy|hy4.1-flash": {
+      "model_version": "hy4.1-flash / Hy4.1 flash (WorkBuddy account remote model catalog)",
       "context_tokens": 960000,
       "max_output_tokens": 64000,
-      "source_uri_or_config": "WorkBuddy account remote product config (acc-product-config-v3, models[id=hy4flash] name=Hy4 flash).maxInputTokens (conservative combined envelope) and maxOutputTokens; service-confirmed via CLI probe 2026-12-21; upstream identity unverified",
-      "checked_at": "2026-12-21",
+      "source_uri_or_config": "WorkBuddy account remote product config (acc-product-config-v3, models[id=hy4.1-flash] name=Hy4.1 flash).maxInputTokens (conservative combined envelope) and maxOutputTokens; service-confirmed via CLI probe 2026-12-25; upstream identity unverified",
+      "checked_at": "2026-12-25",
       "tokenizer_id": null,
       "tokenizer_version": null,
       "estimate_method": "utf8-byte-upper-bound-plus-envelope",
