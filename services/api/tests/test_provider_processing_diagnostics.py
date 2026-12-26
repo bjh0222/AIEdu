@@ -220,6 +220,7 @@ def test_structured_call_repairs_completed_invalid_json_with_one_bounded_dispatc
     configured = profile()
     configured.llm_model_family = "fixture"
     monkeypatch.setattr(model_roles, "for_role", lambda *a, **k: configured)
+    monkeypatch.setattr(model_roles, "for_role_candidates", lambda *a, **k: [configured])
     monkeypatch.setattr(inference, "get_capacity", lambda *a: {
         "max_output_tokens": 64, "context_tokens": 100000, "safety_margin_tokens": 0,
         "estimate_method": "fixture", "source_uri_or_config": "fixture",
@@ -270,6 +271,7 @@ def test_explicit_resume_recovers_failed_parse_without_changing_ledger_or_redisp
     configured = profile()
     configured.llm_model_family = "fixture"
     monkeypatch.setattr(model_roles, "for_role", lambda *a, **k: configured)
+    monkeypatch.setattr(model_roles, "for_role_candidates", lambda *a, **k: [configured])
     monkeypatch.setattr(inference, "get_capacity", lambda *a: {"max_output_tokens": 64, "context_tokens": 100000,
         "safety_margin_tokens": 0, "estimate_method": "fixture", "source_uri_or_config": "fixture"})
     class Provider:
@@ -316,6 +318,7 @@ def test_dispatch_uses_model_ceiling_even_when_caller_passes_a_small_hint(client
     configured = profile()
     configured.llm_model_family = "fixture"
     monkeypatch.setattr(model_roles, "for_role", lambda *a, **k: configured)
+    monkeypatch.setattr(model_roles, "for_role_candidates", lambda *a, **k: [configured])
     monkeypatch.setattr(inference, "get_capacity", lambda *a: {"max_output_tokens": 128000, "context_tokens": 1000000,
         "safety_margin_tokens": 0, "estimate_method": "fixture", "source_uri_or_config": "fixture"})
     captured = {}
@@ -360,6 +363,7 @@ def test_resume_stops_instead_of_rebilling_an_identical_ceiling_failure(client, 
     configured = profile()
     configured.llm_model_family = "fixture"
     monkeypatch.setattr(model_roles, "for_role", lambda *a, **k: configured)
+    monkeypatch.setattr(model_roles, "for_role_candidates", lambda *a, **k: [configured])
     monkeypatch.setattr(inference, "get_capacity", lambda *a: {"max_output_tokens": 128000, "context_tokens": 1000000,
         "safety_margin_tokens": 0, "estimate_method": "fixture", "source_uri_or_config": "fixture"})
 
@@ -411,6 +415,7 @@ def test_resume_may_dispatch_at_ceiling_after_a_smaller_historical_limit(client,
     configured = profile()
     configured.llm_model_family = "fixture"
     monkeypatch.setattr(model_roles, "for_role", lambda *a, **k: configured)
+    monkeypatch.setattr(model_roles, "for_role_candidates", lambda *a, **k: [configured])
     monkeypatch.setattr(inference, "get_capacity", lambda *a: {"max_output_tokens": 128000, "context_tokens": 1000000,
         "safety_margin_tokens": 0, "estimate_method": "fixture", "source_uri_or_config": "fixture"})
 

@@ -569,6 +569,23 @@ def _response_normalization_method(content, output):
     return None
 
 
+def _wire_payload(model, messages, limit_parameter, limit, temperature, reasoning, thinking, json_mode, response_format):
+    payload = {"model": model, "messages": messages}
+    if temperature is not None:
+        payload["temperature"] = temperature
+    if reasoning is not None:
+        payload["reasoning_effort"] = reasoning
+    if limit:
+        payload[limit_parameter] = limit
+    if thinking:
+        payload["thinking"] = {"type": thinking}
+    if response_format is not None:
+        payload["response_format"] = response_format
+    elif json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
 class AuditedProvider(OpenAICompatibleProvider):
     def __init__(self, profile):
         super().__init__(profile)
@@ -577,19 +594,11 @@ class AuditedProvider(OpenAICompatibleProvider):
 
     def complete_json(self, system, user, *, response_format=None):
         self.response_normalization = None
-        payload = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        for name in ("temperature", "reasoning_effort"):
-            value = getattr(self, name, None)
-            if value is not None:
-                payload[name] = value
-        if self.max_tokens:
-            payload[self.output_limit_parameter] = self.max_tokens
-        if self.thinking:
-            payload["thinking"] = {"type": self.thinking}
-        if response_format is not None:
-            payload["response_format"] = response_format
-        elif self.json_mode:
-            payload["response_format"] = {"type": "json_object"}
+        payload = _wire_payload(
+            self.model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            self.output_limit_parameter, self.max_tokens, self.temperature, self.reasoning_effort,
+            self.thinking, self.json_mode, response_format,
+        )
         started = time.monotonic()
         if self.transport == "local_cli":
             try:
@@ -826,7 +835,28 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         # Internal allowance for normalized 2048px images. Actual provider usage is settled separately.
         image_reserve = 24576 * len(data["photos"])
         capacity = {**capacity, "safety_margin_tokens": capacity["safety_margin_tokens"] + image_reserve}
-    estimate = request_capacity(messages, capacity, planned["reserved_output_tokens"])
+    response_format = None
+    if contract is not None:
+        try:
+            response_format = response_format_for_mode(
+                contract.ref.provider_mode,
+                contract_id=contract.ref.contract_id,
+                schema=contract.output_schema,
+                profile=profile,
+            )
+        except ProviderCapabilityError as exc:
+            raise DomainError(exc.code, 422, **exc.details) from None
+    # Use the transport serializer, including strict schema and output limit.
+    # Photos are accounted for by the image reserve, never as base64 text tokens.
+    wire = _wire_payload(
+        profile.llm_model, messages, planned["output_limit_parameter"], planned["reserved_output_tokens"],
+        getattr(profile, "llm_temperature", 0.3), getattr(profile, "llm_reasoning_effort", None),
+        getattr(profile, "llm_thinking", None), getattr(profile, "llm_json_mode", True), response_format,
+    )
+    estimate = request_capacity(wire, capacity, planned["reserved_output_tokens"])
+    wire[planned["output_limit_parameter"]] = estimate["reserved_output_tokens"]
+    estimate["envelope_bytes"] = len(canonical(wire))
+    estimate["estimated_input_tokens"] = estimate["envelope_bytes"] + capacity["safety_margin_tokens"]
     if image_reserve:
         estimate["estimated_image_reserve"] = image_reserve
     reserved_output_tokens = estimate["reserved_output_tokens"]
@@ -990,17 +1020,6 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                                   failure_code=receipt.get("failure_code"),
                                   failure_diagnostics=diagnostic,
                                   model=profile.llm_model)
-    response_format = None
-    if contract is not None:
-        try:
-            response_format = response_format_for_mode(
-                contract.ref.provider_mode,
-                contract_id=contract.ref.contract_id,
-                schema=contract.output_schema,
-                profile=profile,
-            )
-        except ProviderCapabilityError as exc:
-            raise DomainError(exc.code, 422, **exc.details) from None
     request_contract = None
     if contract is not None:
         request_contract = {**contract.identity(), "projection": contract_projection}

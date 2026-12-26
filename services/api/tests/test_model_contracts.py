@@ -328,9 +328,9 @@ def test_stage_split_and_batch_correction_have_dedicated_contracts():
     assert batch.output_schema["properties"]["items"]["type"] == "array"
 
 
-def test_static_inventory_has_all_47_sites_and_no_unknowns():
-    assert EXPECTED_INVOKE_SITE_COUNT == 47
-    assert len(INVOKE_SITE_CONTRACTS) == 47
+def test_static_inventory_has_all_50_sites_and_no_unknowns():
+    assert EXPECTED_INVOKE_SITE_COUNT == 50
+    assert len(INVOKE_SITE_CONTRACTS) == 50
     assert set(INVOKE_SITE_CONTRACTS.values()) <= set(REGISTRY)
     assert {
         "worker.py::_resolve_a_stage_split::invoke#1": "a.task_intent.v1",
@@ -361,7 +361,17 @@ def test_static_inventory_has_all_47_sites_and_no_unknowns():
     assert summary["classification_bases"]["missing_contract_for_reviewed_json_consumer"] == 0
     assert summary["classification_bases"]["unregistered_contract"] == 0
     assert summary["classification_bases"]["conflicting_mappings"] == 0
+    import ast
+    from app.v2.model_contracts import stage_contract_id
     for row in document["sites"]:
+        if row["stage_expression"] is None:
+            assert row["site_key"] in {
+                "synthesis.py::execute_synthesis.invoke_call::invoke#1",
+                "worker.py::resolve_run_intent::invoke#1",
+            }
+        expression = ast.parse(row["stage_expression"] or "delegated", mode="eval").body
+        if isinstance(expression, ast.Constant):
+            assert row["contract_id"] == stage_contract_id(expression.value), row["site_key"]
         assert row["classification"] in {"structured", "free_text"}
         assert row["classification_basis"] in {
             "explicit_output_schema", "reviewed_json_consumer", "reviewed_text_consumer",
