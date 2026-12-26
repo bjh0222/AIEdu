@@ -456,6 +456,13 @@ def test_recovery_replays_complete_generation_without_new_calls(client, offline_
 
     monkeypatch.setattr(model_roles, "for_role_candidates", lambda *_: [offline_provider])
     source_mode = path.startswith("source-")
+    if not source_mode:
+        monkeypatch.setenv("AIEDU_OUTPUT_BATCHING_V1", "1")
+        monkeypatch.setenv("AIEDU_COVERAGE_LEDGER_V1", "1")
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
+        monkeypatch.setenv("AIEDU_BATCH_MAX_SLOTS", "4")
+
     corrected_batch = path in {"batch-corrected", "batch-checkpoint"}
     expected_b_calls = 4 if path == "batch-length-replan" else 3 if corrected_batch or path == "source-rejected" else 2
     _, task, _ = task_run(client, False, execution_policy={
@@ -476,13 +483,6 @@ def test_recovery_replays_complete_generation_without_new_calls(client, offline_
             frozen["plan"]["units"] = [spec | fixture_unit]
             frozen["plan"]["plan_hash"] = digest(frozen["plan"]["units"])
         obj.state_json = dump(frozen)
-    if not source_mode:
-        monkeypatch.setenv("AIEDU_OUTPUT_BATCHING_V1", "1")
-        monkeypatch.setenv("AIEDU_COVERAGE_LEDGER_V1", "1")
-        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
-        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
-        monkeypatch.setenv("AIEDU_BATCH_MAX_SLOTS", "4")
-
     tools, turns = [], []
 
     def synthetic_tool(request, data, transport):

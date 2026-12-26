@@ -135,6 +135,8 @@ def claim_root(run_id: str, worker: str, now=None) -> dict:
     root_capacity = concurrency_capacity()["max_active_roots"]
     with write() as db:
         obj = job(db, run_id)
+        from .feature_modes import require_snapshot
+        require_snapshot(load(obj.state_json))
         if obj.status not in {"queued", "running", "interrupted"}:
             raise DomainError("RUN_NOT_DISPATCHABLE")
         active = db.query(GenerationJob).filter(
@@ -265,6 +267,8 @@ def authorize_call(run_id, unit_id, request_hash, input_hash, epoch, worker, key
             if previous.request_hash != request_hash or previous.run_id != run_id or previous.unit_id != unit_id:
                 raise DomainError("IDEMPOTENCY_CONFLICT")
             return previous.call_id
+        from .feature_modes import require_snapshot
+        require_snapshot(load(obj.state_json))
         unresolved = active_provider_work(db, unit_id=unit_id)
         if any(c.call_id != supersedes for c in unresolved):
             raise DomainError("UNKNOWN_CALL")

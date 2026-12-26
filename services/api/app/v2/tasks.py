@@ -344,6 +344,8 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                   "canary_direct_bc": canary_direct_bc,
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
+        from .feature_modes import structural_snapshot
+        frozen["structural_snapshot"] = structural_snapshot()
         frozen["quality_protocol"] = ({"version":"training.v1"} if training else review_protocol_manifest(quality_profile))
         if payload.mode == "configured" and not training:
             frozen["candidate_checkpoint_version"] = "aiedu.accepted-unit-checkpoint.v1"
@@ -605,6 +607,8 @@ def resume(run_id, payload, key):
         if prior:
             return prior
         cas(old, payload.expected_revision)
+        from .feature_modes import require_snapshot
+        require_snapshot(state)
         if state.get("training") and (payload.recheck_completed or payload.replan or payload.refresh_check_plan or payload.enable_research or payload.restart_quality):
             raise DomainError("TRAINING_REQUIRES_NEW_TASK", 422)
         if state.get("synthesis_source") and (payload.recheck_completed or payload.replan or payload.refresh_check_plan):

@@ -114,6 +114,17 @@ def validate_feature_modes(environ: Mapping[str, str] | None = None) -> dict[str
     return features
 
 
+def structural_snapshot():
+    return {"version": "structural.v1", "mode": run_mode(),
+            "features": validate_feature_modes(),
+            "wire": os.getenv("AIEDU_STRUCTURED_CONTRACT_MODE", "").strip()}
+
+
+def require_snapshot(state):
+    if "structural_snapshot" in state and state["structural_snapshot"] != structural_snapshot():
+        raise DomainError("STRUCTURAL_SNAPSHOT_MISMATCH", 409)
+
+
 __all__ = [
     "FLAGS",
     "RUN_MODE_FLAG",
