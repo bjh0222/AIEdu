@@ -74,6 +74,7 @@ TOOL_NAMES = (
     "create_task",
     "upload_task_material",
     "get_action_receipt",
+    "describe_executor",
     "get_generation_diagnostics",
     "update_task_input",
     "start_task",
@@ -148,6 +149,12 @@ class ToolErrorPayload(TypedDict, closed=True):
     message: str
     retryable: bool
     details: dict[str, Any]
+
+
+class ExecutorResult(TypedDict, closed=True):
+    ok: bool
+    error: NotRequired[ToolErrorPayload]
+    descriptor: NotRequired[dict[str, Any]]
 
 
 class ReadResult(TypedDict, closed=True):
@@ -1156,6 +1163,16 @@ def _check_instance(instance_id):
     _ensure_initialized()
     if instance_id != _instance_id():
         raise DomainError("INSTANCE_MISMATCH", 403)
+
+
+@server.tool(name="describe_executor", structured_output=True)
+@_guard
+def describe_executor(instance_id: NonEmptyText,
+                      channel: Literal["codex", "workbuddy", "zcode"]) -> ExecutorResult:
+    """Return lab.executor.v1 without triggering authorization or execution."""
+    _check_instance(instance_id)
+    from app.v2.subscriptions import describe_executor as describe
+    return {"ok": True, "descriptor": describe(channel)}
 
 
 @server.tool(name="get_action_receipt", structured_output=True)

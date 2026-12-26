@@ -183,6 +183,37 @@ def _run(session):
         session.update(state="ready" if models else "failed", models=models, url=None)
 
 
+def describe_executor(channel):
+    """Describe only a local observation, never proof of cross-host identity."""
+    from datetime import datetime, timedelta, timezone
+
+    if channel not in CHANNELS:
+        raise DomainError("MODEL_PROFILE_INVALID", 422)
+    now = datetime.now(timezone.utc)
+    auth, observation, ttl = "unauthorized", "unbound", 30
+    if channel != "zcode":
+        with _lock:
+            current = _sessions.get(channel)
+            if current:
+                remaining = current["expires"] - time.monotonic()
+                if remaining <= 0:
+                    auth = "expired"
+                elif current.get("state") == "ready":
+                    auth = "unknown"
+                    ttl = min(ttl, max(0.001, remaining))
+                    ref = current.get("observation_id")
+                    if isinstance(ref, str) and re.fullmatch("[0-9a-f]{32}", ref):
+                        observation = ref
+    return dict(schema_version="lab.executor.v1", executor_id=channel, kind="agent",
+                transport="cli", account_ref=f"edu:{channel}:{observation}",
+                auth_state=auth, identity_source="edu.local_observation",
+                models=[], efforts=[], capabilities={
+                    name: "unsupported" if channel == "zcode" else "unknown"
+                    for name in ("submit","inspect","cancel","resume","structured_output","usage")},
+                limits={"active_slot": None}, observed_at=now.isoformat(),
+                expires_at=(now + timedelta(seconds=ttl)).isoformat())
+
+
 def connect(channel, action, token):
     with _lock:
         now = time.monotonic()
@@ -194,7 +225,7 @@ def connect(channel, action, token):
         if action in ("start", "relogin"):
             session = _sessions.get(channel)
             if not session or session["state"] in ("ready", "failed", "login_required"):
-                session = dict(channel=channel, state="waiting", token=secrets.token_urlsafe(24),
+                session = dict(channel=channel, state="waiting", observation_id=secrets.token_hex(16), token=secrets.token_urlsafe(24),
                                expires=now + 600, relogin=action == "relogin")
                 _sessions[channel] = session
                 threading.Thread(target=_run, args=(session,), daemon=True).start()

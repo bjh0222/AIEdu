@@ -621,3 +621,30 @@ def test_upload_after_lost_reply_reconciles_old_revision(mcp_module, monkeypatch
     assert not server.get_action_receipt(**dict(query, idempotency_key="absent"))["found"]
     with SessionLocal() as db:
         assert db.query(GoalMaterial).filter_by(goal_id=task).count() == 1
+
+
+@pytest.mark.parametrize("channel", ["codex", "workbuddy", "zcode"])
+def test_describe_is_read_only_and_never_discloses_content(mcp_module, monkeypatch, channel):
+    from app.v2 import subscriptions
+    def forbidden(*args):
+        pytest.fail("no discovery or login")
+    monkeypatch.setattr(subscriptions, "connect", forbidden)
+    monkeypatch.setattr(subscriptions, "discover", forbidden)
+    private = {"state":"ready","token":"secret","url":"private","models":[{"id":"private"}],
+               "observation_id":"a"*32, "expires":time.monotonic()+300}
+    monkeypatch.setattr(subscriptions, "_sessions", {channel:private})
+    assert not mcp_module.describe_executor("wrong",channel)["ok"]
+    def read():
+        row = mcp_module.describe_executor("mcp-test-instance",channel)["descriptor"]
+        assert all(x not in json.dumps(row) for x in ("secret","private","token","url"))
+        assert row["auth_state"] != "verified" and row["limits"]["active_slot"] is None
+        return row
+    old = read()
+    private["observation_id"] = "b"*32
+    current = read()
+    if channel == "zcode":
+        assert current["capabilities"]["submit"] == "unsupported"
+    else:
+        assert current["account_ref"] != old["account_ref"]
+        private["expires"] = time.monotonic()-1
+        assert read()["auth_state"] == "expired"
