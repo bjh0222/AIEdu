@@ -592,3 +592,32 @@ def test_import_external_result_logs_listing_and_frontend_visibility(mcp_module,
     assert task_page.status_code == 200, task_page.text
     visible = next(item for item in task_page.json()["items"] if item["task_id"] == first["task_id"])
     assert visible["version_id"] == first["version_id"]
+
+
+def test_upload_after_lost_reply_reconciles_old_revision(mcp_module, monkeypatch):
+    from test_external_import_convert import POLICY
+    monkeypatch.setattr("app.v2.materials.resource_policy", lambda: POLICY)
+    import base64
+    from app.models import GoalMaterial
+    from app.v2.contracts import sha
+    server = mcp_module
+    created = server.create_task(idempotency_key="c", title="Guide", raw_input="Version control")
+    task = created["task_id"]
+    args = dict(task_id=task, expected_revision=1, idempotency_key="a"*64, filename="guide.md")
+    raw = b"# release\n"
+    payload = dict(args,content_base64=base64.b64encode(raw).decode())
+    first = server.upload_task_material(**payload)
+    assert first.get("source_id"), first
+    updated = server.update_task_input("u", task, 1, {"title":"Guide","raw_input":"Version control",
+                                                       "material_ids":[first["source_id"]]})
+    assert updated["input_revision"] == 2, updated
+    assert server.upload_task_material(**payload) == first
+    changed = server.upload_task_material(**dict(payload,content_base64="YmFk"))
+    assert changed["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    query = dict(args, raw_hash=sha(raw), instance_id="mcp-test-instance")
+    saved = server.get_action_receipt(**query)
+    assert saved["found"] and saved["source_id"] == first["source_id"] and "chunks" not in saved
+    assert not server.get_action_receipt(**dict(query, instance_id="other"))["ok"]
+    assert not server.get_action_receipt(**dict(query, idempotency_key="absent"))["found"]
+    with SessionLocal() as db:
+        assert db.query(GoalMaterial).filter_by(goal_id=task).count() == 1
