@@ -192,6 +192,9 @@ def generation_contract_correction_scope(planned, *, is_items):
             (planned.get("output_design") or {}).get("difficulty_target")
         ),
     })
+    if planned.get("slot_requirements"):
+        scope["required_difficulty_target"] = None
+        scope["slot_requirements"] = deepcopy(planned["slot_requirements"])
     return scope
 
 
@@ -211,7 +214,8 @@ def generation_contract_correction_instruction(scope):
         if blueprint_ids else
         "Preserve every existing blueprint_id exactly and do not introduce an id from another unit."
     )
-    difficulty_rule = ""
+    difficulty_rule = (" Respect the frozen slot_requirements by original ordinal."
+                       if scope.get("slot_requirements") else "")
     difficulty_target = scope.get("required_difficulty_target")
     if isinstance(difficulty_target, dict):
         difficulty_rule = (
@@ -1279,6 +1283,8 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
         slot_hints = []
         for slot in batch_slots:
             hint = {"slot_id": slot.slot_id}
+            if planned.get("slot_requirements"):
+                hint["minima"] = planned["slot_requirements"][slot.sequence]["minima"]
             if adaptive and slot.question_type:
                 hint["question_form"] = slot.question_type
             elif exercise and slot.question_type:
@@ -1367,10 +1373,15 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
                 mode="array", array_key="items", item_key="slot_id",
             )
             if not identity.valid:
+                prior_slots = {key for _, submitted, _, _ in completed.values() for key in submitted.slot_ids}
+                rows = candidate.get("items") if isinstance(candidate, dict) else None
+                already_accepted = {row["slot_id"] for row in rows
+                                    if isinstance(row, dict) and isinstance(row.get("slot_id"), str)
+                                    and row["slot_id"] in prior_slots} if isinstance(rows, list) else set()
                 details = {
                     "issues": [issue.as_dict() for issue in identity.issues],
                     "missing_ids": list(identity.missing_ids),
-                    "duplicate_ids": list(identity.duplicate_ids),
+                    "duplicate_ids": sorted(set(identity.duplicate_ids) | already_accepted),
                     "extra_ids": list(identity.extra_ids),
                     "unknown_ids": list(identity.unknown_ids),
                 }
@@ -1382,11 +1393,15 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
                 cleaned.pop("slot_id", None)
                 raw_items.append(cleaned)
             batch_planned = deepcopy(planned)
+            if planned.get("slot_requirements"):
+                batch_planned["slot_requirements"] = [
+                    planned["slot_requirements"][slots_by_id[key].sequence] for key in batch.slot_ids
+                ]
             batch_planned["teaching_arrangement"] = {
                 **deepcopy(planned.get("teaching_arrangement") or {}),
                 "quantity": len(batch.slot_ids),
                 "question_blueprint": [
-                    deepcopy(slot_blueprint_rows[slot_id])
+                    deepcopy(slot_blueprint_rows[slot_id]) | {"quantity": 1}
                     for slot_id in batch.slot_ids
                     if isinstance(slot_blueprint_rows.get(slot_id), dict)
                 ],
@@ -1919,8 +1934,10 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
             messages[0]["content"] = (
                 "按unit.output_design及unit.teaching_arrangement生成当前方法/主题的完整内容，只输出JSON。"
                 "items数量必须精确满足unit.teaching_arrangement.quantity；constructed_response_only表示全部计算/证明/多问大题，不是判断/选择题。"
-                "每题必须真正满足冻结difficulty_target，先构造需要非套路决策、概念联动、参数分支或迁移的任务，"
-                "再列出该题实际difficulty_basis；不得用伪造步骤数量、增加算量、换数字或难度词达标。"
+                + ("按原题位的slot_requirements核对逐题下限，整卷目标不逐题套用。"
+                   if planned.get("slot_requirements") else
+                   "每题必须真正满足冻结difficulty_target，先构造需要非套路决策、概念联动、参数分支或迁移的任务，")
+                + "再列出该题实际difficulty_basis；不得用伪造步骤数量、增加算量、换数字或难度词达标。"
                 "若冻结question_blueprint的group是稳定编号，必须按题序在item中填写同值的blueprint_id；不得遗漏、换序或把编号只写在题干里。"
                 "题干和完整final/reasoning同item；所有解答保留完整关键推导供检查，展示解析按explanation_policy。"
                 "不自行写题号、章节标题、作答区、答案、GFM或HTML复选框或参考答案段；系统按任务派生布局投影每道判断题题干后的右对齐作答位。"
@@ -3439,6 +3456,15 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None, *, intent_o
         fence(obj, worker, epoch)
         current = load(obj.state_json)
         owner = goal(db, obj.goal_id)
+        if current.get("plan_rules_version"):
+            from .plan_rules import VERSION, compile_rules
+            if current["plan_rules_version"] != VERSION:
+                raise DomainError("PLAN_RULE_VERSION_UNSUPPORTED", 409)
+            plan["compiled_rules"] = compile_rules(plan)
+            for planned_unit in plan["units"]:
+                constraint = plan["compiled_rules"]["units"][planned_unit["unit_id"]]
+                if constraint["slots"]:
+                    planned_unit["slot_requirements"] = constraint["slots"]
         plan["intent_normalizations"] = list(
             context.get("task_intent", {}).get("normalizations", [])
         )

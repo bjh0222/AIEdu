@@ -208,7 +208,7 @@ B_UNIT_FIELDS = (
     "unit_id", "unit_key", "title", "artifact_role", "artifact_roles", "required",
     "depends_on", "source_sections", "format_contract", "section_number",
     "display_order", "subject_bindings", "origin", "teaching_arrangement",
-    "output_design", "required_sections", "summary_heading",
+    "output_design", "required_sections", "summary_heading", "slot_requirements",
 )
 
 B_ARRANGEMENT_CONTENT_FIELDS = (

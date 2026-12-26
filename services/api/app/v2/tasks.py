@@ -347,6 +347,10 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         frozen["quality_protocol"] = ({"version":"training.v1"} if training else review_protocol_manifest(quality_profile))
         if payload.mode == "configured" and not training:
             frozen["candidate_checkpoint_version"] = "aiedu.accepted-unit-checkpoint.v1"
+            from .feature_modes import run_mode
+            if run_mode() == "enforce":
+                from .plan_rules import VERSION
+                frozen["plan_rules_version"] = VERSION
         from ..model_settings import concurrency_capacity
         capacity = concurrency_capacity()
         concurrency = capacity["provider_concurrency"]

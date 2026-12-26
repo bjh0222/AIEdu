@@ -137,7 +137,7 @@ def test_length_failure_replans_without_repeating_failed_request(monkeypatch):
     assert audit["coverage_assembly"]["status"] == "accepted"
     assert audit["usage"]["total_tokens"] == 11
 
-def test_contract_correction_usage_and_audit_are_merged(monkeypatch):
+def test_contract_correction_usage_and_audit_are_merged(client, monkeypatch):
     import app.v2.generation_tools as tools
     import app.v2.inference as inference
 
@@ -197,7 +197,7 @@ def test_minimum_single_slot_length_failure_never_returns_final(monkeypatch):
     assert exc.value.details["call_id"] == "failed-single"
     assert exc.value.details["failure_diagnostics"]["finish_reason"] == "length"
 
-def test_blueprint_correction_required_enters_current_unit_contract_correction(monkeypatch):
+def test_blueprint_correction_required_enters_current_unit_contract_correction(client, monkeypatch):
     import app.v2.generation_tools as tools
     import app.v2.inference as inference
     import app.v2.planning as planning
