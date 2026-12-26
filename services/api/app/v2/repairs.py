@@ -144,6 +144,7 @@ def auto_repair(run_id, worker, epoch, provider_factory=None):
             obj.state_json, obj.state_revision = dump(current), obj.state_revision+1
         from .model_roles import role_config,for_role
         profile = for_role("repair") if role_config()[1].get("repair") or role_config()[1].get("generation") else runtime_settings()
+        from .candidate_rejections import record_rejection
         from .inference import invoke
         from .resolver import spec_entries
         output, audit = invoke(run_id,worker,epoch,state,stage="repairing",unit_id=unit["unit_id"],profile=profile,
@@ -167,7 +168,10 @@ def auto_repair(run_id, worker, epoch, provider_factory=None):
             elif not _zero_new_claims(unit["body"], changed["body"], finding["category"]):
                 raise DomainError("NEW_CLAIM_REJECTED", 422)
         except (DomainError, KeyError, TypeError) as exc:
-            _stop(run_id, worker, epoch, exc.code if isinstance(exc, DomainError) else "PATCH_SCHEMA_REJECTED")
+            reason = exc.code if isinstance(exc, DomainError) else "PATCH_SCHEMA_REJECTED"
+            record_rejection(run_id, worker, epoch, audit, consumer="b.targeted_repair.v1",
+                             error={"code": reason})
+            _stop(run_id, worker, epoch, reason)
             return
         new_units = [changed if u["unit_id"] == unit["unit_id"] else u for u in units]
         new_version = str(uuid4())
@@ -176,6 +180,8 @@ def auto_repair(run_id, worker, epoch, provider_factory=None):
         old_violations = {c["item_id"] for c in quality["checks"] if c["result"] == "violated"}
         new_violations = {c["item_id"] for c in checked["checks"] if c["result"] == "violated"}
         if new_violations - old_violations or finding["item_id"] in new_violations:
+            record_rejection(run_id, worker, epoch, audit, consumer="b.targeted_repair.v1",
+                             error={"code": "REPAIR_REGRESSION_OR_UNRESOLVED"})
             _stop(run_id, worker, epoch, "regression_or_unresolved")
             return
         resolved = deepcopy(finding)

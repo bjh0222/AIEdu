@@ -32,8 +32,9 @@ def request_hash(manifest: dict, messages: list, provider: str, model: str, para
     # byte-for-byte; enabled structured calls add contract id/version/hash/mode.
     fields = ("schema_version", "context_hash", "plan_hash", "unit_id", "stage", "entries")
     manifest_identity = {k: manifest[k] for k in fields}
-    if "contract_identity" in manifest:
-        manifest_identity["contract_identity"] = manifest["contract_identity"]
+    for optional in ("contract_identity", "candidate_correction"):
+        if optional in manifest:
+            manifest_identity[optional] = manifest[optional]
     return digest({"canonical_version": CANONICAL, "manifest": manifest_identity,
                    "messages_hash": digest(messages), "provider": provider, "model": model,
                    "parameters": parameters, "output_schema": output_schema})

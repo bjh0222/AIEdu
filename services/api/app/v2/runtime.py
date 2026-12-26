@@ -253,12 +253,12 @@ def authorize_call(run_id, unit_id, request_hash, input_hash, epoch, worker, key
                    manifest=None, request=None):
     with write() as db:
         obj = job(db, run_id)
+        fence(obj, worker, epoch)
         previous = db.query(CallDispatch).filter_by(idempotency_key=key).first()
         if previous:
             if previous.request_hash != request_hash or previous.run_id != run_id or previous.unit_id != unit_id:
                 raise DomainError("IDEMPOTENCY_CONFLICT")
             return previous.call_id
-        fence(obj, worker, epoch)
         unresolved = active_provider_work(db, unit_id=unit_id)
         if any(c.call_id != supersedes for c in unresolved):
             raise DomainError("UNKNOWN_CALL")

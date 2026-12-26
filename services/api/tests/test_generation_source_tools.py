@@ -118,6 +118,7 @@ def test_independent_B_units_are_actually_parallel(client, monkeypatch):
     monkeypatch.setattr(settings, "v2_allow_paid", True)
     profile = lambda *a, **kw: SimpleNamespace(llm_base_url="https://api.deepseek.com/v1", llm_model="deepseek-flash",
         llm_model_family="deepseek", llm_thinking="enabled", llm_reasoning_effort="high", llm_configured=True)
+    monkeypatch.setenv("AIEDU_PROVIDER_CONCURRENCY", "2")
     monkeypatch.setattr(model_roles, "role_config", lambda: ({}, {"generation": "fixture"}))
     monkeypatch.setattr(model_roles, "for_role", profile)
     monkeypatch.setattr(checker, "evaluate", lambda rid, w, ep, st, un, ver, *a, **kw: worker.check_snapshot(st, un, ver))

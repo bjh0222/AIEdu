@@ -462,6 +462,7 @@ def _persist_stage_result(run_id, worker, epoch, stage_id, result, *, accepted_u
             unit_id = accepted_unit["unit_id"]
             current.setdefault("accepted_unit_checkpoints", {})[unit_id] = {
                 "call_id": result["metadata"].get("call_id"),
+                "accepted_call_ids": result["metadata"].get("accepted_call_ids", [result["metadata"].get("call_id")]),
                 "blob_hash": unit_blob,
                 "context_hash": current["context"]["context_hash"],
                 "plan_hash": current["plan"]["plan_hash"],
@@ -667,7 +668,8 @@ def execute_run(run_id: str, provider_factory=None):
             recovered = state.get("recovered_candidates", {}).get(planned["unit_id"])
             if recovered and "blob_hash" in recovered:
                 stage_id = "generating:" + planned["unit_id"]
-                require_not_rejected(state, recovered["call_id"])
+                for call_id in recovered.get("accepted_call_ids", [recovered["call_id"]]):
+                    require_not_rejected(state, call_id)
                 if (recovered["context_hash"] != state["context"]["context_hash"]
                         or recovered["plan_hash"] != state["plan"]["plan_hash"]
                         or recovered["base_version_id"] != state.get("version_id")):
@@ -681,56 +683,18 @@ def execute_run(run_id: str, provider_factory=None):
                     },
                 )
                 if (unit["unit_id"] != planned["unit_id"] or unit.get("stage_result") != unit_stage
-                        or unit_stage["metadata"].get("call_id") != recovered["call_id"]):
+                        or unit_stage["metadata"].get("call_id") != recovered["call_id"]
+                        or unit_stage["metadata"].get("accepted_call_ids", [recovered["call_id"]])
+                        != recovered.get("accepted_call_ids", [recovered["call_id"]])):
                     raise DomainError("RECOVERY_RESULT_INVALID")
                 unit["recovered_from_call_id"] = recovered["call_id"]
-            elif recovered and recovered.get("mode") == "offline_revalidation":
-                require_not_rejected(state, recovered["call_id"])
+            elif recovered:
+                # This includes historical queued children with raw receipt pointers.
+                # Only the regular consumer can promote a replay to a checkpoint.
                 unit = generate_planned_unit(
-                    run_id, worker, epoch, state | {"offline_candidate_call_id": recovered["call_id"]},
+                    run_id, worker, epoch, state | {"offline_generation_unit_id": planned["unit_id"]},
                     planned, units, materials, profile, provider_factory,
                 )
-            elif recovered:
-                require_not_rejected(state, recovered["call_id"])
-                if recovered.get("mode") == "validation_required":
-                    raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409,
-                                      call_id=recovered["call_id"], unit_id=planned["unit_id"])
-                # Historical checkpoints retain their frozen recovery policy.
-                saved = load(BlobStore().get(recovered["result_blob_hash"]).decode())
-                body = saved.get("body")
-                recovered_items = saved.get("items")
-                if recovered_items and planned["artifact_role"] in {"paper", "exercise"}:
-                    from .items import normalize_items, render_unit_items
-                    recovered_items = normalize_items(saved, planned["artifact_role"], planned["unit_id"],
-                        planned.get("format_contract"), planned.get("source_sections"), planned)
-                    if saved.get("method_overview"):
-                        planned = planned | {"method_overview": saved["method_overview"]}
-                    body = render_unit_items(recovered_items, planned)
-                if not isinstance(body, str) or not body.strip():
-                    raise DomainError("RECOVERY_RESULT_INVALID")
-                unit = planned | {"body": body, "content_hash": sha(body), "generation_state": "draft_ready",
-                                  "injected_chunk_ids": recovered["injected_chunk_ids"], "recovered_from_call_id": recovered["call_id"]}
-                if recovered_items:
-                    unit["items"] = recovered_items
-                units.append(unit)
-                completed.add(unit["unit_id"])
-                if unit.get("stage_result"):
-                    recovered_stage = unit["stage_result"]
-                    store_stage_result(state, "generating:" + unit["unit_id"], recovered_stage)
-                else:
-                    recovered_stage = accepted_stage(
-                        "generating:" + unit["unit_id"], artifact_id=unit["unit_id"], content=unit,
-                        contract_version=str(unit.get("format_contract") or "aiedu.unit.v1"),
-                        metadata={"recovered_from_call_id": recovered.get("call_id")},
-                    )
-                    store_stage_result(state, "generating:" + unit["unit_id"], recovered_stage)
-                _persist_stage_result(run_id, worker, epoch, "generating:" + unit["unit_id"], recovered_stage)
-                version_id = str(uuid4())
-                quality = check_snapshot(state, units, version_id) | {"_version_id": version_id}
-                state["version_id"] = publish(run_id, worker, epoch, units, quality,
-                    publication_operation_id(run_id, f"recovery:{unit['unit_id']}", state.get("version_id")),
-                    base_version=state.get("version_id"))
-                continue
             elif profile is not None and not settings.v2_allow_paid:
                 raise DomainError("PAID_RUN_NOT_AUTHORIZED", 403)
             elif state["mode"] == "configured" and generation_concurrency > 1:
@@ -1439,13 +1403,18 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
             return normalized, execution
 
         audit_records = [batch_audit]
+        replayed_initial = batch_audit.get("recovered_correction_for")
         try:
             batch_items, execution = validate_batch(batch_output)
         except DomainError as initial_error:
             if initial_error.status not in {422, 409}:
                 raise
             record_rejection(run_id, worker, epoch, batch_audit,
-                             consumer="b.item_batch.v1", error={"code": initial_error.code})
+                             consumer="b.item_batch.v1", error={"code": initial_error.code},
+                             initial_audit={"call_id": replayed_initial} if replayed_initial else None)
+            if state.get("offline_generation_unit_id"):
+                raise DomainError("RECOVERY_CANDIDATE_REJECTED", 409,
+                                  call_id=batch_audit.get("call_id"), failure_code=initial_error.code) from None
             corrected, correction_audit = invoke(
                 run_id, worker, epoch, state,
                 stage="generating_batch_contract_correcting", unit_id=unit_id,
@@ -1473,6 +1442,9 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
                 ),
                 output_schema=batch_schema, output_tokens=16384,
                 entries=manifest["entries"],
+                candidate_correction=({"call_id": batch_audit.get("call_id"),
+                                       "response_hash": digest(batch_output)}
+                                      if state.get("candidate_checkpoint_version") else None),
             )
             try:
                 batch_items, execution = validate_batch(corrected)
@@ -1512,7 +1484,10 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
             request_signature=batch.request_signature,
         )
         calls = dedupe_call_audits(batch_trace, audit_records)
-        completed[batch.batch_id] = (batch_items, submission, calls, batch_trace | {"execution": execution})
+        completed[batch.batch_id] = (
+            batch_items, submission, calls,
+            batch_trace | {"execution": execution, "accepted_call_id": batch_audit.get("call_id")},
+        )
 
     submissions = [value[1] for value in completed.values()]
     ledger = build_coverage_ledger(slots, submissions)
@@ -1551,9 +1526,11 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
     all_calls = dedupe_call_audits({"calls": all_calls}, [])
     usage_calls = dedupe_call_audits({"calls": [*all_calls, *failed_calls]}, [])
     usage = merged_usage(usage_calls)
+    accepted_call_ids = [trace["accepted_call_id"] for trace in traces if trace["accepted_call_id"]]
     audit = {
         "method_version": "aiedu.batched-generation-audit.v1",
-        "call_id": all_calls[0].get("call_id") if all_calls else None,
+        "call_id": accepted_call_ids[0] if accepted_call_ids else None,
+        "accepted_call_ids": accepted_call_ids,
         "request_hash": digest([
             record.get("request_hash") for record in [*all_calls, *failed_calls]
             if record.get("request_hash")
@@ -1703,30 +1680,36 @@ def generate_blocked_content_unit(run_id, worker, epoch, state, planned, message
                     failed_call=deepcopy(failed_calls[-1]),
                 ) from None
             raise
-        if not isinstance(output, dict):
-            raise DomainError("CONTENT_BLOCK_OUTPUT_INVALID", 422, block_id=block["block_id"])
-        if output.get("unit_id") != unit_id or output.get("block_id") != block["block_id"]:
-            raise DomainError(
-                "OUTPUT_IDENTITY_INVALID", 422, block_id=block["block_id"],
-                expected_unit_id=unit_id, expected_block_id=block["block_id"],
-            )
-        body = output.get("body")
-        if not isinstance(body, str) or not body.strip():
-            raise DomainError("CONTENT_BLOCK_BODY_REQUIRED", 422, block_id=block["block_id"])
-        if any(line.startswith("# ") or line.startswith("## ") for line in body.splitlines()):
-            raise DomainError("CONTENT_BLOCK_HEADING_LEVEL_INVALID", 422, block_id=block["block_id"])
-        if block["section_id"] and body.count("### " + block["section_id"]) != 1:
-            raise DomainError(
-                "CONTENT_BLOCK_SECTION_MISSING", 422,
-                block_id=block["block_id"], section_id=block["section_id"],
-            )
-        if isinstance(output.get("knowledge_bindings"), list):
-            knowledge_bindings.extend(deepcopy(output["knowledge_bindings"]))
-        execution = None
-        if state.get("plan", {}).get("blueprint"):
-            execution = validate_blueprint_execution(output, state["plan"].get("blueprint"))
-            if execution is not None:
-                executions.append(execution)
+        try:
+            if not isinstance(output, dict):
+                raise DomainError("CONTENT_BLOCK_OUTPUT_INVALID", 422, block_id=block["block_id"])
+            if output.get("unit_id") != unit_id or output.get("block_id") != block["block_id"]:
+                raise DomainError(
+                    "OUTPUT_IDENTITY_INVALID", 422, block_id=block["block_id"],
+                    expected_unit_id=unit_id, expected_block_id=block["block_id"],
+                )
+            body = output.get("body")
+            if not isinstance(body, str) or not body.strip():
+                raise DomainError("CONTENT_BLOCK_BODY_REQUIRED", 422, block_id=block["block_id"])
+            if any(line.startswith("# ") or line.startswith("## ") for line in body.splitlines()):
+                raise DomainError("CONTENT_BLOCK_HEADING_LEVEL_INVALID", 422, block_id=block["block_id"])
+            if block["section_id"] and body.count("### " + block["section_id"]) != 1:
+                raise DomainError(
+                    "CONTENT_BLOCK_SECTION_MISSING", 422,
+                    block_id=block["block_id"], section_id=block["section_id"],
+                )
+            if isinstance(output.get("knowledge_bindings"), list):
+                knowledge_bindings.extend(deepcopy(output["knowledge_bindings"]))
+            execution = None
+            if state.get("plan", {}).get("blueprint"):
+                execution = validate_blueprint_execution(output, state["plan"].get("blueprint"))
+                if execution is not None:
+                    executions.append(execution)
+        except DomainError as exc:
+            if exc.status in {409, 422}:
+                record_rejection(run_id, worker, epoch, audit, consumer="b.content_block.v1",
+                                 error={"code": exc.code})
+            raise
         observations = (BatchObservation(
             slot_id=block["block_id"], unit_id=unit_id,
             section_ids=block["expected_section_ids"],
@@ -1759,6 +1742,7 @@ def generate_blocked_content_unit(run_id, worker, epoch, state, planned, message
     audit = {
         "method_version": "aiedu.content-block-generation.v1",
         "call_id": calls[0].get("call_id") if calls else None,
+        "accepted_call_ids": [audit["call_id"] for audit in calls if audit.get("call_id")],
         "request_hash": digest([call.get("request_hash") for call in calls if call.get("request_hash")]),
         "usage": usage, "blocks": entries, "calls": calls, "failed_calls": failed_calls,
         "coverage_ledger": ledger.to_dict(), "coverage_assembly": assembly.to_dict(),
@@ -2039,9 +2023,6 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                 body = render_unit_items(items, planned)
         else:
             batching_enabled = output_batching_enabled()
-            offline_candidate = state.get("offline_candidate_call_id")
-            if offline_candidate and (is_items and batching_enabled or not is_items and content_blocks_enabled()):
-                raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, call_id=offline_candidate)
             if is_items and batching_enabled:
                 items, body, blueprint_execution, generation_audit, network_trace = generate_batched_item_unit(
                     run_id, worker, epoch, state, planned, messages, output_schema, manifest, profile, provider_factory,
@@ -2085,7 +2066,12 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                         validate_material_claim_citations(candidate_body, material_claim_bindings)
                     return None, candidate_body, execution
 
+                replayed_initial = generation_audit.get("recovered_correction_for")
                 try:
+                    if replayed_initial:
+                        validate_generation_contract_correction_candidate(
+                            output, generation_contract_correction_scope(planned, is_items=is_items),
+                        )
                     items, body, blueprint_execution = validate_generation(output)
                 except DomainError as initial_error:
                     if initial_error.status not in {422, 409}:
@@ -2095,10 +2081,11 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                     )
                     initial_call_id = generation_audit.get("call_id")
                     record_rejection(run_id, worker, epoch, generation_audit,
-                                     consumer="b.unit_generation.v1", error={"code": initial_error.code})
-                    if offline_candidate:
+                                     consumer="b.unit_generation.v1", error={"code": initial_error.code},
+                                     initial_audit={"call_id": replayed_initial} if replayed_initial else None)
+                    if state.get("offline_generation_unit_id"):
                         raise DomainError("RECOVERY_CANDIDATE_REJECTED", 409,
-                                          call_id=offline_candidate, failure_code=initial_error.code) from None
+                                          call_id=initial_call_id, failure_code=initial_error.code) from None
                     corrected, correction_audit = invoke(
                         run_id, worker, epoch, state,
                         stage="generating_contract_correcting", unit_id=planned["unit_id"],
@@ -2133,6 +2120,8 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                         ),
                         output_schema=output_schema, output_tokens=None,
                         entries=manifest["entries"],
+                        candidate_correction=({"call_id": initial_call_id, "response_hash": digest(output)}
+                                              if state.get("candidate_checkpoint_version") else None),
                     )
                     try:
                         validate_generation_contract_correction_candidate(corrected, correction_scope)
@@ -2246,7 +2235,8 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
     unit["stage_result"] = accepted_stage(
         "generating:" + planned["unit_id"], artifact_id=planned["unit_id"], content=unit,
         contract_version=str(planned.get("format_contract") or "aiedu.unit.v1"),
-        metadata={"call_id": call_id, "request_hash": audit_record.get("request_hash")},
+        metadata={"call_id": call_id, "request_hash": audit_record.get("request_hash"),
+                  "accepted_call_ids": audit_record.get("accepted_call_ids", [call_id])},
     )
     return unit
 

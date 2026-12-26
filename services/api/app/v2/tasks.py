@@ -673,6 +673,9 @@ def resume(run_id, payload, key):
                 state.setdefault("retry_links", {})[call.unit_id] = call.call_id
         previous_version = db.get(TutorialVersion, state.get("version_id")) if state.get("version_id") else None
         current_artifact = db.get(Tutorial, state.get("artifact_id")) if state.get("artifact_id") else None
+        if (state.get("mode") == "configured" and not payload.replan
+                and (not current_artifact or current_artifact.current_version_id != state.get("version_id"))):
+            raise DomainError("VERSION_MISMATCH")
         if ((payload.recheck_completed or restart_quality or (payload.replan and state.get("version_id"))) and
                 (not previous_version or not current_artifact or
                  current_artifact.current_version_id != previous_version.id)):
@@ -685,34 +688,21 @@ def resume(run_id, payload, key):
             raise DomainError("RECHECK_REQUIRES_COMPLETE_VERSION", 422)
         recovered = {} if payload.replan else deepcopy(state.get("recovered_candidates", {}))
         recovery_calls = [] if payload.replan else db.query(CallDispatch).filter_by(root_job_id=old.id, status="settled", outcome="success").order_by(CallDispatch.finished_at)
+        # A historical transport receipt carries no business acceptance.
+        # Rebuild its original request under the frozen plan, without dispatch.
+        recovered = {uid: (cp if "blob_hash" in cp else {"mode": "offline_revalidation"})
+                     for uid, cp in recovered.items() if uid not in completed}
+        stages = {"generating", "generating_source_continuation", "generating_content_block",
+                  "generating_content_block_source_continuation", "generating_contract_correcting",
+                  "generating_batch_contract_correcting"}
         for call in recovery_calls:
             manifest = load(call.manifest_json)
             if (call.unit_id in completed or call.unit_id in state.get("accepted_unit_checkpoints", {})
-                    or manifest.get("stage") not in {"generating", "generating_source_continuation"}):
+                    or manifest.get("stage") not in stages):
                 continue
             if call.input_hash != state["context"]["context_hash"] or manifest.get("plan_hash") != state["plan"]["plan_hash"]:
                 raise DomainError("RECOVERY_CONTEXT_MISMATCH")
-            if not call.result_blob_hash:
-                raise DomainError("SETTLED_RESULT_REQUIRES_RECOVERY")
-            if call.call_id in state.get("business_rejections", {}):
-                # Preserve the blocking reason for the worker without loading the rejected response.
-                recovered.setdefault(call.unit_id, {"call_id": call.call_id})
-                continue
-            from .storage import BlobStore
-            candidate = load(BlobStore().get(call.result_blob_hash).decode())
-            if candidate.get("tool_requests"):
-                continue  # a paid tool decision is reusable, never a finished chapter.
-            if not candidate.get("body") and not candidate.get("items"):
-                continue
-            if state.get("candidate_checkpoint_version"):
-                # Settled bytes can be reviewed offline, but a missing consumer
-                # checkpoint gives no authority to create a version on resume.
-                recovery_mode = ("offline_revalidation" if manifest.get("stage") == "generating"
-                                 else "validation_required")
-                recovered.setdefault(call.unit_id, {"call_id": call.call_id, "mode": recovery_mode})
-                continue
-            recovered[call.unit_id] = {"call_id": call.call_id, "result_blob_hash": call.result_blob_hash,
-                "injected_chunk_ids": [entry["chunk_id"] for entry in manifest.get("entries", []) if entry.get("status") == "injected"]}
+            recovered[call.unit_id] = {"mode": "offline_revalidation"}
         if not payload.replan:
             recovered.update({unit_id: checkpoint
                               for unit_id, checkpoint in state.get("accepted_unit_checkpoints", {}).items()

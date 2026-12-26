@@ -64,7 +64,9 @@ def offline_provider(monkeypatch):
     (False, "double-rejection"),
     (True, "double-rejection"),
     (True, "before-commit"),
+    (True, "correction-before-validation"),
     (True, "before-validation"),
+    (True, "legacy-before-validation"),
 ])
 def test_b_recovery_uses_consumer_decision(client, offline_provider, monkeypatch, adaptive, fault):
     import json
@@ -98,6 +100,15 @@ def test_b_recovery_uses_consumer_decision(client, offline_provider, monkeypatch
     assert confirmed.status_code == 200, confirmed.text
     run = start_run(task_id, StartRun(expected_revision=1,
         confirmed_context_hash=created["context_hash"], mode="configured"), "t23a-run")
+
+    if fault == "legacy-before-validation":
+        from app.v2.runtime import dump, job, load, write
+        with write() as db:
+            old = job(db, run["run_id"])
+            frozen = load(old.state_json)
+            frozen.pop("candidate_checkpoint_version")
+            old.state_json = dump(frozen)
+        fault = "before-validation"
 
     # Supply a synthetic binding at the prompt boundary. The validator,
     # correction, call ledger, run service and version store are real.
@@ -152,7 +163,7 @@ def test_b_recovery_uses_consumer_decision(client, offline_provider, monkeypatch
                 return {"blueprint": blueprint, "evidence_records": []}, 1, {"total_tokens": 6}
             body = "版本管理应记录变更。"
             if "Correct ONLY the B generation" in system:
-                claim_id = "chapter-evidence" if fault == "before-commit" else "nonexistent-source"
+                claim_id = "chapter-evidence" if fault in {"before-commit", "correction-before-validation"} else "nonexistent-source"
                 body += f"[[claim:{claim_id}]]"
             else:
                 assert "Material facts must end" in system
@@ -169,6 +180,8 @@ def test_b_recovery_uses_consumer_decision(client, offline_provider, monkeypatch
         with monkeypatch.context() as crash:
             if fault == "before-commit":
                 crash.setattr(worker, "publish", interrupt)
+            elif fault == "correction-before-validation":
+                crash.setattr(worker, "validate_generation_contract_correction_candidate", interrupt)
             else:
                 crash.setattr(planning, "validate_blueprint_execution", interrupt)
             worker.execute_run(run["run_id"], lambda _: provider)
@@ -201,10 +214,11 @@ def test_b_recovery_uses_consumer_decision(client, offline_provider, monkeypatch
         replay_rejection = current["run_metrics"]["business_rejections"][b_calls[0]["call_id"]]
         assert replay_rejection["error"]["code"] == "MATERIAL_CITATION_REQUIRED"
         return
-    if fault == "before-commit":
+    if fault in {"before-commit", "correction-before-validation"}:
         assert current["state"] == "completed", current["stop_reason"]
         assert current["version_id"]
-        assert current["units"][0]["recovered_from_call_id"] == b_calls[1]["call_id"]
+        unit = current["units"][0]
+        assert unit["stage_result"]["metadata"]["call_id"] == b_calls[1]["call_id"]
         assert "〔材料事实｜合成参考资料 > 变更记录〕" in current["units"][0]["body"]
         assert set(rejections) == {b_calls[0]["call_id"]}
         return
@@ -420,3 +434,254 @@ def test_grandparent_rejection_blocks_all_cache_matches(client, offline_provider
                                 **{**request, "unit_id": "sibling-unit"})
     assert reused_sibling["call_id"] == sibling["call_id"]
     assert provider.sent == 2
+
+@pytest.mark.parametrize("path", [
+    "source-continuation", "source-missing", "source-rejected",
+    "item-batches", "batch-plan-changed", "batch-corrected", "batch-checkpoint", "batch-length-replan",
+])
+def test_recovery_replays_complete_generation_without_new_calls(client, offline_provider, monkeypatch, path):
+    import json
+
+    from app.v2 import generation_tools, model_roles, worker
+    from app.v2.contracts import Resume, StartRun, digest
+    from app.v2.inference import AttemptFailure
+    from app.v2.runtime import dump, job, load, write
+    from app.v2.tasks import resume, snapshot, start_run
+    from test_batched_generation import item_for, planned_item
+    from test_task_run_v2 import task_run
+
+    monkeypatch.setattr(model_roles, "for_role_candidates", lambda *_: [offline_provider])
+    source_mode = path.startswith("source-")
+    corrected_batch = path in {"batch-corrected", "batch-checkpoint"}
+    expected_b_calls = 4 if path == "batch-length-replan" else 3 if corrected_batch or path == "source-rejected" else 2
+    _, task, _ = task_run(client, False, execution_policy={
+        "task_adaptive_format": False, "quality_loop": False, "criterion_assessment": False,
+        "quality_profile": "correctness_only.v1", "kb_promotion": False,
+    })
+    task_id = task["task_id"]
+    root = start_run(task_id, StartRun(expected_revision=1, confirmed_context_hash=task["context_hash"],
+                                       mode="configured"), str(uuid4()))
+    with write() as db:
+        obj = job(db, root["run_id"])
+        frozen = load(obj.state_json)
+        if source_mode:
+            frozen["execution_policy"].update(network_enabled=True, network_tool_rounds=2)
+        else:
+            spec = frozen["plan"]["units"][0]
+            fixture_unit = planned_item()
+            frozen["plan"]["units"] = [spec | fixture_unit]
+            frozen["plan"]["plan_hash"] = digest(frozen["plan"]["units"])
+        obj.state_json = dump(frozen)
+    if not source_mode:
+        monkeypatch.setenv("AIEDU_OUTPUT_BATCHING_V1", "1")
+        monkeypatch.setenv("AIEDU_COVERAGE_LEDGER_V1", "1")
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
+        monkeypatch.setenv("AIEDU_BATCH_MAX_SLOTS", "4")
+
+    tools, turns = [], []
+
+    def synthetic_tool(request, data, transport):
+        tools.append(request)
+        if len(tools) != 1:
+            pytest.fail("Recovery sent a second source request")
+        return {"status": "ok", "candidates": []}
+
+    monkeypatch.setattr(generation_tools, "_source_tool", synthetic_tool)
+
+    class Provider:
+        def complete_json(self, system, user, *, response_format=None):
+            data = json.loads(user)
+            if not source_mode and "items" in data:
+                return {"items": [{"item_id": row["item_id"], "result": "correct", "field": "",
+                                   "quote": "", "claim": "", "required_change": ""}
+                                  for row in data["items"]]}, 1, {"total_tokens": 2}
+            if len(turns) == expected_b_calls:
+                pytest.fail("Recovery dispatched B again")
+            turns.append(data)
+            if source_mode:
+                if len(turns) == 1:
+                    return {"tool_requests": [{"name": "search_sources", "query": "version history"}]}, 1, {"total_tokens": 3}
+                if len(turns) == 2:
+                    assert data["network_evidence"][0]["result"]["status"] == "ok"
+                body = "" if path == "source-rejected" else "Record version changes with a dated note."
+                return {"body": body}, 1, {"total_tokens": 3}
+            difficulty = {"prerequisites": ["等式"], "cognitive_operations": ["变换"],
+                          "nonroutine_operations": ["复核"], "concept_interactions": ["线性等式"],
+                          "dependency_depth": 1, "rationale": "核对等式变换"}
+            batch = data.get("original_task", data)["output_batch"]
+            if path == "batch-length-replan" and len(turns) == 1:
+                raise AttemptFailure("PROVIDER_OUTPUT_INVALID_OR_TRUNCATED", "failed",
+                                     usage={"total_tokens": 3, "completion_tokens": 2},
+                                     diagnostics={"finish_reason": "length", "validation_reason": "OUTPUT_LENGTH_LIMIT"})
+            result = [item_for(slot, index) | {"difficulty_basis": difficulty}
+                      for index, slot in enumerate(batch["slots"])]
+            if corrected_batch and len(turns) == 1:
+                result[0]["slot_id"] = "unbound-slot"
+            return {"items": result}, 1, {"total_tokens": 3}
+
+    provider = Provider()
+    persist = worker._persist_stage_result
+
+    def interrupt(*args, **kwargs):
+        if kwargs.get("accepted_unit") is not None:
+            raise RuntimeError("synthetic interruption before acceptance checkpoint")
+        return persist(*args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        if path == "batch-checkpoint":
+            def before_publish(*args, **kwargs):
+                raise RuntimeError("synthetic interruption after batch acceptance")
+            crash.setattr(worker, "publish", before_publish)
+        else:
+            crash.setattr(worker, "_persist_stage_result", interrupt)
+        worker.execute_run(root["run_id"], lambda _: provider)
+    before = snapshot(task_id, root["run_id"])
+    expected_stop = "GENERATION_CONTRACT_CORRECTION_INVALID" if path == "source-rejected" else "WORKER_ERROR"
+    assert before["stop_reason"] == expected_stop
+    assert before["version_id"] is None
+    assert len(before["calls"]) == len(turns) == expected_b_calls
+    outcomes = [call["outcome"] for call in before["calls"]]
+    assert outcomes == (["failed"] + ["success"] * 3 if path == "batch-length-replan"
+                        else ["success"] * expected_b_calls)
+    if path == "source-missing":
+        with write() as db:
+            obj = job(db, root["run_id"])
+            frozen = load(obj.state_json)
+            frozen.pop("network_tool_cache")
+            obj.state_json = dump(frozen)
+    if path == "batch-plan-changed":
+        monkeypatch.setenv("AIEDU_BATCH_MAX_SLOTS", "2")
+
+    child = resume(root["run_id"], Resume(expected_revision=before["state_revision"],
+                                         checkpoint_hash=before["checkpoint_hash"]), str(uuid4()))
+    worker.execute_run(child["run_id"], lambda _: provider)
+    after = snapshot(task_id, child["run_id"])
+    source_calls = [call for call in after["calls"] if call["stage"].startswith("generating")]
+    assert len(source_calls) == len(turns) == expected_b_calls
+    assert len(tools) == int(source_mode)
+    if path in {"source-missing", "batch-plan-changed", "source-rejected"}:
+        reason = "CANDIDATE_PREVIOUSLY_REJECTED" if path == "source-rejected" else "RECOVERY_VALIDATION_REQUIRED"
+        assert after["stop_reason"] == reason
+        assert after["version_id"] is None
+    else:
+        assert after["state"] == "completed", after["stop_reason"]
+        assert after["version_id"]
+        if not source_mode:
+            assert len(after["units"][0]["items"]) == 5
+            if corrected_batch:
+                assert set(after["units"][0]["stage_result"]["metadata"]["accepted_call_ids"]) == {
+                    call["call_id"] for call in source_calls[1:]}
+                assert list(after["run_metrics"]["business_rejections"]) == [source_calls[0]["call_id"]]
+
+
+@pytest.mark.parametrize("identical_response", [True, False])
+def test_matching_receipts_reject_same_bytes_but_can_use_a_different_candidate(
+    client, offline_provider, identical_response,
+):
+    from app.v2.candidate_rejections import record_rejection
+    from app.v2.contracts import DomainError, StartRun
+    from app.v2.inference import invoke
+    from app.v2.runtime import authorize_call, claim_root, job, load, mark_sent, settle, write
+    from app.v2.storage import CallDispatch
+    from app.v2.tasks import start_run
+    from test_task_run_v2 import task_run
+
+    _, task, _ = task_run(client, False)
+    root = start_run(task["task_id"], StartRun(expected_revision=1, confirmed_context_hash=task["context_hash"],
+                                               mode="configured"), str(uuid4()))
+    run_id = root["run_id"]
+    worker_id = "same-worker-name"
+    first_epoch = claim_root(run_id, worker_id)["epoch"]
+    with write() as db:
+        state = load(job(db, run_id).state_json)
+
+    class Provider:
+        def complete_json(self, system, user):
+            return {"body": "first candidate"}, 1, {"total_tokens": 3}
+
+    args = dict(stage="generating", unit_id="fixture-unit", data={"topic": "version history"},
+                system="Produce body.", profile=offline_provider, provider_factory=lambda _: Provider())
+    rejected, audit = invoke(run_id, worker_id, first_epoch, state, **args)
+    with write() as db:
+        original = db.get(CallDispatch, audit["call_id"])
+        manifest, request = load(original.manifest_json), load(original.request_json)
+        provider_ident = (original.provider, original.model, original.model_family)
+    duplicate_args = (run_id, "fixture-unit", audit["request_hash"], state["context"]["context_hash"],
+                      first_epoch, worker_id, "explicit-second-attempt", *provider_ident)
+    second_id = authorize_call(*duplicate_args, manifest=manifest, request=request)
+    assert authorize_call(*duplicate_args, manifest=manifest, request=request) == second_id
+    with pytest.raises(DomainError, match="IDEMPOTENCY_CONFLICT"):
+        authorize_call(*duplicate_args[:2], "different-request", *duplicate_args[3:])
+    mark_sent(second_id, worker_id, first_epoch)
+    alternative = rejected if identical_response else {"body": "separately authorized candidate"}
+    settle(second_id, "success", {"total_tokens": 4}, raw_result=alternative)
+    record_rejection(run_id, worker_id, first_epoch, audit, consumer="b.unit_generation.v1",
+                     error={"code": "MATERIAL_CITATION_REQUIRED"})
+
+    with write() as db:
+        job(db, run_id).lease_until = 0
+    next_epoch = claim_root(run_id, worker_id)["epoch"]
+    assert next_epoch > first_epoch
+    with pytest.raises(DomainError, match="FENCED"):
+        authorize_call(*duplicate_args, manifest=manifest, request=request)
+    with pytest.raises(DomainError, match="FENCED"):
+        invoke(run_id, worker_id, first_epoch, state, **args)
+
+    if identical_response:
+        with pytest.raises(DomainError, match="CANDIDATE_PREVIOUSLY_REJECTED"):
+            invoke(run_id, worker_id, next_epoch, state, **args)
+    else:
+        output, replay = invoke(run_id, worker_id, next_epoch, state, **args)
+        assert output == alternative
+        assert replay["call_id"] == second_id
+    with write() as db:
+        assert db.query(CallDispatch).count() == 2
+
+
+@pytest.mark.parametrize("case", ["valid", "rejected", "changed"])
+def test_targeted_repair_receipt_replay(client, offline_provider, monkeypatch, case):
+    from app.v2 import inference, repairs
+    from app.v2.contracts import DomainError
+    from test_task_run_v2_integration import configured_run
+
+    original, repair = inference.invoke, repairs.auto_repair
+    captured = []
+    sent = []
+
+    class Provider:
+        def complete_json(self, system, user):
+            sent.append(system)
+            if "search:string" in system:
+                value = "2" if case == "rejected" else "1"
+                return {"search": "x=1\n", "replace": f"x={value}\n```\n"}, 1, {"total_tokens": 3}
+            return {"body": "```python\nx=1\n"}, 1, {"total_tokens": 2}
+
+    def trace(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if kwargs["stage"] == "repairing":
+            captured.append((args, kwargs, result))
+        return result
+
+    def check(*args, **kwargs):
+        repair(*args, **kwargs)
+        (run, name, epoch, frozen), request, (output, audit) = captured[0]
+        replay = frozen | {"offline_generation_unit_id": request["unit_id"]}
+        if case == "valid":
+            body, source = original(run, name, epoch, replay, **request)
+            assert body == output and source["call_id"] == audit["call_id"]
+        else:
+            reason = "CANDIDATE_PREVIOUSLY_REJECTED"
+            if case == "changed":
+                request = request | {"data": request["data"] | {"span": "changed"}}
+                reason = "RECOVERY_VALIDATION_REQUIRED"
+            with pytest.raises(DomainError, match=reason):
+                original(run, name, epoch, replay, **request)
+        captured.append("verified")
+
+    monkeypatch.setattr(inference, "invoke", trace)
+    monkeypatch.setattr(repairs, "auto_repair", check)
+    snap = configured_run(client, monkeypatch, Provider())
+    assert len(sent) == len(snap["calls"]) == 2
+    assert captured[-1] == "verified", snap["stop_reason"]
+    assert snap["units"][0]["body"].endswith("```\n") == (case != "rejected")
