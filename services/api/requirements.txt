@@ -1,18 +1,18 @@
-fastapi>=0.168.3
+fastapi>=0.168.4
 uvicorn[standard]>=0.58.0
 sqlalchemy>=2.1.10
 pydantic>=2.14.4
 pydantic-settings>=2.16.4
-python-multipart>=0.0.36
+python-multipart>=0.0.37
 httpx>=0.29.0
 # 符号验算：Tier-1 工具验证（数学题答案核验）依赖，纯 Python 无 C 扩展
 sympy>=1.12
-pypdf>=7.4.1,<8
+pypdf>=7.4.2,<8
 defusedxml>=0.7.1,<1
 # DOCX/PPTX/PDF 转换：PyMuPDF / pymupdf4llm 为 AGPL-3.0 或 Artifex 商业双许可。
 pymupdf==2.3
 pymupdf4llm==2.3
 # Official Python MCP SDK for the standalone AI Edu stdio adapter.
-mcp==2.3.0
+mcp==2.4.1
 Pillow>=12.2,<14
 wasmtime==51.0.0

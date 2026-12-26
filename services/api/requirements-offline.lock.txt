@@ -5,9 +5,9 @@ anyio==4.16.0
 certifi==2026.11.20
 click==8.5.1
 colorama==0.4.6
-fastapi==0.168.3
+fastapi==0.168.4
 defusedxml==0.7.1
-pypdf==7.4.1
+pypdf==7.4.2
 h11==0.16.0
 httpcore==1.0.9
 httpx==0.29.0
@@ -19,11 +19,11 @@ packaging==26.4
 pluggy==1.7.0
 pydantic==2.14.4
 pydantic-core==2.50.5
-pygments==2.21.0
+pygments==2.21.1
 pytest==9.2.0
-python-multipart==0.0.36
+python-multipart==0.0.37
 sqlalchemy==2.1.10
-starlette==1.10.0
+starlette==1.11.2
 sympy==1.14.0
 typing-extensions==4.16.0
 typing-inspection==0.4.5
@@ -38,13 +38,13 @@ networkx==3.7
 numpy==2.5.5
 onnxruntime==1.32.0
 pillow==13.0.0
-protobuf==7.37.0
+protobuf==7.37.1
 psutil==7.2.2
 PyYAML==6.0.5
 tabulate==0.10.0
 # Official MCP SDK 2.3.0 and its transitive runtime dependencies for integrations/mcp.
-mcp==2.3.0
-mcp-types==2.3.0
+mcp==2.4.1
+mcp-types==2.4.1
 httpx2==2.18.1
 httpcore2==2.18.1
 truststore==0.10.5
