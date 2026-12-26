@@ -343,6 +343,12 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
         row for row in state["check_plan"]["check_items"]
         if row["item_id"] == CHECK_ID
     )
+    bound = state.get("candidate_checkpoint_version") == "aiedu.accepted-unit-checkpoint.v1"
+    binding = {}
+    if bound:
+        if not version_id or any(u.get("content_hash") != sha(u["body"]) for u in units):
+            raise DomainError("REVIEW_TARGET_MISMATCH", 409)
+        binding = {"version_id": version_id, "reviewed_hash": digest(units)}
     baseline = check_snapshot(state, units, version_id)
     review = for_role("review")
     findings, traces, item_rows = [], [], []
@@ -461,7 +467,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 trace_stage = stage.as_dict()
             else:
                 def validated_rows(candidate, *, previous=None):
-                    if previous is not None:
+                    if previous is not None and not bound:
                         candidate, restored_ids = _restore_missing_item_ids(
                             candidate, previous, group_ids,
                         )
@@ -482,6 +488,14 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
 
                 protected_ids = []
                 initial_rows = _output_rows(output, group)
+                if initial_rows is None and bound:
+                    rows = output.get("items") if isinstance(output, dict) else None
+                    if isinstance(rows, list):
+                        for item in group:
+                            matches = [r for r in rows if isinstance(r, dict)
+                                       and r.get("item_id") == item["item_id"]]
+                            if len(matches) == 1 and _valuated_row(matches[0], item) is not None:
+                                protected_ids.append(item["item_id"])
                 if initial_rows is not None:
                     protected_ids = [
                         item["item_id"] for item in group
@@ -548,7 +562,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                             },
                         ) from None
                     from ..feature_modes import feature_enabled
-                    if feature_enabled("correction_guard"):
+                    if bound or feature_enabled("correction_guard"):
                         try:
                             validate_protected_rows(
                                 output, corrected, protected_ids,
@@ -602,6 +616,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 "item_ids": [item["item_id"] for item in group],
                 "call_id": audit.get("call_id"),
                 "request_hash": audit.get("request_hash"),
+                **binding,
                 "group_hash": group_hash,
                 **({"identity_mode": "strict_id_keyed"} if strict_identity else {}),
                 **({"stage_result": trace_stage} if trace_stage is not None else {}),
@@ -657,6 +672,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
         check if row.get("item_id") == CHECK_ID else row
         for row in baseline.get("checks", [])
     ]
+    if bound and binding["reviewed_hash"] != digest(units):
+        raise DomainError("REVIEW_TARGET_MISMATCH", 409)
     result = reduce_quality(
         state["check_plan"],
         checks,
@@ -666,6 +683,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
     )
     result.update(
         item_correctness={
+            **binding,
             "method_version": METHOD_VERSION,
             "quality_profile": deepcopy(profile),
             **({"identity_mode": "strict_id_keyed"} if strict_identity else {}),

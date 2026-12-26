@@ -8,6 +8,8 @@ from app.v2.quality import compile_plan, normalize_quality_layers
 from app.v2.quality_suite import CORRECTNESS_ONLY_V1, normalize_quality_profile
 
 
+pytestmark = pytest.mark.usefixtures("client")
+
 TASK = {
     "title": "item correctness",
     "raw_input": "generate exercises",
@@ -476,3 +478,31 @@ def test_legacy_restores_all_missing_item_ids_by_fixed_group_order():
     restored, ids = _restore_missing_item_ids(candidate, source, ["a", "b"])
     assert ids == ["a", "b"]
     assert [row["item_id"] for row in restored["items"]] == ["a", "b"]
+
+
+@pytest.mark.parametrize("fault", ["rewrite", "anonymous", "stale", "clean"])
+def test_frozen_review_binding_and_partial_protection(monkeypatch, fault):
+    module = patch_contract(monkeypatch)
+    monkeypatch.delenv(module.STRICT_IDENTITY_ENV, raising=False)
+    state, units = fixture_state(_strict_items())
+    state["candidate_checkpoint_version"] = "aiedu.accepted-unit-checkpoint.v1"
+    a, b = [dict(_result("correct"), item_id=k) for k in "ab"]
+    initial = [a] if fault == "rewrite" else [a, dict(b, result="invalid")]
+    corrected = [b, dict(a, result="undecidable")] if fault == "rewrite" else [_result("correct")] * 2
+    if fault in ("anonymous", "stale"):
+        corrected = [a, b] if fault == "stale" else [dict(a), dict(b)]
+        if fault == "anonymous":
+            for row in corrected:
+                del row["item_id"]
+    if fault == "stale":
+        units[0]["body"] += "!"
+    calls = iter([[b, a] if fault == "clean" else initial, corrected])
+    monkeypatch.setattr(module, "invoke", lambda *args, **kwargs: ({"items": next(calls)}, {}))
+    if fault == "clean":
+        report = module.evaluate("r", "w", 0, state, units, "v2")
+        trace = report["item_correctness"]["traces"][0]
+        assert trace["version_id"] == "v2"
+        assert trace["reviewed_hash"] == module.digest(units)
+    else:
+        with pytest.raises(DomainError):
+            module.evaluate("r", "w", 0, state, units, "v2")
