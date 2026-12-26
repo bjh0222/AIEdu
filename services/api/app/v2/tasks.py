@@ -984,7 +984,8 @@ def snapshot(task_id, run_id=None):
         # Supplemental analysis has its own run status. It must not replace
         # a failed/completed generation's status on the task or reader page.
         obj = (query.filter_by(run_id=run_id).first() if run_id else
-            query.filter(func.json_extract(GenerationJob.state_json, "$.card_source").is_(None),
+            query.filter(GenerationJob.stage.notin_(("revision_draft", "revision_restored")),
+                           func.json_extract(GenerationJob.state_json, "$.card_source").is_(None),
                          func.json_extract(GenerationJob.state_json, "$.synthesis_source").is_(None))
                 .order_by(GenerationJob.created_at.desc(), GenerationJob.id.desc()).first())
         if run_id and not obj:

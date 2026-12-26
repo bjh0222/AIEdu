@@ -26,6 +26,7 @@ from ..v2.security import action_key, create_session, owner
 from ..v2.storage import CallDispatch
 from ..v2.responses import DraftSnapshot, RunSnapshot, TaskPage, VersionPage
 from ..v2.worker import execute_run
+from ..v2.targeted_revision import Selection, TargetedRevision, propose, select_version
 
 
 def _attachment_disposition(filename: str) -> str:
@@ -485,6 +486,16 @@ def reader_chat(payload: ChatRequest, key=Depends(action_key)):
     from ..services import chat as chat_service
     with SessionLocal() as db:
         return chat_service.chat(db, payload, AIService(db), key)
+
+
+@secured.post("/artifacts/{artifact_id}/revisions", status_code=202)
+def request_revision(artifact_id: str, payload: TargetedRevision, request: Request, key=Depends(action_key)):
+    return propose(artifact_id, payload, key, getattr(request.app.state, "revision_generator", None))
+
+
+@secured.post("/artifacts/{artifact_id}/revisions/{version_id}/selection")
+def select_revision(artifact_id: str, version_id: str, payload: Selection, key=Depends(action_key)):
+    return select_version(artifact_id, version_id, payload, key)
 
 
 router.include_router(secured)

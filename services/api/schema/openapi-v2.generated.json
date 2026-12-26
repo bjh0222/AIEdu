@@ -5224,6 +5224,63 @@
         "title": "SynthesisSourceUnit",
         "type": "object"
       },
+      "TargetedRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "base_version_id": {
+            "title": "Base Version Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "instruction": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "materials": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Materials",
+            "type": "array"
+          },
+          "plan_hash": {
+            "title": "Plan Hash",
+            "type": "string"
+          },
+          "protected_hashes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Protected Hashes",
+            "type": "object"
+          },
+          "target_unit_ids": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Target Unit Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "base_version_id",
+          "target_unit_ids",
+          "protected_hashes",
+          "instruction",
+          "materials",
+          "plan_hash"
+        ],
+        "title": "TargetedRevision",
+        "type": "object"
+      },
       "TaskInput": {
         "additionalProperties": false,
         "properties": {
@@ -6265,6 +6322,30 @@
         ],
         "title": "QualityReport",
         "type": "object"
+      },
+      "app__v2__targeted_revision__Selection": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "adopt",
+              "restore"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "action"
+        ],
+        "title": "Selection",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -6379,6 +6460,173 @@
           }
         ],
         "summary": "Export Set",
+        "tags": [
+          "task-run.v2"
+        ]
+      }
+    },
+    "/api/v2/artifacts/{artifact_id}/revisions": {
+      "post": {
+        "operationId": "request_revision_api_v2_artifacts__artifact_id__revisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetedRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Request Revision",
+        "tags": [
+          "task-run.v2"
+        ]
+      }
+    },
+    "/api/v2/artifacts/{artifact_id}/revisions/{version_id}/selection": {
+      "post": {
+        "operationId": "select_revision_api_v2_artifacts__artifact_id__revisions__version_id__selection_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/app__v2__targeted_revision__Selection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "LocalOwner": []
+          }
+        ],
+        "summary": "Select Revision",
         "tags": [
           "task-run.v2"
         ]
