@@ -185,6 +185,15 @@ def bind_batch(output, dimensions, unit, evidence_catalog=None):
     prepared, normalization = prepare_review_output(output, evidence_catalog)
     raw = prepared.get("dimensions") if isinstance(prepared, dict) else None
     errors = []
+    if len(dimensions) == 1 and isinstance(prepared, dict):
+        row = prepared.get("dimensions", prepared)
+        target = dimensions[0].get("dimension_id") or dimensions[0].get("id")
+        if (isinstance(row, dict) and isinstance(target, str) and target
+                and row.get("dimension_id") == target
+                and (row is prepared or set(prepared) == {"dimensions"})):
+            raw = [row]
+            normalization["changes"].append({"path": "$", "rule": "single_bound_dimension"})
+            normalization["change_count"] += 1
     if not isinstance(raw, list):
         raw = []
         errors.append("DIMENSION_LIST_REQUIRED")
