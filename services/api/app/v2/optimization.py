@@ -13,6 +13,7 @@ from uuid import uuid4
 from ..config import settings
 from ..db import SessionLocal
 from ..models import GenerationJob, Tutorial, TutorialVersion
+from .candidate_rejections import record_rejection
 from .contracts import DomainError, canonical, digest, sha
 from .quality import finding_layer_enabled, layer_enabled, dependency_closure, POLICY, progress_fingerprint
 from .runtime import cas, dump, fence, job, load, materialize, publish, write
@@ -1984,6 +1985,9 @@ def execute_optimization(run_id: str, worker: str, epoch: int, provider_factory=
                         if unit_content_identity(new_unit) != unit_content_identity(old_unit):
                             new_unit["blueprint_execution"] = deepcopy(blueprint_execution)
         except DomainError as exc:
+            if exc.status in {409, 422}:
+                record_rejection(run_id, worker, epoch, b_audit,
+                                 consumer="b.optimization_candidate.v1", error={"code": exc.code})
             if stabilization_audit and not stabilization_persisted:
                 _persist_artifact(
                     run_id, worker, epoch,
@@ -2016,6 +2020,8 @@ def execute_optimization(run_id: str, worker: str, epoch: int, provider_factory=
             "network_citations": candidate.get("network_citations", [])}, network_trace.get("receipts", []))
         if any(c["status"] != "literal_bound" for c in network_trace["citation_bindings"]):
             _persist_artifact(run_id, worker, epoch, network_trace, "optimization_source_rebinding", b_audit)
+            record_rejection(run_id, worker, epoch, b_audit, consumer="b.optimization_candidate.v1",
+                             error={"code": "OPTIMIZATION_CITATION_UNBOUND"})
             _stop(run_id, worker, epoch, "OPTIMIZATION_CITATION_UNBOUND")
             return
         for updated_unit in new_units:

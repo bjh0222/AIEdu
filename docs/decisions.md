@@ -1,5 +1,9 @@
 # Architecture Decisions
 
+## ADR-2026-12-24-01 编程仿真训练支持按需求生成
+
+已采纳。新训练任务有题目附件时沿用直接转换。只有自然语言需求时使用规划角色冻结训练蓝图，再进入生成和独立复核。生成角色在训练题包候选结构中交付题目，服务端使用既有转换的校验、隔离复算与发布函数。所有题包保持相同的训练放行和交换规则。既有训练运行继续按各自冻结状态执行。详见 [编程仿真训练](training.md)。
+
 ## ADR-2026-12-03-03: Requirement polish preserves the user-A-B responsibility boundary
 
 Status: accepted.

@@ -134,11 +134,13 @@ def _source_tool(request, data, transport=None):
     raise DomainError("GENERATION_TOOL_NOT_ALLOWED", 422)
 
 
-def _tool_result(run_id, worker, epoch, request, data, transport):
+def _tool_result(run_id, worker, epoch, request, data, transport, *, cache_only=False):
+    from ..db import SessionLocal
     from .runtime import write, job, fence, load, dump
     identity = _tool_identity(request, data)
     legacy_identity = digest({"tool_version": "public-source-tools.v1", "request": request})
-    with write() as db:
+    lookup = SessionLocal if cache_only else write
+    with lookup() as db:
         obj = job(db, run_id)
         fence(obj, worker, epoch)
         current = load(obj.state_json)
@@ -150,7 +152,11 @@ def _tool_result(run_id, worker, epoch, request, data, transport):
                     or cached.get("result_hash") != digest(cached.get("result"))
                     or _tool_identity(cached.get("request"), data) != identity):
                 raise DomainError("NETWORK_TOOL_CACHE_INVALID", 422)
-            return cached | {"cache": "exact_successful_tool_request"}
+            # The original receipt is part of the continuation request hash.
+            # Audit flags added by a later lookup would change those bytes.
+            return cached if cache_only else cached | {"cache": "exact_successful_tool_request"}
+    if cache_only:
+        raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, recovery_reason="source_receipt_missing")
     try:
         value = _source_tool(request, data, transport)
     except DomainError as exc:
@@ -198,7 +204,8 @@ def generation_with_sources(run_id, worker, epoch, state, *, stage, unit_id, dat
                             role="generation", profile=None, provider_factory=None,
                             output_schema=None, output_tokens=None, entries=None,
                             transport=None, key=None):
-    from .runtime import load
+    from .candidate_rejections import record_rejection
+
     network_enabled = state.get("execution_policy", {}).get("network_enabled", True)
     configured_rounds = state.get("execution_policy", {}).get("network_tool_rounds", 3)
     if type(configured_rounds) is not int or not 0 <= configured_rounds <= 12:
@@ -236,23 +243,31 @@ def generation_with_sources(run_id, worker, epoch, state, *, stage, unit_id, dat
             key=f"{key}:{turn}" if key else None)
         trace.append(audit)
         if not isinstance(output, dict):
+            record_rejection(run_id, worker, epoch, audit, consumer="source.tool_envelope.v1",
+                             error={"code": "INVALID_PROVIDER_OUTPUT"})
             raise DomainError("INVALID_PROVIDER_OUTPUT", 422)
         if "tool_requests" not in output:
             citation_bindings = bind_citations(output, receipts)
             return output, audit, {"method_version": "public-source-tools.v1", "calls": trace, "receipts": receipts,
                 "citation_bindings": citation_bindings, "semantic_support": "model_observation_not_professional_proof"}
         requests = output["tool_requests"]
-        if (set(output) != {"tool_requests"} or not isinstance(requests, list) or not requests or len(requests) > max_requests or not allow_tools
-                or any(not isinstance(r, dict) for r in requests)
-                ):
-            raise DomainError("GENERATION_TOOL_LIMIT_OR_OUTPUT_INVALID", 422)
-        identities = [_tool_identity(r, data) for r in requests]
-        if len(set(identities)) != len(identities):
-            raise DomainError("GENERATION_TOOL_REQUEST_DUPLICATE", 422)
+        try:
+            if (set(output) != {"tool_requests"} or not isinstance(requests, list) or not requests
+                    or len(requests) > max_requests or not allow_tools
+                    or any(not isinstance(request, dict) for request in requests)):
+                raise DomainError("GENERATION_TOOL_LIMIT_OR_OUTPUT_INVALID", 422)
+            identities = [_tool_identity(request, data) for request in requests]
+            if len(set(identities)) != len(identities):
+                raise DomainError("GENERATION_TOOL_REQUEST_DUPLICATE", 422)
+        except DomainError as exc:
+            record_rejection(run_id, worker, epoch, audit, consumer="source.tool_envelope.v1",
+                             error={"code": exc.code})
+            raise
         current = []
         for identity, request in zip(identities, requests):
             record = (seen[identity] | {"cache": "already_observed_tool_request"} if identity in seen
-                      else _tool_result(run_id, worker, epoch, request, data, transport))
+                      else _tool_result(run_id, worker, epoch, request, data, transport,
+                                        cache_only=bool(state.get("offline_generation_unit_id"))))
             current.append(record)
             seen[identity] = record
         receipts.extend(current)

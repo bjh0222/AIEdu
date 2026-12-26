@@ -10,7 +10,7 @@ from app.model_settings import profile_settings
 from app.v2 import subscriptions
 from app.v2.inference import AuditedProvider, AttemptFailure
 
-WB_MODELS = ("deepseek-v4.1-flash", "hy4std", "hy4flash", "glm-5.3-flash")
+WB_MODELS = ("deepseek-v4.1-flash", "hy4std", "hy4.1-flash", "glm-5.3-flash")
 
 
 class Process:
@@ -35,7 +35,7 @@ class Process:
 
 
 def setup_native(monkeypatch, tmp_path, account, result=None):
-    # hy4std/hy4flash come from the account remote catalog and are absent from
+    # hy4std/hy4.1-flash come from the account remote catalog and are absent from
     # the bundled product.json; include only the bundled members here.
     bundled = [dict(id=m, maxInputTokens=1000000, maxOutputTokens=128000)
                for m in ("deepseek-v4.1-flash", "glm-5.3-flash")]
@@ -74,7 +74,8 @@ def test_catalog_is_private_and_exact(monkeypatch, tmp_path):
     by_id = {row["id"]: row for row in rows}
     assert by_id["deepseek-v4.1-flash"]["context"] == 1000000
     assert by_id["glm-5.3-flash"]["context"] == 1000000
-    assert by_id["hy4std"]["context"] == 960000 and by_id["hy4flash"]["context"] == 960000
+    assert by_id["hy4std"]["context"] == 960000 and by_id["hy4.1-flash"]["context"] == 960000
+    assert by_id["hy4.1-flash"]["output"] == 64000
     assert "redacted-id" not in json.dumps(rows)
 
 

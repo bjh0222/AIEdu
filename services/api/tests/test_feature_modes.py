@@ -64,3 +64,36 @@ def test_explicit_custom_dependencies_are_allowed(monkeypatch):
     monkeypatch.setenv("AIEDU_OUTPUT_BATCHING_V1", "1")
     features = validate_feature_modes()
     assert features["batching"] and features["coverage"] and features["contract"]
+
+
+@pytest.mark.parametrize("mode", ["legacy","custom","enforce"])
+def test_freeze_drift_and_restore(client, monkeypatch, mode):
+    from test_task_run_v2_guards import queued
+    from app.v2.runtime import claim_root, job, write, load, authorize_call
+    from app.v2.feature_modes import require_snapshot
+    monkeypatch.setenv("AIEDU_STRUCTURAL_RUN_MODE", mode)
+    if mode == "custom":
+        monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
+    _, root = queued(client)
+    run = root["run_id"]
+    with write() as db:
+        before = job(db, run).state_json
+    state = load(before)
+    assert state["structural_snapshot"]["mode"] == mode
+    for _ in range(2):
+        require_snapshot(state)
+    previous = {}
+    require_snapshot(previous)
+    assert previous == {}
+    drift = "legacy" if mode != "legacy" else "enforce"
+    monkeypatch.setenv("AIEDU_STRUCTURAL_RUN_MODE", drift)
+    with pytest.raises(DomainError, match="STRUCTURAL_SNAPSHOT_MISMATCH"):
+        claim_root(run, "owner")
+    with write() as db:
+        assert job(db, run).state_json == before
+        assert job(db, run).status == "queued"
+    monkeypatch.setenv("AIEDU_STRUCTURAL_RUN_MODE", mode)
+    epoch = claim_root(run, "owner")["epoch"]
+    monkeypatch.setenv("AIEDU_STRUCTURAL_RUN_MODE", drift)
+    with pytest.raises(DomainError, match="STRUCTURAL_SNAPSHOT_MISMATCH"):
+        authorize_call(run, "unit", "h", "i", epoch, "owner", "blocked")

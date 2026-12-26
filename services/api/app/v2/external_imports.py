@@ -135,6 +135,7 @@ def import_markdown(markdown_file: ImportedFile, attachments: list[ImportedFile]
     source_id = str(uuid4())
     request_hash = digest({"method_version": METHOD_VERSION, "raw_hash": raw_hash,
                            "filename": markdown_file.filename,
+                           **({"ai_assist": True} if ai_assist else {}),
                            "asset_hashes": sorted((item.filename, sha(item.data)) for item in attachments)})
     filename = markdown_file.filename
     title = (PurePath(filename).stem or "外部任务")[:200]
@@ -148,7 +149,11 @@ def import_markdown(markdown_file: ImportedFile, attachments: list[ImportedFile]
     with SessionLocal() as db:
         owner = goal(db, created["task_id"])
         prior = load(owner.task_state_json).get("external_import", {})
-        if prior.get("request_hash") == request_hash and prior.get("response", {}).get("version_id"):
+        if prior:
+            if prior.get("request_hash") != request_hash:
+                raise DomainError("IDEMPOTENCY_CONFLICT")
+            if not prior.get("response", {}).get("version_id"):
+                raise DomainError("IMPORT_RECEIPT_PENDING", 409)
             return prior["response"]
     ai_used = False
     ai_outcome = "not_needed" if not parsed["manifest"]["ai_assist_candidate"] else ("requested" if ai_assist else "not_requested")
@@ -168,6 +173,7 @@ def import_markdown(markdown_file: ImportedFile, attachments: list[ImportedFile]
     asset_hashes = _persist_assets(assets, attachments, store)
     request_hash = digest({"method_version": METHOD_VERSION, "raw_hash": raw_hash,
                            "filename": markdown_file.filename,
+                           **({"ai_assist": True} if ai_assist else {}),
                            "asset_hashes": sorted((item.filename, sha(item.data)) for item in attachments)})
     manifest = {
         "schema_version": "external-import.v1",
@@ -211,7 +217,11 @@ def import_markdown(markdown_file: ImportedFile, attachments: list[ImportedFile]
         owner = goal(db, created["task_id"])
         state = load(owner.task_state_json)
         prior = state.get("external_import", {})
-        if prior.get("request_hash") == request_hash and prior.get("response", {}).get("version_id"):
+        if prior:
+            if prior.get("request_hash") != request_hash:
+                raise DomainError("IDEMPOTENCY_CONFLICT")
+            if not prior.get("response", {}).get("version_id"):
+                raise DomainError("IMPORT_RECEIPT_PENDING", 409)
             return prior["response"]
         state["task_state"] = "confirmed"
         state["confirmed_context_hash"] = created["context_hash"]

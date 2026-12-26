@@ -45,6 +45,16 @@ class CorrectnessContractInput(BaseModel):
     items: list[dict]
 
 
+class CorrectnessCorrectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    original_task: CorrectnessContractInput
+    previous_output_untrusted: dict
+    validation_error: dict
+    output_schema: dict
+    method_version: Literal["correctness-only-contract-correction.v1"]
+    maximum_calls: Literal[1]
+
+
 class CorrectnessRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
     item_id: str = Field(min_length=1)
@@ -203,10 +213,8 @@ def normalize_json_schema(value: Any) -> dict[str, Any]:
         return schema
     if isinstance(value, list):
         item_schema = normalize_json_schema(value[0]) if value else {}
-        schema = {"type": "array", "items": item_schema}
-        if value:
-            schema["minItems"] = 1
-        return schema
+        # Examples describe element shape. Only an explicit schema fixes cardinality.
+        return {"type": "array", "items": item_schema}
     if isinstance(value, str):
         return _example_string_schema(value)
     if isinstance(value, bool):
@@ -351,6 +359,8 @@ def _build_correctness(context: ContractBuildContext) -> BuiltSchema:
     generic array schema, or the provider contract and the identity consumer
     would validate different wire formats.
     """
+    input_type = (CorrectnessCorrectionInput if "original_task" in context.data
+                  else CorrectnessContractInput)
     legacy = context.legacy_schema or {}
     properties = legacy.get("properties") if isinstance(legacy, dict) else None
     request_bound = (
@@ -360,16 +370,16 @@ def _build_correctness(context: ContractBuildContext) -> BuiltSchema:
     )
     if request_bound:
         return BuiltSchema(
-            input_schema=CorrectnessContractInput.model_json_schema(),
+            input_schema=input_type.model_json_schema(),
             output_schema=normalize_json_schema(context.legacy_schema),
-            input_model=CorrectnessContractInput,
+            input_model=input_type,
             output_model=None,
             variant="request_bound",
         )
     return BuiltSchema(
-        input_schema=CorrectnessContractInput.model_json_schema(),
+        input_schema=input_type.model_json_schema(),
         output_schema=CorrectnessOutput.model_json_schema(),
-        input_model=CorrectnessContractInput,
+        input_model=input_type,
         output_model=CorrectnessOutput,
         variant="item_correctness",
     )
@@ -606,7 +616,7 @@ def registry_inventory() -> list[dict[str, Any]]:
     return rows
 
 
-EXPECTED_INVOKE_SITE_COUNT = 47
+EXPECTED_INVOKE_SITE_COUNT = 50
 
 # Stable site keys are ``<path under app/v2>::<qualname>::invoke#<ordinal>``.
 # They ignore line drift. Every syntax-reachable call is JSON-consuming in the
@@ -652,7 +662,10 @@ INVOKE_SITE_CONTRACTS: dict[str, str] = {
     "worker.py::_resolve_a_stage_split::invoke#4": "a.teaching_arrangement_contract_correction.v1",
     "worker.py::resolve_run_intent::invoke#1": "legacy.structured_json.v1",
     "worker.py::resolve_run_intent::invoke#2": "legacy.structured_json.v1",
-    "worker.py::resolve_run_intent::invoke#3": "legacy.structured_json.v1",
+    "training.py::plan_training::invoke#1": "legacy.structured_json.v1",
+    "training.py::execute.call::invoke#1": "legacy.structured_json.v1",
+    "worker.py::resolve_run_intent::invoke#3": "a.teaching_arrangement_contract_correction.v1",
+    "worker.py::resolve_run_intent::invoke#8": "a.teaching_arrangement_contract_correction.v1",
     "worker.py::resolve_run_intent::invoke#4": "legacy.structured_json.v1",
     "worker.py::resolve_run_intent::invoke#5": "legacy.structured_json.v1",
     "worker.py::resolve_run_intent::invoke#6": "legacy.structured_json.v1",
@@ -693,7 +706,9 @@ INVOKE_SITE_EVIDENCE: dict[str, str] = {
     "synthesis.py::execute_synthesis.invoke_call::invoke#1": "run_loop invokes this forwarding wrapper only with output_schema and bind_proposal/bind_review consume proposal/review objects",
     "worker.py::resolve_run_intent::invoke#1": "resolve_run_intent parses intent fields, outline, conflicts and nested teaching_arrangement from the result",
     "worker.py::resolve_run_intent::invoke#2": "understanding correction parses the corrected intent/teaching_arrangement object",
-    "worker.py::resolve_run_intent::invoke#6": "arrangement(aligned) parses the returned teaching_arrangement object",
+    "training.py::plan_training::invoke#1": "plan_training checks blueprint.problems and verifies keys per problem",
+    "training.py::execute.call::invoke#1": "complete_integer and training_cpp.deliver validate B packages and C review objects",
+    "worker.py::resolve_run_intent::invoke#7": "arrangement(aligned) parses the returned teaching_arrangement object",
 }
 
 # Explicit pure-text consumers, if any, belong here and must not also have a

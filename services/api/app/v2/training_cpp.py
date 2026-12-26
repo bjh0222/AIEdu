@@ -114,7 +114,7 @@ def _case_projection(problem):
 
 def deliver(run_id,worker,epoch,state,call,b,audit, *, language="C++17", legacy=True, counts=None, imported=None):
     from .training import publish_training, verify_counts
-    check(isinstance(b,dict) and b.get("language")==language and isinstance(b.get("problems"),list) and 1<=len(b["problems"])<=15)
+    check(isinstance(b,dict) and b.get("language")==language and isinstance(b.get("problems"),list) and len(b["problems"])>=1)
     problems = [assess(p, language, legacy=legacy) for p in b["problems"]]
     verify_counts(problems, counts or {})
     if imported:
@@ -126,8 +126,8 @@ def deliver(run_id,worker,epoch,state,call,b,audit, *, language="C++17", legacy=
     with write() as db:
         obj = job(db,run_id)
         fence(obj,worker,epoch)
-        state.update(stages={"training_b":"done","training_c":"running"},
-                     training_candidate_hash=digest(problems),training_b_audit=audit)
+        state["stages"].update(training_b="done", training_c="running")
+        state.update(training_candidate_hash=digest(problems), training_b_audit=audit)
         obj.state_json = dump(state)
         obj.state_revision += 1
     review,receipt = call("training_c","review",{"language":language,"problems":[{k:v for k,v in visible(p).items()

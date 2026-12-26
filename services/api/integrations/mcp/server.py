@@ -73,6 +73,9 @@ LAB_ISOLATION_ENV = "AIEDU_LAB_ISOLATED_DB"
 TOOL_NAMES = (
     "create_task",
     "upload_task_material",
+    "get_action_receipt",
+    "describe_executor",
+    "get_generation_diagnostics",
     "update_task_input",
     "start_task",
     "research_and_import",
@@ -146,6 +149,46 @@ class ToolErrorPayload(TypedDict, closed=True):
     message: str
     retryable: bool
     details: dict[str, Any]
+
+
+class ExecutorResult(TypedDict, closed=True):
+    ok: bool
+    error: NotRequired[ToolErrorPayload]
+    descriptor: NotRequired[dict[str, Any]]
+
+
+class ReadResult(TypedDict, closed=True):
+    ok: bool
+    error: NotRequired[ToolErrorPayload]
+    diagnostic: NotRequired[dict[str, Any]]
+    instance_id: NotRequired[str]
+    task_id: NotRequired[str]
+    found: NotRequired[bool]
+    source_id: NotRequired[str]
+    size: NotRequired[int]
+    raw_hash: NotRequired[str]
+    extraction_status: NotRequired[str]
+
+
+class UploadResult(ReadResult, closed=True):
+    revision: NotRequired[int]
+    extracted_hash: NotRequired[str]
+    extractor_version: NotRequired[str]
+    encoding: NotRequired[str]
+    permissions: NotRequired[str]
+    chunks: NotRequired[list[dict[str, Any]]]
+    split_policy: NotRequired[str]
+    material_injection_policy: NotRequired[str]
+    source_segments: NotRequired[list[dict[str, Any]]]
+    memory_limiter: NotRequired[Any]
+    coverage: NotRequired[dict[str, Any]]
+    policy_version: NotRequired[str]
+    source_format: NotRequired[str]
+    converter_version: NotRequired[str]
+    warnings: NotRequired[list[Any]]
+    assets: NotRequired[list[Any]]
+    converted_markdown_hash: NotRequired[str]
+    conversion_policy: NotRequired[dict[str, Any]]
 
 
 class CreateTaskResult(TypedDict, closed=True):
@@ -1105,6 +1148,60 @@ def create_task(
     }
 
 
+def _upload_hash(task_id, revision, filename, raw_hash):
+    return digest(dict(task_id=task_id, raw_hash=raw_hash, filename=filename, revision=revision))
+
+
+def _upload_receipt(state, key, request_hash):
+    record = state.get("receipts", {}).get(key)
+    if record and record.get("action_kind") != "upload_material":
+        raise DomainError("IDEMPOTENCY_CONFLICT")
+    return tasks.receipt(state, key, request_hash)
+
+
+def _check_instance(instance_id):
+    _ensure_initialized()
+    if instance_id != _instance_id():
+        raise DomainError("INSTANCE_MISMATCH", 403)
+
+
+@server.tool(name="describe_executor", structured_output=True)
+@_guard
+def describe_executor(instance_id: NonEmptyText,
+                      channel: Literal["codex", "workbuddy", "zcode"]) -> ExecutorResult:
+    """Return lab.executor.v1 without triggering authorization or execution."""
+    _check_instance(instance_id)
+    from app.v2.subscriptions import describe_executor as describe
+    return {"ok": True, "descriptor": describe(channel)}
+
+
+@server.tool(name="get_action_receipt", structured_output=True)
+@_guard
+def get_action_receipt(instance_id: NonEmptyText, task_id: NonEmptyText, idempotency_key: IdempotencyKey,
+                       expected_revision: Annotated[int, Field(ge=0)], filename: FilenameText,
+                       raw_hash: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]) -> ReadResult:
+    """Read a matching upload receipt without ingesting or advancing a draft."""
+    _check_instance(instance_id)
+    with SessionLocal() as db:
+        state = load(tasks.goal(db, task_id).task_state_json)
+        prior = _upload_receipt(state, _idempotency_key(idempotency_key),
+                                _upload_hash(task_id, expected_revision, filename, raw_hash))
+        response = dict(ok=True, found=bool(prior), task_id=task_id, instance_id=instance_id)
+        if prior:
+            response.update({k: prior[k] for k in ("source_id","raw_hash","size","extraction_status")})
+        return response
+
+
+@server.tool(name="get_generation_diagnostics", structured_output=True)
+@_guard
+def get_generation_diagnostics(instance_id: NonEmptyText, task_id: NonEmptyText,
+                               run_id: NonEmptyText) -> ReadResult:
+    """Read generation_diagnostics.v1 for this isolated task and run."""
+    _check_instance(instance_id)
+    from app.v2.generation_diagnostics import diagnostic
+    return {"ok": True, "diagnostic": diagnostic(instance_id, task_id, run_id)}
+
+
 @server.tool(
     name="upload_task_material",
     description="Idempotently upload one UTF-8 text/Markdown/PDF/DOCX/PPTX/EPUB material into an isolated AI Edu task before confirmation.",
@@ -1117,7 +1214,7 @@ def upload_task_material(
     expected_revision: Annotated[int, Field(ge=0)],
     filename: FilenameText,
     content_base64: NonEmptyText,
-) -> dict[str, Any]:
+) -> UploadResult:
     """Upload material bytes without exposing the MCP caller to a file path.
 
     The service layer remains authoritative for parsing, resource admission,
@@ -1138,18 +1235,23 @@ def upload_task_material(
         raw = base64.b64decode(content_base64, validate=True)
     except (ValueError, TypeError):
         raise DomainError("INVALID_MATERIAL_ENCODING", 422) from None
+    request_hash = _upload_hash(task_id, expected_revision, filename, sha(raw))
     with SessionLocal() as db:
         before = tasks.goal(db, task_id)
+        prior = _upload_receipt(load(before.task_state_json), key, request_hash)
+        if prior:
+            return {"ok": True, **prior}
         if before.input_revision != expected_revision:
             raise DomainError("CONTEXT_STALE", current_revision=before.input_revision)
     result = ingest(io.BytesIO(raw), resource_policy(), filename=filename)
-    request_hash = digest({"task_id": task_id, "raw_hash": result["raw_hash"], "filename": filename, "revision": expected_revision})
+    if result["raw_hash"] != sha(raw):
+        raise DomainError("UPLOAD_HASH_MISMATCH")
     with write() as db:
         obj = tasks.goal(db, task_id)
         state = load(obj.task_state_json)
-        prior = tasks.receipt(state, key, request_hash)
+        prior = _upload_receipt(state, key, request_hash)
         if prior:
-            return prior
+            return {"ok": True, **prior}
         if obj.input_revision != expected_revision:
             raise DomainError("CONTEXT_STALE", current_revision=obj.input_revision)
         if db.query(GenerationJob).filter(GenerationJob.goal_id == task_id, GenerationJob.status.in_(["running", "queued"])).first():
@@ -1162,7 +1264,7 @@ def upload_task_material(
         ))
         tasks.remember(state, key, request_hash, result, "upload_material")
         obj.task_state_json = dump(state)
-    return result
+    return {"ok": True, **result}
 
 
 @server.tool(
@@ -1176,7 +1278,7 @@ def update_task_input(
     task_id: NonEmptyText,
     expected_revision: Annotated[int, Field(ge=0)],
     input_data: dict[str, Any],
-) -> dict[str, Any]:
+) -> CreateTaskResult:
     """Patch a task using the same TaskInput/InputPatch contract as `/api/v2`."""
     _ensure_initialized()
     key = _idempotency_key(idempotency_key)
@@ -1184,7 +1286,7 @@ def update_task_input(
         payload = InputPatch(expected_revision=expected_revision, input=TaskInput.model_validate(input_data))
     except ValidationError as exc:
         raise DomainError("INVALID_ARGUMENT", 422, validation_errors=exc.errors(include_url=False)) from None
-    return tasks.mutate_input(task_id, payload, key)
+    return {"ok": True, **tasks.mutate_input(task_id, payload, key)}
 
 
 @server.tool(
@@ -2025,6 +2127,7 @@ def capabilities_resource() -> str:
             "mcp_sdk_version": MCP_SDK_VERSION,
             "protocol_version": types.LATEST_PROTOCOL_VERSION,
             "tools": list(TOOL_NAMES),
+            "extensions": {"generation_diagnostics.v1": "get_generation_diagnostics"},
             "resources": list(RESOURCE_URIS),
             "tool_groups": {
                 "task_lifecycle": ["create_task", "start_task"],

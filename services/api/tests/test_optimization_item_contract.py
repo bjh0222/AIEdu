@@ -155,3 +155,21 @@ def test_original_task_requirement_cannot_be_omitted_or_weakened(monkeypatch):
     assert report["status"] == "unresolved"
     assert next(c for c in observed if c["item_id"]=="task.original_requirements") == original_task_acceptance(state["context"])[0]
     assert len(observed)==2
+
+
+def test_replacing_referenced_chapter_reports_transitive_impact_without_mutation():
+    base = [{"unit_id": key, "body": body, "content_hash": sha(body),
+             "artifact_role": "tutorial", "depends_on": dependencies}
+            for key, body, dependencies in [
+                ("intro", "## install", []), ("usage", "see #install", ["intro"]),
+                ("appendix", "see usage", ["usage"]), ("other", "unchanged", [])]]
+    before = [digest(row) for row in base]
+    package = {"scope": {"unit_ids": ["intro"], "allowed_change_modes": ["whole_unit"]}}
+    candidate = {"schema_version": CANDIDATE_SCHEMA_VERSION, "base_version": "v",
+                 "base_content_hash": "h", "package_hash": digest(package), "strategy": "whole_unit",
+                 "units": [{"unit_id": "intro", "body": "## setup"}]}
+    with pytest.raises(DomainError) as error:
+        validate_candidate(candidate, package, SimpleNamespace(id="v", content_hash="h"), base)
+    assert error.value.code == "DEPENDENCY_OUT_OF_SCOPE"
+    assert error.value.details["outside"] == ["appendix", "usage"]
+    assert [digest(row) for row in base] == before

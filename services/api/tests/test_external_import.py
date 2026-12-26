@@ -61,7 +61,8 @@ def test_import_api_creates_readable_task_with_honest_quality_and_no_calls(clien
     assert snap["quality"]["quality_status"] != "passed"
     assert snap["quality"]["calibration_status"] == "not_calibrated"
     assert snap["units"][0]["body"] == source
-    assert snap["units"][0]["content_hash"] == body["source_hash"] or True
+    from app.v2.contracts import sha
+    assert snap["units"][0]["content_hash"] == sha(source)
     read = client.get(f"/api/v2/artifacts/{snap['artifact_id']}/versions/{body['version_id']}")
     assert read.status_code == 200
     assert read.json()["content"]["units"][0]["body"] == source

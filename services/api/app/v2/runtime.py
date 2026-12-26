@@ -113,6 +113,12 @@ def normalize_stopped_run_calls(db, obj):
                         "reason": "worker lease ended before dispatch settlement",
                     },
                 }
+                if obj.status == "paused" and call.epoch < obj.cancel_epoch:
+                    receipt["failure_code"] = "PROVIDER_TRANSPORT_UNKNOWN"
+                    receipt["failure_diagnostics"] = {
+                        "remote_outcome": "unknown",
+                        "validation_reason": "PAUSED_CALL_FENCED_WITHOUT_RECEIPT",
+                    }
                 call.receipt_json = json.dumps(receipt, ensure_ascii=False, sort_keys=True)
         normalized.append({
             "call_id": call.call_id,
@@ -129,6 +135,8 @@ def claim_root(run_id: str, worker: str, now=None) -> dict:
     root_capacity = concurrency_capacity()["max_active_roots"]
     with write() as db:
         obj = job(db, run_id)
+        from .feature_modes import require_snapshot
+        require_snapshot(load(obj.state_json))
         if obj.status not in {"queued", "running", "interrupted"}:
             raise DomainError("RUN_NOT_DISPATCHABLE")
         active = db.query(GenerationJob).filter(
@@ -142,7 +150,7 @@ def claim_root(run_id: str, worker: str, now=None) -> dict:
         first = db.query(GenerationJob).filter_by(job_type="task_v2", status="queued").order_by(GenerationJob.created_at, GenerationJob.id).first()
         if first and obj.status == "queued" and first.id != obj.id:
             raise DomainError("FIFO_WAIT")
-        if obj.status == "running" and obj.lease_until > now and obj.worker_instance_id != worker:
+        if obj.status == "running" and obj.lease_until > now:
             raise DomainError("LEASE_HELD")
         if obj.worker_instance_id != worker or obj.lease_until <= now:
             obj.cancel_epoch += 1
@@ -253,12 +261,14 @@ def authorize_call(run_id, unit_id, request_hash, input_hash, epoch, worker, key
                    manifest=None, request=None):
     with write() as db:
         obj = job(db, run_id)
+        fence(obj, worker, epoch)
         previous = db.query(CallDispatch).filter_by(idempotency_key=key).first()
         if previous:
             if previous.request_hash != request_hash or previous.run_id != run_id or previous.unit_id != unit_id:
                 raise DomainError("IDEMPOTENCY_CONFLICT")
             return previous.call_id
-        fence(obj, worker, epoch)
+        from .feature_modes import require_snapshot
+        require_snapshot(load(obj.state_json))
         unresolved = active_provider_work(db, unit_id=unit_id)
         if any(c.call_id != supersedes for c in unresolved):
             raise DomainError("UNKNOWN_CALL")
@@ -482,6 +492,19 @@ def settle(call_id, outcome, usage=None, provider_request_id=None, raw_result=No
         return {"status": call.status}
 
 
+def _version_event(obj, state, version):
+    """Transactional, single-consumption projection keyed by the durable operation."""
+    events = state.setdefault("version_events", {})
+    event = {"version_id": version.id, "base_version_id": version.parent_version_id,
+             "content_hash": version.content_hash, "quality_hash": version.quality_hash}
+    if version.operation_id in events:
+        if events[version.operation_id] != event:
+            raise DomainError("IDEMPOTENCY_CONFLICT")
+        return
+    events[version.operation_id] = event
+    obj.state_json, obj.state_revision = dump(state), obj.state_revision + 1
+
+
 def publish(run_id, worker, epoch, units, quality, operation_id, base_version=None):
     # Persist immutable blobs BEFORE acquiring the DB write lock.
     store = BlobStore()
@@ -496,6 +519,13 @@ def publish(run_id, worker, epoch, units, quality, operation_id, base_version=No
     with write() as db:
         obj = job(db, run_id)
         fence(obj, worker, epoch)
+        if db.query(CallDispatch.call_id).filter(
+            CallDispatch.root_job_id == obj.id,
+            (CallDispatch.status == "unknown") |
+            ((CallDispatch.status == "sent") & CallDispatch.unit_id.in_(
+                [u["unit_id"] for u in frozen if "unit_id" in u])),
+        ).first():
+            raise DomainError("UNKNOWN_CALL")
         previous = db.query(TutorialVersion).filter_by(operation_id=operation_id).first()
         state = load(obj.state_json)
         content = {"schema_version": "aiedu.task-run.v2", "units": frozen, "plan_hash": state["plan"]["plan_hash"],
@@ -520,6 +550,12 @@ def publish(run_id, worker, epoch, units, quality, operation_id, base_version=No
                     or previous.content_hash != digest(content) or previous.quality_hash != digest(quality)
                     or (requested_version and previous.id != requested_version)):
                 raise DomainError("IDEMPOTENCY_CONFLICT")
+            tutorial = db.get(Tutorial, state["artifact_id"])
+            if (previous.tutorial_id != tutorial.id or tutorial.current_version_id != previous.id
+                    or state.get("version_id") != previous.id):
+                raise DomainError("VERSION_MISMATCH")
+            materialize(previous)
+            _version_event(obj, state, previous)
             return previous.id
         tutorial = db.get(Tutorial, state["artifact_id"])
         if tutorial.current_version_id != base_version:
@@ -533,7 +569,7 @@ def publish(run_id, worker, epoch, units, quality, operation_id, base_version=No
         db.add(version)
         tutorial.current_version_id = version.id
         state["version_id"], state["quality"] = version.id, quality
-        obj.state_json, obj.state_revision = dump(state), obj.state_revision + 1
+        _version_event(obj, state, version)
         return version.id
 
 

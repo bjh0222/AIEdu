@@ -186,7 +186,20 @@ def test_contract_identity_changes_only_the_enabled_request_and_keeps_legacy_has
         child_state = load(job(db, child["run_id"]).state_json)
     monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_V2", "1")
     monkeypatch.setenv("AIEDU_STRUCTURED_CONTRACT_MODE", "json_object")
-    structured_output, structured_audit = invoke(child["run_id"], "fixture", child_lease["epoch"], child_state, **base)
+    # A resumed frozen run may no longer switch its wire contract.
+    from app.v2.contracts import DomainError
+    import pytest
+    with pytest.raises(DomainError, match="STRUCTURAL_SNAPSHOT_MISMATCH"):
+        invoke(child["run_id"], "fixture", child_lease["epoch"], child_state, **base)
+    assert len(calls) == 1
+    with write() as db:
+        job(db, child["run_id"]).status = "failed"
+    fresh = start_run(created["task_id"], StartRun(expected_revision=1,
+        confirmed_context_hash=created["context_hash"], mode="configured"), str(uuid4()))
+    new_lease = claim_root(fresh["run_id"], "fixture")
+    with SessionLocal() as db:
+        fresh_state = load(job(db, fresh["run_id"]).state_json)
+    structured_output, structured_audit = invoke(fresh["run_id"], "fixture", new_lease["epoch"], fresh_state, **base)
     assert structured_output == {"items": []}
     assert structured_audit["request_hash"] != legacy_audit["request_hash"]
     assert structured_audit["contract"]["contract_id"] == "c.item_correctness.v1"

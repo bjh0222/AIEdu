@@ -143,14 +143,14 @@ def _evidence_ref(raw: Mapping[str, Any] | ResearchEvidenceRef | None, source_id
                   level: str, conflicted: bool, fallback: Mapping[str, Any]) -> ResearchEvidenceRef:
     if isinstance(raw, ResearchEvidenceRef):
         evidence_id = raw.evidence_id
-        quote = _text(raw.quote, _QUOTE_LIMIT)
+        quote = raw.quote[:_QUOTE_LIMIT]
         quote_hash = raw.quote_hash or (sha(quote) if quote else "")
         locator = _text(raw.locator, 500)
         status = _evidence_status(raw.status, conflicted)
     else:
         raw = raw if isinstance(raw, Mapping) else {}
         evidence_id = _text(raw.get("evidence_id"), 240)
-        quote = _text(raw.get("quote"), _QUOTE_LIMIT)
+        quote = raw["quote"][:_QUOTE_LIMIT] if isinstance(raw.get("quote"), str) else ""
         quote_hash = _text(raw.get("quote_hash"), 64) or (sha(quote) if quote else "")
         locator = _text(raw.get("locator"), 500)
         status = _evidence_status(raw.get("status"), conflicted)
@@ -206,6 +206,19 @@ def hit_from_raw(raw: Mapping[str, Any], need: Any, *, default_source_kind: str 
         return None
     statement = _plain_statement(raw.get("statement") or raw.get("claim") or raw.get("title"))
     evidence_raw = raw.get("evidence") or next(iter(raw.get("evidence_refs") or []), None)
+    # Literal evidence is byte-sensitive. Never normalize an anchor with NFKC.
+    if isinstance(evidence_raw, ResearchEvidenceRef):
+        evidence_raw = evidence_raw.model_dump()
+    nested = evidence_raw if isinstance(evidence_raw, Mapping) else {}
+    keys = ("quote", "quote_hash", "locator", "evidence_id", "source_id")
+    anchor_conflict = any(k in raw and k in nested and raw[k] != nested[k] for k in keys)
+    evidence_raw = {k: raw[k] for k in keys if k in raw} | dict(nested)
+    literal = evidence_raw.get("quote")
+    if (anchor_conflict or evidence_raw.get("source_id", source.source_id) != source.source_id
+            or (isinstance(literal, str) and (len(literal) > _QUOTE_LIMIT
+                or (evidence_raw.get("quote_hash") and evidence_raw["quote_hash"] != sha(literal))))):
+        conflicted = True
+        raw = {**raw, "conflict_reason": "RESEARCH_EVIDENCE_ANCHOR_CONFLICT"}
     if not statement:
         evidence_quote = _text((evidence_raw or {}).get("quote") if isinstance(evidence_raw, Mapping) else "", _STATEMENT_LIMIT)
         statement = _plain_statement(evidence_quote)
@@ -288,6 +301,7 @@ def _is_official(hit: dict) -> bool:
 
 
 def suffices(hits: Sequence[dict], need: Any) -> bool:
+    hits = [hit for hit in hits if not hit.get("conflicted") and hit["evidence"].status != "conflicted"]
     bound = [hit for hit in _bound_hits(hits, need) if _at_required_level(hit, need)]
     if need.sufficiency_rule == "best_available":
         return bool(_bound_hits(hits, need))

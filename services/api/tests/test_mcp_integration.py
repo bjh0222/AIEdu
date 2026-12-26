@@ -592,3 +592,59 @@ def test_import_external_result_logs_listing_and_frontend_visibility(mcp_module,
     assert task_page.status_code == 200, task_page.text
     visible = next(item for item in task_page.json()["items"] if item["task_id"] == first["task_id"])
     assert visible["version_id"] == first["version_id"]
+
+
+def test_upload_after_lost_reply_reconciles_old_revision(mcp_module, monkeypatch):
+    from test_external_import_convert import POLICY
+    monkeypatch.setattr("app.v2.materials.resource_policy", lambda: POLICY)
+    import base64
+    from app.models import GoalMaterial
+    from app.v2.contracts import sha
+    server = mcp_module
+    created = server.create_task(idempotency_key="c", title="Guide", raw_input="Version control")
+    task = created["task_id"]
+    args = dict(task_id=task, expected_revision=1, idempotency_key="a"*64, filename="guide.md")
+    raw = b"# release\n"
+    payload = dict(args,content_base64=base64.b64encode(raw).decode())
+    first = server.upload_task_material(**payload)
+    assert first.get("source_id"), first
+    updated = server.update_task_input("u", task, 1, {"title":"Guide","raw_input":"Version control",
+                                                       "material_ids":[first["source_id"]]})
+    assert updated["input_revision"] == 2, updated
+    assert server.upload_task_material(**payload) == first
+    changed = server.upload_task_material(**dict(payload,content_base64="YmFk"))
+    assert changed["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    query = dict(args, raw_hash=sha(raw), instance_id="mcp-test-instance")
+    saved = server.get_action_receipt(**query)
+    assert saved["found"] and saved["source_id"] == first["source_id"] and "chunks" not in saved
+    assert not server.get_action_receipt(**dict(query, instance_id="other"))["ok"]
+    assert not server.get_action_receipt(**dict(query, idempotency_key="absent"))["found"]
+    with SessionLocal() as db:
+        assert db.query(GoalMaterial).filter_by(goal_id=task).count() == 1
+
+
+@pytest.mark.parametrize("channel", ["codex", "workbuddy", "zcode"])
+def test_describe_is_read_only_and_never_discloses_content(mcp_module, monkeypatch, channel):
+    from app.v2 import subscriptions
+    def forbidden(*args):
+        pytest.fail("no discovery or login")
+    monkeypatch.setattr(subscriptions, "connect", forbidden)
+    monkeypatch.setattr(subscriptions, "discover", forbidden)
+    private = {"state":"ready","token":"secret","url":"private","models":[{"id":"private"}],
+               "observation_id":"a"*32, "expires":time.monotonic()+300}
+    monkeypatch.setattr(subscriptions, "_sessions", {channel:private})
+    assert not mcp_module.describe_executor("wrong",channel)["ok"]
+    def read():
+        row = mcp_module.describe_executor("mcp-test-instance",channel)["descriptor"]
+        assert all(x not in json.dumps(row) for x in ("secret","private","token","url"))
+        assert row["auth_state"] != "verified" and row["limits"]["active_slot"] is None
+        return row
+    old = read()
+    private["observation_id"] = "b"*32
+    current = read()
+    if channel == "zcode":
+        assert current["capabilities"]["submit"] == "unsupported"
+    else:
+        assert current["account_ref"] != old["account_ref"]
+        private["expires"] = time.monotonic()-1
+        assert read()["auth_state"] == "expired"

@@ -569,6 +569,23 @@ def _response_normalization_method(content, output):
     return None
 
 
+def _wire_payload(model, messages, limit_parameter, limit, temperature, reasoning, thinking, json_mode, response_format):
+    payload = {"model": model, "messages": messages}
+    if temperature is not None:
+        payload["temperature"] = temperature
+    if reasoning is not None:
+        payload["reasoning_effort"] = reasoning
+    if limit:
+        payload[limit_parameter] = limit
+    if thinking:
+        payload["thinking"] = {"type": thinking}
+    if response_format is not None:
+        payload["response_format"] = response_format
+    elif json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
 class AuditedProvider(OpenAICompatibleProvider):
     def __init__(self, profile):
         super().__init__(profile)
@@ -577,19 +594,11 @@ class AuditedProvider(OpenAICompatibleProvider):
 
     def complete_json(self, system, user, *, response_format=None):
         self.response_normalization = None
-        payload = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        for name in ("temperature", "reasoning_effort"):
-            value = getattr(self, name, None)
-            if value is not None:
-                payload[name] = value
-        if self.max_tokens:
-            payload[self.output_limit_parameter] = self.max_tokens
-        if self.thinking:
-            payload["thinking"] = {"type": self.thinking}
-        if response_format is not None:
-            payload["response_format"] = response_format
-        elif self.json_mode:
-            payload["response_format"] = {"type": "json_object"}
+        payload = _wire_payload(
+            self.model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            self.output_limit_parameter, self.max_tokens, self.temperature, self.reasoning_effort,
+            self.thinking, self.json_mode, response_format,
+        )
         started = time.monotonic()
         if self.transport == "local_cli":
             try:
@@ -711,11 +720,78 @@ class AuditedProvider(OpenAICompatibleProvider):
         return output, int((time.monotonic()-started)*1000), usage
 
 
+def _cached_request_match(call, *, target_hash, stage, role, limit_parameter, output_limit):
+    """Verify the stored request and classify its compatibility with this request."""
+    from .runtime import load
+
+    manifest, saved = load(call.manifest_json), load(call.request_json)
+    if manifest.get("stage") != stage or manifest.get("role") != role:
+        return None
+    try:
+        messages, parameters = saved["messages"], saved["parameters"]
+        schema = saved.get("output_schema", {})
+        if request_hash(manifest, messages, call.provider, call.model, parameters, schema) != call.request_hash:
+            return None
+        if call.request_hash == target_hash:
+            return "exact"
+        messages = canonical_messages(messages)
+        if request_hash(manifest, messages, call.provider, call.model, parameters, schema) == target_hash:
+            return "json_object_order_v1"
+        saved_limit = parameters.get(limit_parameter)
+        if type(saved_limit) is int and saved_limit < output_limit:
+            parameters = {**parameters, limit_parameter: output_limit}
+            if request_hash(manifest, messages, call.provider, call.model, parameters, schema) == target_hash:
+                return "output_ceiling_raise_v1"
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
+def _linked_generation_correction(candidates, current, source, stage, role, *, batched):
+    """Find an existing correction without returning the rejected draft to a consumer."""
+    from .runtime import load
+    from .storage import CallDispatch
+
+    if role != "generation" or stage not in {"generating", "generating_source_continuation"}:
+        return None
+    correction_stage = "generating_batch_contract_correcting" if batched else "generating_contract_correcting"
+    consumer = "b.item_batch.v1" if batched else "b.unit_generation.v1"
+    rejection = current.get("business_rejections", {}).get(source.call_id, {})
+    if rejection.get("consumer") != consumer or rejection.get("response_hash") != source.result_blob_hash:
+        return None
+    link = {"call_id": source.call_id, "response_hash": source.result_blob_hash}
+    for call in candidates.order_by(CallDispatch.finished_at.desc(), CallDispatch.call_id):
+        manifest = load(call.manifest_json)
+        if (manifest.get("candidate_correction") != link
+                or manifest.get("plan_hash") != current["plan"]["plan_hash"]
+                or not call.result_blob_hash):
+            continue
+        if _cached_request_match(call, target_hash=call.request_hash, stage=correction_stage,
+                                 role=role, limit_parameter="", output_limit=0) == "exact":
+            return call
+    return None
+
+
+def _cached_output(call, requested_hash, normalization=None):
+    from .runtime import load
+    from .storage import BlobStore
+
+    return load(BlobStore().get(call.result_blob_hash).decode()), {
+        "call_id": call.call_id, "cache": "identical_ancestral_request", "latency_ms": 0,
+        "usage": load(call.usage_json) if call.usage_json else None, "model_family": call.model_family,
+        "request_hash": call.request_hash, "requested_request_hash": requested_hash,
+        "identity_normalization": normalization,
+    }
+
+
 def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
                  key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
-                 _json_repair=True):
+                 _json_repair=True, candidate_correction=None):
     from .model_roles import for_role
-    if not settings.v2_allow_paid:
+    offline_unit = state.get("offline_generation_unit_id")
+    if offline_unit and offline_unit != unit_id:
+        raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, recovery_reason="unit_mismatch")
+    if not settings.v2_allow_paid and not offline_unit:
         raise DomainError("PAID_RUN_NOT_AUTHORIZED", 403)
     profile = profile or for_role(role)
     try:
@@ -759,7 +835,28 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         # Internal allowance for normalized 2048px images. Actual provider usage is settled separately.
         image_reserve = 24576 * len(data["photos"])
         capacity = {**capacity, "safety_margin_tokens": capacity["safety_margin_tokens"] + image_reserve}
-    estimate = request_capacity(messages, capacity, planned["reserved_output_tokens"])
+    response_format = None
+    if contract is not None:
+        try:
+            response_format = response_format_for_mode(
+                contract.ref.provider_mode,
+                contract_id=contract.ref.contract_id,
+                schema=contract.output_schema,
+                profile=profile,
+            )
+        except ProviderCapabilityError as exc:
+            raise DomainError(exc.code, 422, **exc.details) from None
+    # Use the transport serializer, including strict schema and output limit.
+    # Photos are accounted for by the image reserve, never as base64 text tokens.
+    wire = _wire_payload(
+        profile.llm_model, messages, planned["output_limit_parameter"], planned["reserved_output_tokens"],
+        getattr(profile, "llm_temperature", 0.3), getattr(profile, "llm_reasoning_effort", None),
+        getattr(profile, "llm_thinking", None), getattr(profile, "llm_json_mode", True), response_format,
+    )
+    estimate = request_capacity(wire, capacity, planned["reserved_output_tokens"])
+    wire[planned["output_limit_parameter"]] = estimate["reserved_output_tokens"]
+    estimate["envelope_bytes"] = len(canonical(wire))
+    estimate["estimated_input_tokens"] = estimate["envelope_bytes"] + capacity["safety_margin_tokens"]
     if image_reserve:
         estimate["estimated_image_reserve"] = image_reserve
     reserved_output_tokens = estimate["reserved_output_tokens"]
@@ -783,86 +880,90 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                 "entries": entries or []}
     if contract is not None:
         manifest["contract_identity"] = contract.identity()
+    if candidate_correction:
+        manifest["candidate_correction"] = candidate_correction
     req = request_hash(manifest, messages, profile.llm_base_url, profile.llm_model, params, schema_for_identity or {})
     # Reuse only a successful, durable result with IDENTICAL request identity in
     # this root's ancestry. Failed/late/unknown results are never reused/retried.
     from ..db import SessionLocal
     from ..models import GenerationJob
-    from .runtime import job,load
+    from .runtime import fence, job, load
+    from .candidate_rejections import require_not_rejected
     from .storage import CallDispatch,BlobStore
     from sqlalchemy import select
     with SessionLocal() as db:
         root = job(db,run_id)
         chain = select(GenerationJob.id,GenerationJob.parent_job_id).where(GenerationJob.id == root.id).cte("inference_ancestors",recursive=True)
         chain = chain.union_all(select(GenerationJob.id,GenerationJob.parent_job_id).join(chain,GenerationJob.id == chain.c.parent_job_id))
+        if db.query(CallDispatch.call_id).filter(
+            CallDispatch.root_job_id.in_(select(chain.c.id)), CallDispatch.unit_id == unit_id,
+            CallDispatch.status.in_(["sent", "unknown"]),
+        ).first():
+            fence(root, worker, epoch)
+            raise DomainError("UNKNOWN_CALL")
         allow_ancestor_cache = not state.get("quality_restart_force_fresh")
-        candidates = db.query(CallDispatch).filter(CallDispatch.root_job_id.in_(select(chain.c.id)),
+        settled_calls = db.query(CallDispatch).filter(CallDispatch.root_job_id.in_(select(chain.c.id)),
             CallDispatch.unit_id == unit_id, CallDispatch.provider == profile.llm_base_url,
             CallDispatch.model == profile.llm_model, CallDispatch.model_family == getattr(profile, "llm_model_family", "unknown"),
-            CallDispatch.input_hash == state["context"]["context_hash"],
-            CallDispatch.status == "settled", CallDispatch.outcome == "success") if allow_ancestor_cache else None
-        cached = candidates.filter(
-            CallDispatch.request_hash == req,CallDispatch.input_hash == state["context"]["context_hash"],
-            CallDispatch.status == "settled",CallDispatch.outcome == "success").first() if candidates is not None else None
-        normalization = None
-        if candidates is not None and not cached:
-            # Legacy requests used insertion-order JSON inside a string. Validate
-            # their original identity before comparing the canonical JSON form.
-            for candidate in candidates.order_by(CallDispatch.started_at, CallDispatch.call_id):
-                if not candidate.result_blob_hash:
+            CallDispatch.input_hash == state["context"]["context_hash"], CallDispatch.status == "settled")
+        candidates = settled_calls.filter(CallDispatch.outcome == "success") if allow_ancestor_cache else None
+        if candidates is not None:
+            current = load(root.state_json)
+            rejections = current.get("business_rejections", {})
+            matches = []
+            for candidate in candidates.order_by(CallDispatch.finished_at.desc(), CallDispatch.call_id):
+                compatibility = _cached_request_match(
+                    candidate, target_hash=req, stage=stage, role=role,
+                    limit_parameter=limit_parameter, output_limit=reserved_output_tokens,
+                )
+                if compatibility:
+                    matches.append((candidate, compatibility))
+                elif candidate.request_hash == req:
+                    fence(root, worker, epoch)
+                    raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, call_id=candidate.call_id,
+                                      recovery_reason="receipt_identity_invalid")
+            rejected_by_response = {call.result_blob_hash: call for call, _ in matches
+                                    if call.call_id in rejections and call.result_blob_hash}
+            priority = {"exact": 0, "json_object_order_v1": 1, "output_ceiling_raise_v1": 2}
+            matches.sort(key=lambda match: priority[match[1]])
+            for cached, compatibility in matches:
+                fence(root, worker, epoch)
+                if cached.call_id in rejections or cached.result_blob_hash in rejected_by_response:
                     continue
-                saved_manifest, saved = load(candidate.manifest_json), load(candidate.request_json)
-                if saved_manifest.get("stage") != stage or saved_manifest.get("role") != role:
-                    continue
-                try:
-                    arguments = (saved_manifest, saved["messages"], candidate.provider, candidate.model,
-                                 saved["parameters"], saved.get("output_schema", {}))
-                    if request_hash(*arguments) != candidate.request_hash:
-                        continue
-                    normalized = request_hash(saved_manifest, canonical_messages(saved["messages"]),
-                        candidate.provider, candidate.model, saved["parameters"], saved.get("output_schema", {}))
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if normalized == req:
-                    cached, normalization = candidate, "json_object_order_v1"
-                    break
-        if candidates is not None and not cached:
-            # Raising the output ceiling is not a semantic change: a successful
-            # ancestor that finished within a smaller allowance is still a valid
-            # result for the same messages/schema. Without this normalization,
-            # removing internal caps would re-bill every already-paid call on the
-            # first resume. Only a smaller-or-equal saved allowance is accepted.
-            for candidate in candidates.order_by(CallDispatch.started_at, CallDispatch.call_id):
-                if not candidate.result_blob_hash:
-                    continue
-                saved_manifest, saved = load(candidate.manifest_json), load(candidate.request_json)
-                if saved_manifest.get("stage") != stage or saved_manifest.get("role") != role:
-                    continue
-                try:
-                    saved_messages = canonical_messages(saved["messages"])
-                    saved_params = dict(saved["parameters"])
-                    saved_limit = saved_params.get(limit_parameter)
-                    saved_schema = saved.get("output_schema", {})
-                    original = request_hash(saved_manifest, saved_messages, candidate.provider,
-                                            candidate.model, saved_params, saved_schema)
-                except (KeyError, TypeError, ValueError):
-                    continue
-                # The stored hash must be an honest hash of the stored request.
-                # Otherwise a corrupt/tampered row could be accepted as cache.
-                if saved_limit is None or original != candidate.request_hash:
-                    continue
-                if type(saved_limit) is not int or saved_limit > reserved_output_tokens:
-                    continue
-                saved_params[limit_parameter] = reserved_output_tokens
-                if request_hash(saved_manifest, saved_messages, candidate.provider, candidate.model,
-                                saved_params, saved_schema) == req:
-                    cached, normalization = candidate, "output_ceiling_raise_v1"
-                    break
-        if cached and cached.result_blob_hash:
-            return load(BlobStore().get(cached.result_blob_hash).decode()), {"call_id":cached.call_id,"cache":"identical_ancestral_request",
-                "latency_ms":0,"usage":load(cached.usage_json) if cached.usage_json else None,
-                "model_family":cached.model_family,"request_hash":cached.request_hash,
-                "requested_request_hash":req,"identity_normalization":normalization}
+                if not cached.result_blob_hash:
+                    raise DomainError("SETTLED_RESULT_REQUIRES_RECOVERY", 409, call_id=cached.call_id)
+                return _cached_output(cached, req, None if compatibility == "exact" else compatibility)
+            if matches:
+                rejected, _ = matches[0]
+                source = rejected_by_response.get(rejected.result_blob_hash, rejected)
+                if offline_unit:
+                    correction = _linked_generation_correction(
+                        candidates, current, source, stage, role, batched="output_batch" in data,
+                    )
+                    if correction is not None:
+                        require_not_rejected(current, correction.call_id)
+                        output, audit = _cached_output(correction, correction.request_hash)
+                        return output, audit | {"recovered_correction_for": source.call_id}
+                require_not_rejected(current, source.call_id)
+        if offline_unit:
+            fence(root, worker, epoch)
+            if stage == "generating" and "output_batch" in data:
+                # The same length rejection deterministically recreates the
+                # original split plan without paying for the oversized batch.
+                for prior in settled_calls.filter_by(outcome="failed", request_hash=req):
+                    receipt = load(prior.receipt_json)
+                    diagnostics = receipt.get("failure_diagnostics") or {}
+                    if (receipt.get("failure_code") == "PROVIDER_OUTPUT_INVALID_OR_TRUNCATED"
+                            and diagnostics.get("validation_reason") == "OUTPUT_LENGTH_LIMIT"
+                            and diagnostics.get("finish_reason") == "length"
+                            and _cached_request_match(
+                                prior, target_hash=req, stage=stage, role=role,
+                                limit_parameter=limit_parameter, output_limit=reserved_output_tokens,
+                            ) == "exact"):
+                        raise DomainError("PROVIDER_CALL_FAILED", 502, call_id=prior.call_id,
+                                          failure_code=receipt["failure_code"],
+                                          failure_diagnostics=diagnostics, usage=receipt.get("usage"))
+            raise DomainError("RECOVERY_VALIDATION_REQUIRED", 409, unit_id=offline_unit)
         # Explicit resume may recover a LOCAL parse failure without another
         # provider dispatch. Original failed outcome/usage/request stay intact.
         if root.parent_job_id:
@@ -888,6 +989,8 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                     recovered = recover_extra_nested_closer(raw.get("provider_content"))
                     method = "extra_nested_closer_recovery.v1"
                 if recovered is not None:
+                    fence(root, worker, epoch)
+                    require_not_rejected(load(root.state_json), prior.call_id)
                     return recovered, {"call_id": prior.call_id, "cache": "explicit_resume_local_parse_recovery",
                         "processing_method": method, "original_dispatch_outcome": "failed",
                         "request_hash": req, "raw_result_blob_hash": prior.result_blob_hash,
@@ -917,17 +1020,6 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
                                   failure_code=receipt.get("failure_code"),
                                   failure_diagnostics=diagnostic,
                                   model=profile.llm_model)
-    response_format = None
-    if contract is not None:
-        try:
-            response_format = response_format_for_mode(
-                contract.ref.provider_mode,
-                contract_id=contract.ref.contract_id,
-                schema=contract.output_schema,
-                profile=profile,
-            )
-        except ProviderCapabilityError as exc:
-            raise DomainError(exc.code, 422, **exc.details) from None
     request_contract = None
     if contract is not None:
         request_contract = {**contract.identity(), "projection": contract_projection}
@@ -954,7 +1046,7 @@ def _invoke_once(run_id, worker, epoch, state, *, stage, unit_id, data, system, 
         getattr(profile, "llm_model_family", "unknown"), manifest=manifest, request=call_request)
     mark_sent(call_id, worker, epoch)
     provider = provider_factory(profile) if provider_factory else AuditedProvider(profile)
-    if not provider_factory and stage in ("training_b", "training_c"):
+    if not provider_factory and stage in ("training_a", "training_b", "training_c"):
         provider.training_request = True
     try:
         if contract is not None:
@@ -1104,7 +1196,7 @@ def invoke_scope_key(run_id, stage, unit_id, data, system, output_schema=None, e
 
 def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="generation", profile=None,
            key=None, entries=None, provider_factory=None, output_schema=None, output_tokens=None,
-           _json_repair=True):
+           _json_repair=True, candidate_correction=None):
     """Invoke with bounded retries and explicit quota-only profile failover.
 
     Ordinary transient provider rejections remain on the same profile. Only
@@ -1178,6 +1270,7 @@ def invoke(run_id, worker, epoch, state, *, stage, unit_id, data, system, role="
                     profile=candidate, key=call_key, entries=entries,
                     provider_factory=provider_factory, output_schema=output_schema,
                     output_tokens=output_tokens, _json_repair=_json_repair,
+                    candidate_correction=candidate_correction,
                 )
             except DomainError as exc:
                 details = dict(exc.details or {})

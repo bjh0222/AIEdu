@@ -179,6 +179,14 @@ def configured_run(client, monkeypatch, provider):
     from app.v2 import repairs, worker
     from app.v2.contracts import StartRun
     from app.v2.tasks import snapshot, start_run
+    from app.v2 import checker
+    from app.v2.contracts import DomainError
+
+    def unavailable_review(role):
+        raise DomainError("MODEL_ROLE_NOT_CONFIGURED")
+
+    # Pin this deterministic-only fixture independently of host review profiles.
+    monkeypatch.setattr(checker, "for_role", unavailable_review)
     # This helper exercises the legacy fixed-unit repair contract explicitly.
     headers, created, snap = task_run(client, False, execution_policy={
         "task_adaptive_format": False, "quality_loop": False, "criterion_assessment": False})

@@ -17,8 +17,11 @@ export const STAGE_LABEL: Record<string, string> = {
   postprocess: "整理与导出",
   benchmark: "基准构建",
   knowledge: "知识分析",
+  training_a: "训练规划",
+  training_b: "准备题包",
+  training_c: "训练复核",
 };
-export const STAGE_ORDER = ["researching", "understanding", "planning", "generating", "checking", "repairing", "verifying", "exporting"];
+export const STAGE_ORDER = ["researching", "understanding", "planning", "generating", "checking", "repairing", "verifying", "exporting", "training_a", "training_b", "training_c"];
 
 export function activeRunStage(run: Pick<RunSnapshot, "state" | "stages" | "calls">): string | undefined {
   if (run.state !== "running" && run.state !== "queued") return undefined;
@@ -213,6 +216,11 @@ export const REASON_TEXT: Record<string, string> = {
   ACTIONABLE_FINDING_REQUIRED: "已启用检查发现失败，但没有形成可定位、可执行的修复项，任务已停止",
   QUALITY_CHECK_INCOMPLETE: "已启用检查尚未全部完成，任务不能进入修复或最终交付",
   OPTIMIZATION_CONFIRMATION_COVERAGE_INCOMPLETE: "修复规划没有覆盖全部已确认问题，已拒绝继续整改",
+  TRAINING_PLAN_INVALID: "无法制定可执行的训练计划，请核对题量、语言和题目要求",
+  TRAINING_PLAN_MISMATCH: "生成的题包与训练计划不一致",
+  TRAINING_PACKAGE_INVALID: "无法构建有效测试点，请核对题面、样例和输入范围",
+  TRAINING_CHECK_FAILED: "训练复核未通过，题包尚未开放",
+  TRAINING_TEST_COUNT: "无法按要求生成指定数量的有效测试点",
 };
 export function reasonText(code?: string | null): string {
   if (!code) return "";

@@ -15,7 +15,8 @@ from ..db import SessionLocal
 from ..llm.provider import LLMError, OpenAICompatibleProvider
 from ..model_settings import concurrency_capacity, configured_concurrency, runtime_settings
 from ..models import GoalMaterial, TutorialVersion
-from .contracts import DomainError, digest, request_hash, sha
+from .candidate_rejections import record_rejection, require_not_rejected, schema_error_details
+from .contracts import DomainError, canonical, digest, request_hash, sha
 from .projections import b_projection, context_projection_enabled, validate_dispatch_binding
 from .quality import check_snapshot
 from .runtime import (LEASE_RENEW_SECONDS, active_provider_work, authorize_call, claim_root, dump, fence,
@@ -191,6 +192,9 @@ def generation_contract_correction_scope(planned, *, is_items):
             (planned.get("output_design") or {}).get("difficulty_target")
         ),
     })
+    if planned.get("slot_requirements"):
+        scope["required_difficulty_target"] = None
+        scope["slot_requirements"] = deepcopy(planned["slot_requirements"])
     return scope
 
 
@@ -210,7 +214,8 @@ def generation_contract_correction_instruction(scope):
         if blueprint_ids else
         "Preserve every existing blueprint_id exactly and do not introduce an id from another unit."
     )
-    difficulty_rule = ""
+    difficulty_rule = (" Respect the frozen slot_requirements by original ordinal."
+                       if scope.get("slot_requirements") else "")
     difficulty_target = scope.get("required_difficulty_target")
     if isinstance(difficulty_target, dict):
         difficulty_rule = (
@@ -449,13 +454,24 @@ def _heartbeat(run_id, worker, epoch, stop):
             )
 
 
-def _persist_stage_result(run_id, worker, epoch, stage_id, result):
+def _persist_stage_result(run_id, worker, epoch, stage_id, result, *, accepted_unit=None):
     from .stage_runtime import store_stage_result
+    unit_blob = BlobStore().put(canonical(accepted_unit)) if accepted_unit is not None else None
     with write() as db:
         obj = job(db, run_id)
         fence(obj, worker, epoch)
         current = load(obj.state_json)
         store_stage_result(current, stage_id, result)
+        if unit_blob and current["mode"] == "configured":
+            unit_id = accepted_unit["unit_id"]
+            current.setdefault("accepted_unit_checkpoints", {})[unit_id] = {
+                "call_id": result["metadata"].get("call_id"),
+                "accepted_call_ids": result["metadata"].get("accepted_call_ids", [result["metadata"].get("call_id")]),
+                "blob_hash": unit_blob,
+                "context_hash": current["context"]["context_hash"],
+                "plan_hash": current["plan"]["plan_hash"],
+                "base_version_id": current.get("version_id"),
+            }
         obj.state_json, obj.state_revision = dump(current), obj.state_revision + 1
 
 
@@ -654,47 +670,38 @@ def execute_run(run_id: str, provider_factory=None):
                     raise next(iter(generation_errors.values()))
                 raise DomainError("DEPENDENCY_INCOMPLETE")
             recovered = state.get("recovered_candidates", {}).get(planned["unit_id"])
-            if recovered:
-                # Explicit resume may recover a durable successful result that
-                # crashed before publication. Never reuse unknown/late results.
-                saved = load(BlobStore().get(recovered["result_blob_hash"]).decode())
-                body = saved.get("body")
-                recovered_items = saved.get("items")
-                if recovered_items and planned["artifact_role"] in {"paper", "exercise"}:
-                    from .items import normalize_items, render_unit_items
-                    recovered_items = normalize_items(saved, planned["artifact_role"], planned["unit_id"],
-                        planned.get("format_contract"), planned.get("source_sections"), planned)
-                    if saved.get("method_overview"):
-                        planned = planned | {"method_overview": saved["method_overview"]}
-                    body = render_unit_items(recovered_items, planned)
-                if not isinstance(body, str) or not body.strip():
+            if recovered and "blob_hash" in recovered:
+                stage_id = "generating:" + planned["unit_id"]
+                for call_id in recovered.get("accepted_call_ids", [recovered["call_id"]]):
+                    require_not_rejected(state, call_id)
+                if (recovered["context_hash"] != state["context"]["context_hash"]
+                        or recovered["plan_hash"] != state["plan"]["plan_hash"]
+                        or recovered["base_version_id"] != state.get("version_id")):
+                    raise DomainError("RECOVERY_CONTEXT_MISMATCH")
+                unit = load(BlobStore().get(recovered["blob_hash"]).decode())
+                verified = {key: value for key, value in unit.items() if key != "stage_result"}
+                unit_stage = require_accepted(
+                    state, stage_id, current_artifact={
+                        "artifact_id": planned["unit_id"], "content_hash": digest(verified),
+                        "contract_version": str(planned.get("format_contract") or "aiedu.unit.v1"),
+                    },
+                )
+                if (unit["unit_id"] != planned["unit_id"] or unit.get("stage_result") != unit_stage
+                        or unit_stage["metadata"].get("call_id") != recovered["call_id"]
+                        or unit_stage["metadata"].get("accepted_call_ids", [recovered["call_id"]])
+                        != recovered.get("accepted_call_ids", [recovered["call_id"]])):
                     raise DomainError("RECOVERY_RESULT_INVALID")
-                unit = planned | {"body": body, "content_hash": sha(body), "generation_state": "draft_ready",
-                                  "injected_chunk_ids": recovered["injected_chunk_ids"], "recovered_from_call_id": recovered["call_id"]}
-                if recovered_items:
-                    unit["items"] = recovered_items
-                units.append(unit)
-                completed.add(unit["unit_id"])
-                if unit.get("stage_result"):
-                    recovered_stage = unit["stage_result"]
-                    store_stage_result(state, "generating:" + unit["unit_id"], recovered_stage)
-                else:
-                    recovered_stage = accepted_stage(
-                        "generating:" + unit["unit_id"], artifact_id=unit["unit_id"], content=unit,
-                        contract_version=str(unit.get("format_contract") or "aiedu.unit.v1"),
-                        metadata={"recovered_from_call_id": recovered.get("call_id")},
-                    )
-                    store_stage_result(state, "generating:" + unit["unit_id"], recovered_stage)
-                _persist_stage_result(run_id, worker, epoch, "generating:" + unit["unit_id"], recovered_stage)
-                version_id = str(uuid4())
-                quality = check_snapshot(state, units, version_id) | {"_version_id": version_id}
-                state["version_id"] = publish(run_id, worker, epoch, units, quality,
-                    publication_operation_id(run_id, f"recovery:{unit['unit_id']}", state.get("version_id")),
-                    base_version=state.get("version_id"))
-                continue
-            if profile is not None and not settings.v2_allow_paid:
+                unit["recovered_from_call_id"] = recovered["call_id"]
+            elif recovered:
+                # This includes historical queued children with raw receipt pointers.
+                # Only the regular consumer can promote a replay to a checkpoint.
+                unit = generate_planned_unit(
+                    run_id, worker, epoch, state | {"offline_generation_unit_id": planned["unit_id"]},
+                    planned, units, materials, profile, provider_factory,
+                )
+            elif profile is not None and not settings.v2_allow_paid:
                 raise DomainError("PAID_RUN_NOT_AUTHORIZED", 403)
-            if state["mode"] == "configured" and generation_concurrency > 1:
+            elif state["mode"] == "configured" and generation_concurrency > 1:
                 if planned["unit_id"] not in candidates and planned["unit_id"] not in generation_errors:
                     if generation_errors:
                         raise next(iter(generation_errors.values()))
@@ -724,7 +731,11 @@ def execute_run(run_id: str, provider_factory=None):
                 metadata={"source": "normal_generation"},
             )
             store_stage_result(state, "generating:" + unit["unit_id"], unit_stage)
-            _persist_stage_result(run_id, worker, epoch, "generating:" + unit["unit_id"], unit_stage)
+            _persist_stage_result(
+                run_id, worker, epoch, "generating:" + unit["unit_id"], unit_stage,
+                accepted_unit=(unit if state["mode"] == "configured"
+                               and (not recovered or recovered.get("mode") == "offline_revalidation") else None),
+            )
             version_id = str(uuid4())
             quality = check_snapshot(state, units, version_id)
             quality["_version_id"] = version_id
@@ -1272,6 +1283,8 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
         slot_hints = []
         for slot in batch_slots:
             hint = {"slot_id": slot.slot_id}
+            if planned.get("slot_requirements"):
+                hint["minima"] = planned["slot_requirements"][slot.sequence]["minima"]
             if adaptive and slot.question_type:
                 hint["question_form"] = slot.question_type
             elif exercise and slot.question_type:
@@ -1360,10 +1373,15 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
                 mode="array", array_key="items", item_key="slot_id",
             )
             if not identity.valid:
+                prior_slots = {key for _, submitted, _, _ in completed.values() for key in submitted.slot_ids}
+                rows = candidate.get("items") if isinstance(candidate, dict) else None
+                already_accepted = {row["slot_id"] for row in rows
+                                    if isinstance(row, dict) and isinstance(row.get("slot_id"), str)
+                                    and row["slot_id"] in prior_slots} if isinstance(rows, list) else set()
                 details = {
                     "issues": [issue.as_dict() for issue in identity.issues],
                     "missing_ids": list(identity.missing_ids),
-                    "duplicate_ids": list(identity.duplicate_ids),
+                    "duplicate_ids": sorted(set(identity.duplicate_ids) | already_accepted),
                     "extra_ids": list(identity.extra_ids),
                     "unknown_ids": list(identity.unknown_ids),
                 }
@@ -1375,11 +1393,15 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
                 cleaned.pop("slot_id", None)
                 raw_items.append(cleaned)
             batch_planned = deepcopy(planned)
+            if planned.get("slot_requirements"):
+                batch_planned["slot_requirements"] = [
+                    planned["slot_requirements"][slots_by_id[key].sequence] for key in batch.slot_ids
+                ]
             batch_planned["teaching_arrangement"] = {
                 **deepcopy(planned.get("teaching_arrangement") or {}),
                 "quantity": len(batch.slot_ids),
                 "question_blueprint": [
-                    deepcopy(slot_blueprint_rows[slot_id])
+                    deepcopy(slot_blueprint_rows[slot_id]) | {"quantity": 1}
                     for slot_id in batch.slot_ids
                     if isinstance(slot_blueprint_rows.get(slot_id), dict)
                 ],
@@ -1396,11 +1418,18 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
             return normalized, execution
 
         audit_records = [batch_audit]
+        replayed_initial = batch_audit.get("recovered_correction_for")
         try:
             batch_items, execution = validate_batch(batch_output)
         except DomainError as initial_error:
             if initial_error.status not in {422, 409}:
                 raise
+            record_rejection(run_id, worker, epoch, batch_audit,
+                             consumer="b.item_batch.v1", error={"code": initial_error.code},
+                             initial_audit={"call_id": replayed_initial} if replayed_initial else None)
+            if state.get("offline_generation_unit_id"):
+                raise DomainError("RECOVERY_CANDIDATE_REJECTED", 409,
+                                  call_id=batch_audit.get("call_id"), failure_code=initial_error.code) from None
             corrected, correction_audit = invoke(
                 run_id, worker, epoch, state,
                 stage="generating_batch_contract_correcting", unit_id=unit_id,
@@ -1428,10 +1457,16 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
                 ),
                 output_schema=batch_schema, output_tokens=16384,
                 entries=manifest["entries"],
+                candidate_correction=({"call_id": batch_audit.get("call_id"),
+                                       "response_hash": digest(batch_output)}
+                                      if state.get("candidate_checkpoint_version") else None),
             )
             try:
                 batch_items, execution = validate_batch(corrected)
             except DomainError as corrected_error:
+                record_rejection(run_id, worker, epoch, correction_audit,
+                                 consumer="b.item_batch.v1", error={"code": corrected_error.code},
+                                 initial_audit=batch_audit)
                 raise DomainError(
                     "GENERATION_BATCH_CONTRACT_CORRECTION_INVALID", 422,
                     initial_error={"code": initial_error.code, "details": initial_error.details},
@@ -1464,7 +1499,10 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
             request_signature=batch.request_signature,
         )
         calls = dedupe_call_audits(batch_trace, audit_records)
-        completed[batch.batch_id] = (batch_items, submission, calls, batch_trace | {"execution": execution})
+        completed[batch.batch_id] = (
+            batch_items, submission, calls,
+            batch_trace | {"execution": execution, "accepted_call_id": batch_audit.get("call_id")},
+        )
 
     submissions = [value[1] for value in completed.values()]
     ledger = build_coverage_ledger(slots, submissions)
@@ -1503,9 +1541,11 @@ def generate_batched_item_unit(run_id, worker, epoch, state, planned, messages, 
     all_calls = dedupe_call_audits({"calls": all_calls}, [])
     usage_calls = dedupe_call_audits({"calls": [*all_calls, *failed_calls]}, [])
     usage = merged_usage(usage_calls)
+    accepted_call_ids = [trace["accepted_call_id"] for trace in traces if trace["accepted_call_id"]]
     audit = {
         "method_version": "aiedu.batched-generation-audit.v1",
-        "call_id": all_calls[0].get("call_id") if all_calls else None,
+        "call_id": accepted_call_ids[0] if accepted_call_ids else None,
+        "accepted_call_ids": accepted_call_ids,
         "request_hash": digest([
             record.get("request_hash") for record in [*all_calls, *failed_calls]
             if record.get("request_hash")
@@ -1655,30 +1695,36 @@ def generate_blocked_content_unit(run_id, worker, epoch, state, planned, message
                     failed_call=deepcopy(failed_calls[-1]),
                 ) from None
             raise
-        if not isinstance(output, dict):
-            raise DomainError("CONTENT_BLOCK_OUTPUT_INVALID", 422, block_id=block["block_id"])
-        if output.get("unit_id") != unit_id or output.get("block_id") != block["block_id"]:
-            raise DomainError(
-                "OUTPUT_IDENTITY_INVALID", 422, block_id=block["block_id"],
-                expected_unit_id=unit_id, expected_block_id=block["block_id"],
-            )
-        body = output.get("body")
-        if not isinstance(body, str) or not body.strip():
-            raise DomainError("CONTENT_BLOCK_BODY_REQUIRED", 422, block_id=block["block_id"])
-        if any(line.startswith("# ") or line.startswith("## ") for line in body.splitlines()):
-            raise DomainError("CONTENT_BLOCK_HEADING_LEVEL_INVALID", 422, block_id=block["block_id"])
-        if block["section_id"] and body.count("### " + block["section_id"]) != 1:
-            raise DomainError(
-                "CONTENT_BLOCK_SECTION_MISSING", 422,
-                block_id=block["block_id"], section_id=block["section_id"],
-            )
-        if isinstance(output.get("knowledge_bindings"), list):
-            knowledge_bindings.extend(deepcopy(output["knowledge_bindings"]))
-        execution = None
-        if state.get("plan", {}).get("blueprint"):
-            execution = validate_blueprint_execution(output, state["plan"].get("blueprint"))
-            if execution is not None:
-                executions.append(execution)
+        try:
+            if not isinstance(output, dict):
+                raise DomainError("CONTENT_BLOCK_OUTPUT_INVALID", 422, block_id=block["block_id"])
+            if output.get("unit_id") != unit_id or output.get("block_id") != block["block_id"]:
+                raise DomainError(
+                    "OUTPUT_IDENTITY_INVALID", 422, block_id=block["block_id"],
+                    expected_unit_id=unit_id, expected_block_id=block["block_id"],
+                )
+            body = output.get("body")
+            if not isinstance(body, str) or not body.strip():
+                raise DomainError("CONTENT_BLOCK_BODY_REQUIRED", 422, block_id=block["block_id"])
+            if any(line.startswith("# ") or line.startswith("## ") for line in body.splitlines()):
+                raise DomainError("CONTENT_BLOCK_HEADING_LEVEL_INVALID", 422, block_id=block["block_id"])
+            if block["section_id"] and body.count("### " + block["section_id"]) != 1:
+                raise DomainError(
+                    "CONTENT_BLOCK_SECTION_MISSING", 422,
+                    block_id=block["block_id"], section_id=block["section_id"],
+                )
+            if isinstance(output.get("knowledge_bindings"), list):
+                knowledge_bindings.extend(deepcopy(output["knowledge_bindings"]))
+            execution = None
+            if state.get("plan", {}).get("blueprint"):
+                execution = validate_blueprint_execution(output, state["plan"].get("blueprint"))
+                if execution is not None:
+                    executions.append(execution)
+        except DomainError as exc:
+            if exc.status in {409, 422}:
+                record_rejection(run_id, worker, epoch, audit, consumer="b.content_block.v1",
+                                 error={"code": exc.code})
+            raise
         observations = (BatchObservation(
             slot_id=block["block_id"], unit_id=unit_id,
             section_ids=block["expected_section_ids"],
@@ -1711,6 +1757,7 @@ def generate_blocked_content_unit(run_id, worker, epoch, state, planned, message
     audit = {
         "method_version": "aiedu.content-block-generation.v1",
         "call_id": calls[0].get("call_id") if calls else None,
+        "accepted_call_ids": [audit["call_id"] for audit in calls if audit.get("call_id")],
         "request_hash": digest([call.get("request_hash") for call in calls if call.get("request_hash")]),
         "usage": usage, "blocks": entries, "calls": calls, "failed_calls": failed_calls,
         "coverage_ledger": ledger.to_dict(), "coverage_assembly": assembly.to_dict(),
@@ -1887,8 +1934,10 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
             messages[0]["content"] = (
                 "按unit.output_design及unit.teaching_arrangement生成当前方法/主题的完整内容，只输出JSON。"
                 "items数量必须精确满足unit.teaching_arrangement.quantity；constructed_response_only表示全部计算/证明/多问大题，不是判断/选择题。"
-                "每题必须真正满足冻结difficulty_target，先构造需要非套路决策、概念联动、参数分支或迁移的任务，"
-                "再列出该题实际difficulty_basis；不得用伪造步骤数量、增加算量、换数字或难度词达标。"
+                + ("按原题位的slot_requirements核对逐题下限，整卷目标不逐题套用。"
+                   if planned.get("slot_requirements") else
+                   "每题必须真正满足冻结difficulty_target，先构造需要非套路决策、概念联动、参数分支或迁移的任务，")
+                + "再列出该题实际difficulty_basis；不得用伪造步骤数量、增加算量、换数字或难度词达标。"
                 "若冻结question_blueprint的group是稳定编号，必须按题序在item中填写同值的blueprint_id；不得遗漏、换序或把编号只写在题干里。"
                 "题干和完整final/reasoning同item；所有解答保留完整关键推导供检查，展示解析按explanation_policy。"
                 "不自行写题号、章节标题、作答区、答案、GFM或HTML复选框或参考答案段；系统按任务派生布局投影每道判断题题干后的右对齐作答位。"
@@ -2034,7 +2083,12 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                         validate_material_claim_citations(candidate_body, material_claim_bindings)
                     return None, candidate_body, execution
 
+                replayed_initial = generation_audit.get("recovered_correction_for")
                 try:
+                    if replayed_initial:
+                        validate_generation_contract_correction_candidate(
+                            output, generation_contract_correction_scope(planned, is_items=is_items),
+                        )
                     items, body, blueprint_execution = validate_generation(output)
                 except DomainError as initial_error:
                     if initial_error.status not in {422, 409}:
@@ -2043,6 +2097,12 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                         planned, is_items=is_items
                     )
                     initial_call_id = generation_audit.get("call_id")
+                    record_rejection(run_id, worker, epoch, generation_audit,
+                                     consumer="b.unit_generation.v1", error={"code": initial_error.code},
+                                     initial_audit={"call_id": replayed_initial} if replayed_initial else None)
+                    if state.get("offline_generation_unit_id"):
+                        raise DomainError("RECOVERY_CANDIDATE_REJECTED", 409,
+                                          call_id=initial_call_id, failure_code=initial_error.code) from None
                     corrected, correction_audit = invoke(
                         run_id, worker, epoch, state,
                         stage="generating_contract_correcting", unit_id=planned["unit_id"],
@@ -2077,11 +2137,16 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
                         ),
                         output_schema=output_schema, output_tokens=None,
                         entries=manifest["entries"],
+                        candidate_correction=({"call_id": initial_call_id, "response_hash": digest(output)}
+                                              if state.get("candidate_checkpoint_version") else None),
                     )
                     try:
                         validate_generation_contract_correction_candidate(corrected, correction_scope)
                         items, body, blueprint_execution = validate_generation(corrected)
                     except DomainError as corrected_error:
+                        record_rejection(run_id, worker, epoch, correction_audit,
+                                         consumer="b.unit_generation.v1",
+                                         error={"code": corrected_error.code}, initial_audit=generation_audit)
                         raise DomainError(
                             "GENERATION_CONTRACT_CORRECTION_INVALID", 422,
                             unit_id=correction_scope["unit_id"],
@@ -2187,7 +2252,8 @@ def generate_planned_unit(run_id, worker, epoch, state, planned, units, material
     unit["stage_result"] = accepted_stage(
         "generating:" + planned["unit_id"], artifact_id=planned["unit_id"], content=unit,
         contract_version=str(planned.get("format_contract") or "aiedu.unit.v1"),
-        metadata={"call_id": call_id, "request_hash": audit_record.get("request_hash")},
+        metadata={"call_id": call_id, "request_hash": audit_record.get("request_hash"),
+                  "accepted_call_ids": audit_record.get("accepted_call_ids", [call_id])},
     )
     return unit
 
@@ -2321,6 +2387,7 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
     the latter. The split gives each semantic artifact its own response contract
     and makes resume independent of the other artifact's validity.
     """
+    from pydantic import ValidationError
     research_strategy = state.get("research_strategy")
     research_bundle = state.get("research_bundle") if isinstance(state.get("research_bundle"), dict) else None
     material_claim_ledger = material_claim_ledger or result.get("material_claim_ledger")
@@ -2332,7 +2399,7 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
             existing = BlueprintContractOutput.model_validate({
                 "blueprint": result["blueprint"], "evidence_records": evidence,
             })
-        except Exception:
+        except ValidationError:
             existing = None
         if existing is not None:
             merged = _merge_a1_blueprint_contract(result, existing.model_dump())
@@ -2398,15 +2465,17 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
     try:
         contract = BlueprintContractOutput.model_validate(output).model_dump()
         correction_audit = None
-    except Exception as exc:
-        correction_audit = None
+    except ValidationError as exc:
+        schema = BlueprintContractOutput.model_json_schema()
+        initial_error = {"code": "BLUEPRINT_SCHEMA_INVALID", **schema_error_details(exc, schema)}
+        record_rejection(run_id, worker, epoch, audit, consumer="a.blueprint.v1", error=initial_error)
         corrected, correction_audit = invoke(
             run_id, worker, epoch, planning_state,
             stage="blueprint_contract_correcting", unit_id="task-intent", role="understanding",
             provider_factory=provider_factory,
             data={
                 "previous_output_untrusted": deepcopy(output),
-                "validation_error": str(exc)[:2000],
+                "validation_error": initial_error,
                 "teaching_arrangement": deepcopy(teaching["content"]),
                 "task_contract": deepcopy(state.get("task_contract")),
                 "research_strategy": deepcopy(research_strategy),
@@ -2428,7 +2497,14 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
             output_schema=BlueprintContractOutput.model_json_schema(),
             output_tokens=32768, entries=entries,
         )
-        contract = BlueprintContractOutput.model_validate(corrected).model_dump()
+        try:
+            contract = BlueprintContractOutput.model_validate(corrected).model_dump()
+        except ValidationError as invalid:
+            corrected_error = {"code": "BLUEPRINT_SCHEMA_INVALID", **schema_error_details(invalid, schema)}
+            record_rejection(run_id, worker, epoch, correction_audit, consumer="a.blueprint.v1",
+                             error=corrected_error, initial_audit=audit)
+            raise DomainError("BLUEPRINT_CORRECTION_INVALID", 422,
+                              initial_error=initial_error, corrected_error=corrected_error) from None
     merged = _merge_a1_blueprint_contract(result, contract)
     merged["blueprint_contract_audit"] = {
         "method_version": "A1-blueprint-contract.v2",
@@ -2443,6 +2519,7 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
 def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, intent_request, planning_skill, source_policy, *, intent_result=None, stop_after_intent=False, force_split=False):
     """Split A into a frozen intent artifact and a self-contained arrangement."""
     import os
+    from pydantic import ValidationError
     from .planning import (A_MATERIAL_INSTRUCTION, A_SOURCE_INSTRUCTION, MaterialAnalysis,
                            TaskIntentArtifact, TeachingArrangement,
                            TeachingArrangementArtifact, bind_task_intent_contract)
@@ -2488,12 +2565,15 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
         )
         try:
             intent = TaskIntentArtifact.model_validate(intent_output)
-        except Exception as exc:
+        except ValidationError as exc:
+            schema = TaskIntentArtifact.model_json_schema()
+            initial_error = {"code": "TASK_INTENT_SCHEMA_INVALID", **schema_error_details(exc, schema)}
+            record_rejection(run_id, worker, epoch, intent_audit, consumer="a.task_intent.v1", error=initial_error)
             corrected, correction_audit = invoke(
                 run_id, worker, epoch, state, stage="task_intent_contract_correcting",
                 unit_id="task-intent", role="understanding", provider_factory=provider_factory,
                 data={"original_task": intent_data, "previous_output_untrusted": deepcopy(intent_output),
-                      "validation_error": str(exc)[:2000],
+                      "validation_error": initial_error,
                       "required_schema": TaskIntentArtifact.model_json_schema()},
                 system=("Correct ONLY the task-intent JSON contract. Return exactly one TaskIntentArtifact "
                         "matching the supplied schema. Preserve every supplied semantic value; do not add "
@@ -2502,7 +2582,14 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
                 output_schema=TaskIntentArtifact.model_json_schema(),
                 output_tokens=8192, entries=intent_entries,
             )
-            intent = TaskIntentArtifact.model_validate(corrected)
+            try:
+                intent = TaskIntentArtifact.model_validate(corrected)
+            except ValidationError as invalid:
+                corrected_error = {"code": "TASK_INTENT_SCHEMA_INVALID", **schema_error_details(invalid, schema)}
+                record_rejection(run_id, worker, epoch, correction_audit, consumer="a.task_intent.v1",
+                                 error=corrected_error, initial_audit=intent_audit)
+                raise DomainError("TASK_INTENT_CORRECTION_INVALID", 422,
+                                  initial_error=initial_error, corrected_error=corrected_error) from None
             intent_audit = intent_audit | {"contract_correction": correction_audit}
     if stop_after_intent:
         return intent.model_dump(), {"task_intent": intent_audit, "intent_only": True,
@@ -2550,14 +2637,19 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
         network_trace = None
     try:
         artifact = TeachingArrangementArtifact.model_validate(arrangement_output)
-    except Exception as exc:
+    except ValidationError as exc:
+        schema = TeachingArrangementArtifact.model_json_schema()
+        initial_error = {"code": "TEACHING_ARRANGEMENT_SCHEMA_INVALID",
+                         **schema_error_details(exc, schema)}
+        record_rejection(run_id, worker, epoch, arrangement_audit,
+                         consumer="a.teaching_arrangement.v1", error=initial_error)
         corrected, correction_audit = invoke(
             run_id, worker, epoch, state, stage="teaching_arrangement_contract_correcting",
             unit_id="task-intent", role="understanding", provider_factory=provider_factory,
             data={"task_intent": intent.model_dump(), "task_intent_hash": digest(intent.model_dump()),
                   "original_task": arrangement_data, "previous_output_untrusted": deepcopy(arrangement_output),
-                  "validation_error": str(exc)[:2000],
-                  "required_schema": TeachingArrangementArtifact.model_json_schema()},
+                  "validation_error": initial_error,
+                  "required_schema": schema},
             system=("Correct ONLY the teaching-arrangement JSON contract. Return exactly one "
                     "TeachingArrangementArtifact matching the supplied schema. Preserve the frozen "
                     "task intent and every valid semantic value. Do not invent source facts, alter "
@@ -2566,7 +2658,16 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
             output_schema=TeachingArrangementArtifact.model_json_schema(),
             output_tokens=32768, entries=intent_request.get("entries", []),
         )
-        artifact = TeachingArrangementArtifact.model_validate(corrected)
+        try:
+            artifact = TeachingArrangementArtifact.model_validate(corrected)
+        except ValidationError as corrected_exc:
+            corrected_error = {"code": "TEACHING_ARRANGEMENT_SCHEMA_INVALID",
+                               **schema_error_details(corrected_exc, schema)}
+            record_rejection(run_id, worker, epoch, correction_audit,
+                             consumer="a.teaching_arrangement.v1", error=corrected_error,
+                             initial_audit=arrangement_audit)
+            raise DomainError("TEACHING_ARRANGEMENT_CORRECTION_INVALID", 422,
+                              initial_error=initial_error, corrected_error=corrected_error) from None
         arrangement_audit = arrangement_audit | {"contract_correction": correction_audit}
     merged = intent.model_dump()
     merged["teaching_arrangement"] = artifact.teaching_arrangement.model_dump()
@@ -3355,6 +3456,15 @@ def resolve_run_intent(run_id, worker, epoch, provider_factory=None, *, intent_o
         fence(obj, worker, epoch)
         current = load(obj.state_json)
         owner = goal(db, obj.goal_id)
+        if current.get("plan_rules_version"):
+            from .plan_rules import VERSION, compile_rules
+            if current["plan_rules_version"] != VERSION:
+                raise DomainError("PLAN_RULE_VERSION_UNSUPPORTED", 409)
+            plan["compiled_rules"] = compile_rules(plan)
+            for planned_unit in plan["units"]:
+                constraint = plan["compiled_rules"]["units"][planned_unit["unit_id"]]
+                if constraint["slots"]:
+                    planned_unit["slot_requirements"] = constraint["slots"]
         plan["intent_normalizations"] = list(
             context.get("task_intent", {}).get("normalizations", [])
         )

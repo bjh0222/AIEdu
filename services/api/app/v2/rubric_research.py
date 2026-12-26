@@ -978,15 +978,16 @@ def validate_research_screening(candidates, decisions):
     """
     if not isinstance(decisions, list):
         raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
-    expected = {candidate["candidate_id"] for candidate in candidates}
+    expected = {candidate["candidate_id"] for candidate in unique_research_candidates(candidates)}
     decision_ids = [decision.get("candidate_id") if isinstance(decision, dict) else None
                     for decision in decisions]
     if (len(decisions) != len(expected)
+            or any(not isinstance(key, str) for key in decision_ids)
             or len(set(decision_ids)) != len(decision_ids)
             or set(decision_ids) != expected
             or any(not isinstance(decision, dict)
-                   or decision.get("decision") not in {"include", "exclude"}
-                   or not decision.get("reason")
+                   or decision.get("decision") not in ("include", "exclude")
+                   or not isinstance(decision.get("reason"), str) or not decision["reason"].strip()
                    for decision in decisions)):
         raise DomainError("RESEARCH_SCREENING_INCOMPLETE", 422)
     return decisions

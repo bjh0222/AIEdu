@@ -13,19 +13,28 @@ test.beforeEach(async ({ page }) => {
   } }));
 });
 
-test("训练需要文件，选择模式与文本触发等价", async ({ page }) => {
+test("训练可按需求生成，也可上传文件转换", async ({ page }) => {
   await page.goto("/new");
   await page.getByText("自动匹配与高级选项").click();
   const start = page.getByRole("button", { name: "开始生成" });
   await page.locator("#scene").selectOption("training");
   await expect(start).toBeDisabled();
   await page.locator("#files").setInputFiles({ name: "p.jpg", mimeType: "image/jpeg", buffer: Buffer.from("fixture") });
-  await expect(start).toBeEnabled();
+  await expect(page.getByRole("button", { name: "开始转换" })).toBeEnabled();
   await page.locator("#scene").selectOption("exercise");
   await page.getByText("自动匹配与高级选项").click();
   await page.locator("#raw").fill("编程仿真训练");
   await expect(page.locator("#files")).toBeVisible();
   await expect(page.locator("#scene")).toHaveValue("training");
+  await expect(page.getByRole("button", { name: "开始转换" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "移除" }).click();
+  await expect(start).toBeDisabled();
+  await page.locator("#raw").fill("编程仿真训练：生成一道整数入门题");
+  await expect(start).toBeEnabled();
+  await page.locator("#call-budget").fill("2");
+  await expect(start).toBeDisabled();
+  await page.locator("#call-budget").fill("3");
   await expect(start).toBeEnabled();
 });
 

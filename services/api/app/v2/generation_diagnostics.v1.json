@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "generation_diagnostics.v1"
+    },
+    "instance_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    },
+    "parent_run_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state_revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unit_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "primary_error": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "correction_error": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "version_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "call_state": {
+      "enum": [
+        "authorized",
+        "sent",
+        "settled",
+        "unknown"
+      ]
+    },
+    "validation_state": {
+      "enum": [
+        "rejected",
+        "unknown"
+      ]
+    },
+    "commit_state": {
+      "enum": [
+        "committed",
+        "unknown"
+      ]
+    },
+    "recovery_action": {
+      "enum": [
+        "reconcile",
+        "inspect_rejection",
+        "wait"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "instance_id",
+    "task_id",
+    "run_id",
+    "parent_run_id",
+    "state_revision",
+    "stage",
+    "unit_ref",
+    "primary_error",
+    "correction_error",
+    "version_ref",
+    "observed_at",
+    "call_state",
+    "validation_state",
+    "commit_state",
+    "recovery_action"
+  ],
+  "additionalProperties": false,
+  "examples": [
+    {
+      "schema": "generation_diagnostics.v1",
+      "instance_id": "edu-test",
+      "task_id": "t",
+      "run_id": "r",
+      "parent_run_id": null,
+      "state_revision": 2,
+      "stage": "generating",
+      "unit_ref": null,
+      "primary_error": "BAD_OUTPUT",
+      "correction_error": null,
+      "version_ref": null,
+      "observed_at": "2026-12-26T00:00:00Z",
+      "call_state": "settled",
+      "validation_state": "rejected",
+      "commit_state": "unknown",
+      "recovery_action": "inspect_rejection"
+    }
+  ]
+}

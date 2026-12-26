@@ -317,7 +317,7 @@ def create_export(artifact_id, payload, key):
                 raise DomainError("SYNTHESIS_EXPORT_SELECTION_STALE", 409)
         db.add(ExportSet(bundle_id=manifest["bundle_id"], artifact_id=artifact_id, version_id=payload.version_id,
                         kind=payload.kind, state="ready", action_key=key, request_hash=request,
-                        renderer_version="markdown.safe.merged.v11", options_hash=digest(payload.options),
+                        renderer_version=manifest["renderer_version"], options_hash=digest(payload.options),
                         manifest_json=dump(manifest), manifest_hash=manifest["bundle_hash"]))
     return manifest
 

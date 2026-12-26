@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 import os
 
+from ..candidate_rejections import record_rejection
 from ..contracts import DomainError, digest, sha
 from ..contract_runtime import ContractValidationError, validate_json_schema
 from ..stage_state import ArtifactRef, StageResult
@@ -342,6 +343,12 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
         row for row in state["check_plan"]["check_items"]
         if row["item_id"] == CHECK_ID
     )
+    bound = state.get("candidate_checkpoint_version") == "aiedu.accepted-unit-checkpoint.v1"
+    binding = {}
+    if bound:
+        if not version_id or any(u.get("content_hash") != sha(u["body"]) for u in units):
+            raise DomainError("REVIEW_TARGET_MISMATCH", 409)
+        binding = {"version_id": version_id, "reviewed_hash": digest(units)}
     baseline = check_snapshot(state, units, version_id)
     review = for_role("review")
     findings, traces, item_rows = [], [], []
@@ -413,12 +420,16 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                         _strict_output_rows(output, group_ids, unit_item_ids)
                     except DomainError as identity_exc:
                         stage = stage.reject_schema("OUTPUT_SCHEMA_MISMATCH")
+                        record_rejection(run_id, worker, epoch, audit,
+                                         consumer="c.item_correctness.v1", error={"code": identity_exc.code})
                         raise DomainError(
                             identity_exc.code,
                             identity_exc.status,
                             **{**identity_exc.details, "stage_result": stage.as_dict()},
                         ) from None
                     stage = stage.reject_schema("OUTPUT_SCHEMA_MISMATCH")
+                    record_rejection(run_id, worker, epoch, audit,
+                                     consumer="c.item_correctness.v1", error={"code": "OUTPUT_SCHEMA_MISMATCH"})
                     raise DomainError(
                         "OUTPUT_SCHEMA_MISMATCH",
                         422,
@@ -431,6 +442,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     indexed = _strict_output_rows(output, group_ids, unit_item_ids)
                 except DomainError as exc:
                     stage = stage.reject_identity(exc.code)
+                    record_rejection(run_id, worker, epoch, audit,
+                                     consumer="c.item_correctness.v1", error={"code": exc.code})
                     raise DomainError(
                         exc.code,
                         exc.status,
@@ -442,6 +455,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     if _valuated_row(indexed[item["item_id"]], item) is None
                 ]
                 if invalid_ids:
+                    record_rejection(run_id, worker, epoch, audit, consumer="c.item_correctness.v1",
+                                     error={"code": "ITEM_CORRECTNESS_RESULT_INVALID"})
                     raise DomainError(
                         "ITEM_CORRECTNESS_RESULT_INVALID",
                         422,
@@ -452,7 +467,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 trace_stage = stage.as_dict()
             else:
                 def validated_rows(candidate, *, previous=None):
-                    if previous is not None:
+                    if previous is not None and not bound:
                         candidate, restored_ids = _restore_missing_item_ids(
                             candidate, previous, group_ids,
                         )
@@ -473,6 +488,14 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
 
                 protected_ids = []
                 initial_rows = _output_rows(output, group)
+                if initial_rows is None and bound:
+                    rows = output.get("items") if isinstance(output, dict) else None
+                    if isinstance(rows, list):
+                        for item in group:
+                            matches = [r for r in rows if isinstance(r, dict)
+                                       and r.get("item_id") == item["item_id"]]
+                            if len(matches) == 1 and _valuated_row(matches[0], item) is not None:
+                                protected_ids.append(item["item_id"])
                 if initial_rows is not None:
                     protected_ids = [
                         item["item_id"] for item in group
@@ -483,6 +506,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 except DomainError as initial_error:
                     if initial_error.status != 422:
                         raise
+                    record_rejection(run_id, worker, epoch, audit,
+                                     consumer="c.item_correctness.v1", error={"code": initial_error.code})
                     corrected, correction_audit = invoke(
                         run_id,
                         worker,
@@ -522,6 +547,9 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                     try:
                         indexed, restored_ids = validated_rows(corrected, previous=output)
                     except DomainError as corrected_error:
+                        record_rejection(run_id, worker, epoch, correction_audit,
+                                         consumer="c.item_correctness.v1",
+                                         error={"code": corrected_error.code}, initial_audit=audit)
                         raise DomainError(
                             "ITEM_CORRECTNESS_CORRECTION_INVALID", 422,
                             initial_error={
@@ -534,11 +562,17 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                             },
                         ) from None
                     from ..feature_modes import feature_enabled
-                    if feature_enabled("correction_guard"):
-                        validate_protected_rows(
-                            output, corrected, protected_ids,
-                            item_key="item_id", array_key="items",
-                        )
+                    if bound or feature_enabled("correction_guard"):
+                        try:
+                            validate_protected_rows(
+                                output, corrected, protected_ids,
+                                item_key="item_id", array_key="items",
+                            )
+                        except DomainError as exc:
+                            record_rejection(run_id, worker, epoch, correction_audit,
+                                             consumer="c.item_correctness.v1",
+                                             error={"code": exc.code}, initial_audit=audit)
+                            raise
                     output = corrected
                     audit = correction_audit | {
                         "correctness_contract_correction": {
@@ -582,6 +616,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
                 "item_ids": [item["item_id"] for item in group],
                 "call_id": audit.get("call_id"),
                 "request_hash": audit.get("request_hash"),
+                **binding,
                 "group_hash": group_hash,
                 **({"identity_mode": "strict_id_keyed"} if strict_identity else {}),
                 **({"stage_result": trace_stage} if trace_stage is not None else {}),
@@ -637,6 +672,8 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
         check if row.get("item_id") == CHECK_ID else row
         for row in baseline.get("checks", [])
     ]
+    if bound and binding["reviewed_hash"] != digest(units):
+        raise DomainError("REVIEW_TARGET_MISMATCH", 409)
     result = reduce_quality(
         state["check_plan"],
         checks,
@@ -646,6 +683,7 @@ def evaluate(run_id, worker, epoch, state, units, version_id, provider_factory=N
     )
     result.update(
         item_correctness={
+            **binding,
             "method_version": METHOD_VERSION,
             "quality_profile": deepcopy(profile),
             **({"identity_mode": "strict_id_keyed"} if strict_identity else {}),

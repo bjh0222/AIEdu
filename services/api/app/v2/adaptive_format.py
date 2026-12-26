@@ -658,7 +658,12 @@ def validate_item(candidate, unit_contract, *, ordinal=None):
                     ordinal=ordinal, expected=expected_id, received=blueprint_id,
                 )
     basis = candidate.get("difficulty_basis")
-    if design.get("difficulty_target") or expected_blueprints:
+    rules = unit_contract.get("slot_requirements")
+    if rules:
+        if type(ordinal) is not int or not 1 <= ordinal <= len(rules):
+            raise DomainError("ITEM_SLOT_UNBOUND", 422, ordinal=ordinal)
+        frozen_slot = rules[ordinal - 1]
+    if design.get("difficulty_target") or expected_blueprints or rules:
         if not isinstance(basis, dict) or any(not isinstance(basis.get(k), list) or
                 any(not isinstance(v, str) or not v.strip() for v in basis[k]) for k in
                 ("prerequisites", "cognitive_operations", "nonroutine_operations", "concept_interactions")):
@@ -670,7 +675,17 @@ def validate_item(candidate, unit_contract, *, ordinal=None):
         # item makes valid papers impossible and can trap the bounded repair
         # loop. Per-item structural evidence remains mandatory; quantitative
         # difficulty is reviewed at paper/blueprint level instead.
-        if design.get("difficulty_target"):
+        if rules:
+            values = {"nonroutine_operations": len(basis["nonroutine_operations"]),
+                      "concept_interactions": len(basis["concept_interactions"]),
+                      "dependency_depth": basis["dependency_depth"]}
+            below = {field: {"actual": values[field], "minimum": limit}
+                     for field, limit in frozen_slot["minima"].items() if values[field] < limit}
+            if below:
+                raise DomainError("ITEM_DIFFICULTY_DECLARATION_BELOW_TARGET", 422,
+                                  ordinal=frozen_slot["ordinal"], slot_id=frozen_slot["slot_id"],
+                                  blueprint_id=blueprint_id or None, below=below)
+        elif design.get("difficulty_target"):
             is_paper = unit_contract.get("artifact_role") == "paper"
             target = design["difficulty_target"]
             if not is_paper:

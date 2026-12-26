@@ -263,10 +263,16 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
             raise DomainError("ACTIVE_RUN")
         run_id, root_id, artifact_id = str(uuid4()), str(uuid4()), str(uuid4())
         context = state["context"]
-        from .training import selected
+        from .training import REQUIREMENTS_SOURCE, selected, training_requirement
         training = selected(context)
-        if training and (not context["material_ids"] or payload.mode != "configured"):
-            raise DomainError("TRAINING_MATERIAL_REQUIRED", 422)
+        training_generation = training and not context["material_ids"]
+        if training and payload.mode != "configured":
+            raise DomainError("TRAINING_CONFIGURED_REQUIRED", 422)
+        if training_generation:
+            if context.get("execution_policy", {}).get("training_import"):
+                raise DomainError("TRAINING_MATERIAL_REQUIRED", 422)
+            if not training_requirement(context["raw_input"]):
+                raise DomainError("TRAINING_REQUIREMENT_REQUIRED", 422)
         chunks = []
         if context["material_ids"]:
             # New runs bind the complete extracted UTF-8 text to A. No source
@@ -338,7 +344,15 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                   "canary_direct_bc": canary_direct_bc,
                   "budget": {"calls": None, "tokens": None, "amount": None, "seconds": None}}
         from .review_contract import review_protocol_manifest
+        from .feature_modes import structural_snapshot
+        frozen["structural_snapshot"] = structural_snapshot()
         frozen["quality_protocol"] = ({"version":"training.v1"} if training else review_protocol_manifest(quality_profile))
+        if payload.mode == "configured" and not training:
+            frozen["candidate_checkpoint_version"] = "aiedu.accepted-unit-checkpoint.v1"
+            from .feature_modes import run_mode
+            if run_mode() == "enforce":
+                from .plan_rules import VERSION
+                frozen["plan_rules_version"] = VERSION
         from ..model_settings import concurrency_capacity
         capacity = concurrency_capacity()
         concurrency = capacity["provider_concurrency"]
@@ -347,8 +361,9 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
         # resuming an old root still requires its explicit budget amendment.
         if training:
             limit = requested_policy.get("training_call_budget")
-            if limit is not None and (type(limit) is not int or limit < 2):
-                raise DomainError("TRAINING_BUDGET", 422)
+            minimum_calls = 3 if training_generation else 2
+            if limit is not None and (type(limit) is not int or limit < minimum_calls):
+                raise DomainError("TRAINING_BUDGET", 422, minimum_calls=minimum_calls)
             frozen["budget"]["calls"] = limit
         elif (requested_policy.get("quality_loop", True) or automatic_repair) and payload.mode == "configured":
             from .optimization import validate_policy
@@ -388,6 +403,9 @@ def start_run(task_id, payload, key, automatic=False, envelope=None):
                                               quality_profile=frozen["quality_profile"])
             frozen["execution_policy"].update(material_injection_policy="direct_training_b.v1",
                                                quality_loop=False, kb_promotion=False)
+            if training_generation:
+                frozen.update(training_source=REQUIREMENTS_SOURCE, stages={"training_a": "running"})
+                frozen["execution_policy"]["material_injection_policy"] = "no_training_materials.v1"
         else:
             db.add(Tutorial(id=artifact_id, goal_id=task_id, title=obj.title))
         db.add(GenerationJob(id=root_id, root_job_id=root_id, run_id=run_id, goal_id=task_id, job_type="task_v2",
@@ -589,6 +607,8 @@ def resume(run_id, payload, key):
         if prior:
             return prior
         cas(old, payload.expected_revision)
+        from .feature_modes import require_snapshot
+        require_snapshot(state)
         if state.get("training") and (payload.recheck_completed or payload.replan or payload.refresh_check_plan or payload.enable_research or payload.restart_quality):
             raise DomainError("TRAINING_REQUIRES_NEW_TASK", 422)
         if state.get("synthesis_source") and (payload.recheck_completed or payload.replan or payload.refresh_check_plan):
@@ -661,6 +681,9 @@ def resume(run_id, payload, key):
                 state.setdefault("retry_links", {})[call.unit_id] = call.call_id
         previous_version = db.get(TutorialVersion, state.get("version_id")) if state.get("version_id") else None
         current_artifact = db.get(Tutorial, state.get("artifact_id")) if state.get("artifact_id") else None
+        if (state.get("mode") == "configured" and not payload.replan
+                and (not current_artifact or current_artifact.current_version_id != state.get("version_id"))):
+            raise DomainError("VERSION_MISMATCH")
         if ((payload.recheck_completed or restart_quality or (payload.replan and state.get("version_id"))) and
                 (not previous_version or not current_artifact or
                  current_artifact.current_version_id != previous_version.id)):
@@ -673,22 +696,25 @@ def resume(run_id, payload, key):
             raise DomainError("RECHECK_REQUIRES_COMPLETE_VERSION", 422)
         recovered = {} if payload.replan else deepcopy(state.get("recovered_candidates", {}))
         recovery_calls = [] if payload.replan else db.query(CallDispatch).filter_by(root_job_id=old.id, status="settled", outcome="success").order_by(CallDispatch.finished_at)
+        # A historical transport receipt carries no business acceptance.
+        # Rebuild its original request under the frozen plan, without dispatch.
+        recovered = {uid: (cp if "blob_hash" in cp else {"mode": "offline_revalidation"})
+                     for uid, cp in recovered.items() if uid not in completed}
+        stages = {"generating", "generating_source_continuation", "generating_content_block",
+                  "generating_content_block_source_continuation", "generating_contract_correcting",
+                  "generating_batch_contract_correcting"}
         for call in recovery_calls:
             manifest = load(call.manifest_json)
-            if call.unit_id in completed or manifest.get("stage") not in {"generating", "generating_source_continuation"}:
+            if (call.unit_id in completed or call.unit_id in state.get("accepted_unit_checkpoints", {})
+                    or manifest.get("stage") not in stages):
                 continue
             if call.input_hash != state["context"]["context_hash"] or manifest.get("plan_hash") != state["plan"]["plan_hash"]:
                 raise DomainError("RECOVERY_CONTEXT_MISMATCH")
-            if not call.result_blob_hash:
-                raise DomainError("SETTLED_RESULT_REQUIRES_RECOVERY")
-            from .storage import BlobStore
-            candidate = load(BlobStore().get(call.result_blob_hash).decode())
-            if candidate.get("tool_requests"):
-                continue  # a paid tool decision is reusable, never a finished chapter.
-            if not candidate.get("body") and not candidate.get("items"):
-                continue
-            recovered[call.unit_id] = {"call_id": call.call_id, "result_blob_hash": call.result_blob_hash,
-                "injected_chunk_ids": [entry["chunk_id"] for entry in manifest.get("entries", []) if entry.get("status") == "injected"]}
+            recovered[call.unit_id] = {"mode": "offline_revalidation"}
+        if not payload.replan:
+            recovered.update({unit_id: checkpoint
+                              for unit_id, checkpoint in state.get("accepted_unit_checkpoints", {}).items()
+                              if unit_id not in completed})
         new_id, root_id = str(uuid4()), str(uuid4())
         new_state = deepcopy({k: v for k, v in state.items() if k != "receipts"})
         if restart_quality:
@@ -770,6 +796,7 @@ def resume(run_id, payload, key):
             new_state["check_plan"] = compile_plan(new_state["context"], new_state["plan"]["network_policy"],
                 quality_layers=frozen_quality_layers(new_state),
                 quality_profile=new_state.get("quality_profile"))
+            new_state.pop("accepted_unit_checkpoints", None)
             new_state.update(intent_pending=True, stages={}, replan_from_version_id=state.get("version_id"))
             for field in ("intent_call", "review_only_source_version", "optimization_request", "best_so_far_version",
                           "optimization_rounds", "optimization_stop_reason", "repair_rounds", "repair_stop_reason",
@@ -957,7 +984,8 @@ def snapshot(task_id, run_id=None):
         # Supplemental analysis has its own run status. It must not replace
         # a failed/completed generation's status on the task or reader page.
         obj = (query.filter_by(run_id=run_id).first() if run_id else
-            query.filter(func.json_extract(GenerationJob.state_json, "$.card_source").is_(None),
+            query.filter(GenerationJob.stage.notin_(("revision_draft", "revision_restored")),
+                           func.json_extract(GenerationJob.state_json, "$.card_source").is_(None),
                          func.json_extract(GenerationJob.state_json, "$.synthesis_source").is_(None))
                 .order_by(GenerationJob.created_at.desc(), GenerationJob.id.desc()).first())
         if run_id and not obj:
@@ -1086,7 +1114,10 @@ def snapshot(task_id, run_id=None):
                 "delivery_state": delivery["state"],
                 "delivery_detail": delivery["detail"],
                 "delivery_decision": delivery_decision,
-                "run_metrics": summarize_calls(call_rows),
+                "run_metrics": {
+                    **summarize_calls(call_rows),
+                    "business_rejections": deepcopy(state.get("business_rejections", {})),
+                },
                 "research_policy": state.get("check_plan", {}).get("research_policy", {}),
                 "research_pipeline_version": state.get("context", {}).get("research_pipeline_version"),
                 "research_bundle": {
