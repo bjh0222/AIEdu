@@ -2370,6 +2370,7 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
     the latter. The split gives each semantic artifact its own response contract
     and makes resume independent of the other artifact's validity.
     """
+    from pydantic import ValidationError
     research_strategy = state.get("research_strategy")
     research_bundle = state.get("research_bundle") if isinstance(state.get("research_bundle"), dict) else None
     material_claim_ledger = material_claim_ledger or result.get("material_claim_ledger")
@@ -2381,7 +2382,7 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
             existing = BlueprintContractOutput.model_validate({
                 "blueprint": result["blueprint"], "evidence_records": evidence,
             })
-        except Exception:
+        except ValidationError:
             existing = None
         if existing is not None:
             merged = _merge_a1_blueprint_contract(result, existing.model_dump())
@@ -2447,15 +2448,17 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
     try:
         contract = BlueprintContractOutput.model_validate(output).model_dump()
         correction_audit = None
-    except Exception as exc:
-        correction_audit = None
+    except ValidationError as exc:
+        schema = BlueprintContractOutput.model_json_schema()
+        initial_error = {"code": "BLUEPRINT_SCHEMA_INVALID", **schema_error_details(exc, schema)}
+        record_rejection(run_id, worker, epoch, audit, consumer="a.blueprint.v1", error=initial_error)
         corrected, correction_audit = invoke(
             run_id, worker, epoch, planning_state,
             stage="blueprint_contract_correcting", unit_id="task-intent", role="understanding",
             provider_factory=provider_factory,
             data={
                 "previous_output_untrusted": deepcopy(output),
-                "validation_error": str(exc)[:2000],
+                "validation_error": initial_error,
                 "teaching_arrangement": deepcopy(teaching["content"]),
                 "task_contract": deepcopy(state.get("task_contract")),
                 "research_strategy": deepcopy(research_strategy),
@@ -2477,7 +2480,14 @@ def ensure_a1_blueprint(run_id, worker, epoch, state, result, teaching, *, conte
             output_schema=BlueprintContractOutput.model_json_schema(),
             output_tokens=32768, entries=entries,
         )
-        contract = BlueprintContractOutput.model_validate(corrected).model_dump()
+        try:
+            contract = BlueprintContractOutput.model_validate(corrected).model_dump()
+        except ValidationError as invalid:
+            corrected_error = {"code": "BLUEPRINT_SCHEMA_INVALID", **schema_error_details(invalid, schema)}
+            record_rejection(run_id, worker, epoch, correction_audit, consumer="a.blueprint.v1",
+                             error=corrected_error, initial_audit=audit)
+            raise DomainError("BLUEPRINT_CORRECTION_INVALID", 422,
+                              initial_error=initial_error, corrected_error=corrected_error) from None
     merged = _merge_a1_blueprint_contract(result, contract)
     merged["blueprint_contract_audit"] = {
         "method_version": "A1-blueprint-contract.v2",
@@ -2538,12 +2548,15 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
         )
         try:
             intent = TaskIntentArtifact.model_validate(intent_output)
-        except Exception as exc:
+        except ValidationError as exc:
+            schema = TaskIntentArtifact.model_json_schema()
+            initial_error = {"code": "TASK_INTENT_SCHEMA_INVALID", **schema_error_details(exc, schema)}
+            record_rejection(run_id, worker, epoch, intent_audit, consumer="a.task_intent.v1", error=initial_error)
             corrected, correction_audit = invoke(
                 run_id, worker, epoch, state, stage="task_intent_contract_correcting",
                 unit_id="task-intent", role="understanding", provider_factory=provider_factory,
                 data={"original_task": intent_data, "previous_output_untrusted": deepcopy(intent_output),
-                      "validation_error": str(exc)[:2000],
+                      "validation_error": initial_error,
                       "required_schema": TaskIntentArtifact.model_json_schema()},
                 system=("Correct ONLY the task-intent JSON contract. Return exactly one TaskIntentArtifact "
                         "matching the supplied schema. Preserve every supplied semantic value; do not add "
@@ -2552,7 +2565,14 @@ def _resolve_a_stage_split(run_id, worker, epoch, state, provider_factory, inten
                 output_schema=TaskIntentArtifact.model_json_schema(),
                 output_tokens=8192, entries=intent_entries,
             )
-            intent = TaskIntentArtifact.model_validate(corrected)
+            try:
+                intent = TaskIntentArtifact.model_validate(corrected)
+            except ValidationError as invalid:
+                corrected_error = {"code": "TASK_INTENT_SCHEMA_INVALID", **schema_error_details(invalid, schema)}
+                record_rejection(run_id, worker, epoch, correction_audit, consumer="a.task_intent.v1",
+                                 error=corrected_error, initial_audit=intent_audit)
+                raise DomainError("TASK_INTENT_CORRECTION_INVALID", 422,
+                                  initial_error=initial_error, corrected_error=corrected_error) from None
             intent_audit = intent_audit | {"contract_correction": correction_audit}
     if stop_after_intent:
         return intent.model_dump(), {"task_intent": intent_audit, "intent_only": True,

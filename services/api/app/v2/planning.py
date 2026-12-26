@@ -1801,6 +1801,23 @@ def a1_blueprint(value):
     for row in content["structure"]["units"]:
         if not set(row["depends_on_titles"]) <= title_set or row["title"] in row["depends_on_titles"]:
             raise DomainError("BLUEPRINT_DEPENDENCY_INVALID", 422, title=row["title"])
+    from graphlib import CycleError, TopologicalSorter
+
+    graph = {row["title"]: row["depends_on_titles"] for row in content["structure"]["units"]}
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        raise DomainError("BLUEPRINT_DEPENDENCY_CYCLE", 422,
+                          unit_indexes=[titles.index(title) for title in exc.args[1]]) from None
+    seen = set()
+    for index, title in enumerate(titles):
+        required = graph[title]
+        if len(required) != len(set(required)):
+            raise DomainError("BLUEPRINT_DEPENDENCY_DUPLICATE", 422, unit_index=index)
+        if not set(required) <= seen:
+            raise DomainError("BLUEPRINT_DEPENDENCY_ORDER", 422, unit_index=index,
+                              prerequisite_indexes=[titles.index(key) for key in required if key not in seen])
+        seen.add(title)
     decision_ids = [row["decision_id"] for row in content["decisions"]]
     if len(decision_ids) != len(set(decision_ids)):
         raise DomainError("BLUEPRINT_DECISION_DUPLICATE", 422)
@@ -1826,6 +1843,9 @@ def bind_a1_artifact(output, *, teaching_content, context, state, material_claim
             if nested_field not in blueprint_value:
                 continue
             nested_evidence = blueprint_value.pop(nested_field)
+            if any(source.get(key) is not None and source[key] != nested_evidence
+                   for key in ("evidence_records", "evidence")):
+                raise DomainError("BLUEPRINT_EVIDENCE_INVALID", 422, field="blueprint." + nested_field)
             if source.get("evidence_records") is None and source.get("evidence") is None:
                 source["evidence_records"] = nested_evidence
                 normalizations.append({
