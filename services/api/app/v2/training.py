@@ -67,7 +67,7 @@ def plan_training(run_id, worker, epoch, state, invoke, context, language, count
         _json_repair=False)
     problems = blueprint.get("problems") if isinstance(blueprint, dict) else None
     fields = ("topic", "difficulty", "requirements")
-    if (not isinstance(problems, list) or not 1 <= len(problems) <= (15 if language else 1)
+    if (not isinstance(problems, list) or len(problems) < 1 or (not language and len(problems) != 1)
             or set(blueprint) != {"problems"}
             or any(not isinstance(p, dict) or set(p) != set(fields)
                    or any(not isinstance(p[k], str) or not p[k].strip() for k in fields) for p in problems)):

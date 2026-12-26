@@ -322,3 +322,46 @@ def test_container_contract(monkeypatch, language, variable, command):
 
     monkeypatch.setattr(training_runner.subprocess, "Popen", spawn)
     assert training_runner.prepare(language, source)("17")["output"] == "17"
+
+
+def test_stdio_package_has_no_15_problem_cap(monkeypatch):
+    """标准输入输出题包的题量由需求决定，不再有 15 题硬上限。"""
+    from contextlib import nullcontext
+    from app.v2 import training, training_cpp, training_exchange
+    from app.v2.contracts import DomainError, digest
+
+    class _Stop(Exception):
+        pass
+
+    count = 20
+    problems = [{"topic": f"t{i}", "difficulty": "low", "requirements": "r"} for i in range(count)]
+    blueprint = {"problems": problems}
+
+    # A 蓝图校验不拦截超过 15 题
+    monkeypatch.setattr(training, "write", nullcontext)
+    monkeypatch.setattr(training, "job", lambda *a: SimpleNamespace(state_json="{}", state_revision=0))
+    monkeypatch.setattr(training, "fence", lambda *a: None)
+    state = {"plan": {}, "stages": {}}
+    context = {"raw_input": "编程仿真训练，Python 3，20 题"}
+    fake_invoke = lambda *a, **kw: (blueprint, {})
+    assert training.plan_training("r1", "w1", 1, state, fake_invoke, context, "Python 3", None, None) == blueprint
+
+    # B 题包校验不拦截超过 15 题
+    monkeypatch.setattr(training_cpp, "assess", lambda *a, **kw: (_ for _ in ()).throw(_Stop()))
+    with pytest.raises(_Stop):
+        training_cpp.deliver("r1", "w1", 1, {"stages": {}}, None,
+                             {"language": "Python 3", "problems": [{}] * count}, {},
+                             language="Python 3")
+
+    # 导入解包校验不拦截超过 15 题
+    package = {"version": "stdio.v1", "language": "Python 3", "problems": [{}] * count,
+               "problem": {"language": "Python 3", "problems": [{}] * count}}
+    record = {"format": "aiedu-training.v1", "title": "20 题训练包",
+              "package_hash": digest(package), "package": package}
+    assert training_exchange.unpack(json.dumps(record, ensure_ascii=False).encode("utf-8"))["title"] == "20 题训练包"
+
+    # 空包仍被拒绝
+    with pytest.raises(DomainError):
+        training_cpp.deliver("r1", "w1", 1, {"stages": {}}, None,
+                             {"language": "Python 3", "problems": []}, {},
+                             language="Python 3")

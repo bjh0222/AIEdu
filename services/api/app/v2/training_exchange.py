@@ -37,7 +37,7 @@ def unpack(raw):
         if package["version"] != INTEGER_VERSION:
             if (package["language"] not in LANGUAGES or package["problem"].get("language") != package["language"]
                     or package["version"] == "cpp17.v1" and package["language"] != "C++17"
-                    or not isinstance(package.get("problems"), list) or not 1 <= len(package["problems"]) <= 15):
+                    or not isinstance(package.get("problems"), list) or len(package["problems"]) < 1):
                 raise ValueError
     except (ValueError, TypeError, KeyError, RecursionError):
         raise DomainError("TRAINING_IMPORT_INVALID", 422) from None
